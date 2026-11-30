@@ -1,6 +1,12 @@
 //! OE universal headless runtime. No external dependencies.
 #![forbid(unsafe_code)]
 
+pub mod budget;
+pub mod compute;
+pub mod ecs;
+pub mod fixed_step;
+pub mod jobs;
+
 use std::{
     any::{type_name, Any, TypeId},
     collections::{HashMap, HashSet},
@@ -127,6 +133,7 @@ impl Clock {
 pub struct Context {
     pub resources: Resources,
     pub events: Events,
+    pub world: ecs::World,
     clock: Clock,
 }
 impl Context {
@@ -163,6 +170,10 @@ pub struct AppBuilder {
 }
 impl AppBuilder {
     pub fn new() -> Self { Self::default() }
+    /// Configure a bounded entity-slot count before modules install.
+    pub fn with_world_limit(max_slots: usize) -> Self {
+        Self { ctx: Context { world: ecs::World::new(max_slots), ..Context::default() }, ..Self::default() }
+    }
     pub fn add_resource<T: Send + Sync + 'static>(&mut self, value: T) -> Result {
         self.ctx.resources.insert(value)
     }

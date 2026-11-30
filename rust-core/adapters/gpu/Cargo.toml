@@ -1,0 +1,10 @@
+[package]
+name = "oe-gpu"
+version = "0.3.0"
+edition = "2021"
+
+[dependencies]
+oe-core = { path = "../.." }
+wgpu = "=0.19.4"
+pollster = "0.3"
+bytemuck = "1"

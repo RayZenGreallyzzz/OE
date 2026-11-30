@@ -27,3 +27,15 @@ jobs:
       - run: rustup toolchain install ${{ matrix.rust }} --profile minimal
       - run: cargo +${{ matrix.rust }} test --all-targets
       - run: cargo +${{ matrix.rust }} run --example hybrid
+      - run: cargo +${{ matrix.rust }} run --example simulation
+  android-arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: rust-core
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup target add aarch64-linux-android --toolchain stable
+      - run: cargo +stable check --all-targets --target aarch64-linux-android

@@ -2,6 +2,11 @@
 #![forbid(unsafe_code)]
 
 pub mod budget;
+pub mod buffer;
+pub mod math;
+pub mod profile;
+pub mod render;
+pub mod tensor;
 pub mod compute;
 pub mod ecs;
 pub mod fixed_step;

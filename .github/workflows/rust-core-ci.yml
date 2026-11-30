@@ -1,0 +1,29 @@
+name: OE Rust core CI
+on:
+  push:
+    branches: [rust-universal-core]
+    paths:
+      - 'rust-core/**'
+      - '.github/workflows/rust-core-ci.yml'
+  pull_request:
+    paths:
+      - 'rust-core/**'
+      - '.github/workflows/rust-core-ci.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        rust: ['1.75', stable]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: rust-core
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install ${{ matrix.rust }} --profile minimal
+      - run: cargo +${{ matrix.rust }} test --all-targets
+      - run: cargo +${{ matrix.rust }} run --example hybrid

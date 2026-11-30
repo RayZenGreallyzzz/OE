@@ -1,0 +1,122 @@
+//! Reference CPU triangle rasterizer with homogeneous clipping and depth.
+//! Opaque RGBA8 only; no lighting, blending, culling, or MSAA.
+use crate::{assets::{Assets,Texture},budget::{Budget,Reservation},math::{Mat4,Vec2},render::Draw};
+
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum RasterError{Dimensions,Budget,Allocation,MissingAsset,TriangleLimit}
+pub struct Frame{width:u32,height:u32,rgba:Vec<u8>,depth:Vec<f32>,_reservation:Reservation}
+#[derive(Clone,Copy)]
+struct Clip{p:[f32;4],uv:Vec2}
+#[derive(Clone,Copy)]
+struct Screen{x:f32,y:f32,z:f32,inv_w:f32,uv:Vec2}
+impl Frame{
+    pub fn new(width:u32,height:u32,budget:&Budget)->Result<Self,RasterError>{
+        if width==0||height==0||width>4096||height>4096{return Err(RasterError::Dimensions);}
+        let n=width as usize*height as usize;
+        let reservation=budget.reserve(n*8).map_err(|_|RasterError::Budget)?;
+        let mut rgba=Vec::new();rgba.try_reserve_exact(n*4).map_err(|_|RasterError::Allocation)?;rgba.resize(n*4,0);
+        let mut depth=Vec::new();depth.try_reserve_exact(n).map_err(|_|RasterError::Allocation)?;depth.resize(n,f32::INFINITY);
+        Ok(Self{width,height,rgba,depth,_reservation:reservation})
+    }
+    pub fn width(&self)->u32{self.width}
+    pub fn height(&self)->u32{self.height}
+    pub fn rgba(&self)->&[u8]{&self.rgba}
+    pub fn clear(&mut self,color:[u8;4]){
+        for pixel in self.rgba.chunks_exact_mut(4){pixel.copy_from_slice(&color);}
+        self.depth.fill(f32::INFINITY);
+    }
+    /// Preflights assets and triangle count before mutating the framebuffer.
+    pub fn draw(&mut self,assets:&Assets,draws:&[Draw],vp:Mat4,max_triangles:usize)->Result<(),RasterError>{
+        let mut total=0usize;
+        for d in draws{
+            let mesh=assets.mesh(d.mesh).ok_or(RasterError::MissingAsset)?;
+            let material=assets.material(d.material).ok_or(RasterError::MissingAsset)?;
+            if material.texture.is_some_and(|id|assets.texture(id).is_none()){return Err(RasterError::MissingAsset);}
+            total=total.checked_add(mesh.indices().len()/3).ok_or(RasterError::TriangleLimit)?;
+            if total>max_triangles{return Err(RasterError::TriangleLimit);}
+        }
+        for d in draws{
+            let mesh=assets.mesh(d.mesh).expect("preflight");
+            let material=assets.material(d.material).expect("preflight");
+            let texture=material.texture.and_then(|id|assets.texture(id));
+            let m=vp*d.model;
+            for indices in mesh.indices().chunks_exact(3){
+                let input=std::array::from_fn(|i|{
+                    let v=mesh.vertices()[indices[i] as usize];
+                    Clip{p:m.transform([v.position.x,v.position.y,v.position.z,1.]),uv:v.uv}
+                });
+                let polygon=clip_triangle(input);
+                for i in 1..polygon.len().saturating_sub(1){
+                    let Some(a)=self.screen(polygon[0]) else{continue;};
+                    let Some(b)=self.screen(polygon[i]) else{continue;};
+                    let Some(c)=self.screen(polygon[i+1]) else{continue;};
+                    self.raster(a,b,c,material.color,texture);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn screen(&self,v:Clip)->Option<Screen>{
+        if v.p[3]<=0.{return None;}
+        let inv_w=1./v.p[3];
+        let x=(v.p[0]*inv_w*0.5+0.5)*self.width as f32;
+        let y=(0.5-v.p[1]*inv_w*0.5)*self.height as f32;
+        let z=v.p[2]*inv_w;
+        if ![x,y,z,inv_w].iter().all(|v|v.is_finite()){return None;}
+        Some(Screen{x,y,z,inv_w,uv:v.uv})
+    }
+    fn raster(&mut self,a:Screen,b:Screen,c:Screen,color:[u8;4],texture:Option<&Texture>){
+        let area=edge(a,b,c.x,c.y);
+        if !area.is_finite()||area.abs()<1e-8{return;}
+        let min_x=a.x.min(b.x).min(c.x).floor().max(0.) as u32;
+        let min_y=a.y.min(b.y).min(c.y).floor().max(0.) as u32;
+        let max_x=(a.x.max(b.x).max(c.x).ceil() as u32).min(self.width);
+        let max_y=(a.y.max(b.y).max(c.y).ceil() as u32).min(self.height);
+        for y in min_y..max_y{for x in min_x..max_x{
+            let (px,py)=(x as f32+0.5,y as f32+0.5);
+            let (u,v,w)=(edge(b,c,px,py)/area,edge(c,a,px,py)/area,edge(a,b,px,py)/area);
+            if u<0.||v<0.||w<0.{continue;}
+            let z=u*a.z+v*b.z+w*c.z;
+            let i=y as usize*self.width as usize+x as usize;
+            if !(0.0..=1.0).contains(&z)||z>=self.depth[i]{continue;}
+            let mut rgba=color;
+            if let Some(t)=texture{
+                let (u,v,w)=(u*a.inv_w,v*b.inv_w,w*c.inv_w);
+                let denom=u+v+w;
+                if !denom.is_finite()||denom<=0.{continue;}
+                let uv=(a.uv*u+b.uv*v+c.uv*w)*(1./denom);
+                let tex=t.sample(uv);
+                for j in 0..4{rgba[j]=(u16::from(rgba[j])*u16::from(tex[j])/255) as u8;}
+            }
+            self.depth[i]=z;
+            self.rgba[i*4..i*4+4].copy_from_slice(&rgba);
+        }}
+    }
+}
+fn edge(a:Screen,b:Screen,x:f32,y:f32)->f32{(b.x-a.x)*(y-a.y)-(b.y-a.y)*(x-a.x)}
+fn distance(v:Clip,plane:usize)->f32{
+    let [x,y,z,w]=v.p;
+    match plane{0=>x+w,1=>w-x,2=>y+w,3=>w-y,4=>z,5=>w-z,_=>w-1e-6}
+}
+fn clip_triangle(input:[Clip;3])->Vec<Clip>{
+    if input.iter().any(|v|!v.p.iter().all(|x|x.is_finite())){return Vec::new();}
+    let mut polygon=Vec::with_capacity(12);polygon.extend(input);
+    let mut next=Vec::with_capacity(12);
+    for plane in 0..7{
+        next.clear();
+        let Some(mut prev)=polygon.last().copied()else{break;};
+        let mut pd=distance(prev,plane);
+        for &curr in &polygon{
+            let cd=distance(curr,plane);
+            if (pd>=0.)!=(cd>=0.){
+                let t=pd/(pd-cd);
+                next.push(Clip{p:std::array::from_fn(|i|prev.p[i]+(curr.p[i]-prev.p[i])*t),
+                    uv:prev.uv+(curr.uv-prev.uv)*t});
+            }
+            if cd>=0.{next.push(curr);}
+            prev=curr;pd=cd;
+        }
+        std::mem::swap(&mut polygon,&mut next);
+    }
+    polygon
+}

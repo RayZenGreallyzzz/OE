@@ -39,3 +39,21 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - run: rustup target add aarch64-linux-android --toolchain stable
       - run: cargo +stable check --all-targets --target aarch64-linux-android
+      - run: cargo +stable check --manifest-path adapters/ffi/Cargo.toml --target aarch64-linux-android
+  native-adapters:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: rust-core
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable test --manifest-path adapters/ffi/Cargo.toml
+      - run: cargo +stable build --manifest-path adapters/ffi/Cargo.toml --release
+      - run: cargo +stable check --manifest-path adapters/gpu/Cargo.toml --all-targets
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+      - run: cargo +stable run --manifest-path adapters/gpu/Cargo.toml --example smoke -- --software
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: /tmp

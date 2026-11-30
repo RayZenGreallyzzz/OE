@@ -1,0 +1,79 @@
+//! Bounded in-memory mesh, RGBA8 texture and material store.
+use crate::{budget::{Budget,Reservation},math::{Vec2,Vec3},render::{MeshId,MaterialId}};
+use std::{collections::HashMap,mem::size_of};
+#[derive(Debug,Clone,Copy)]
+pub struct Vertex {pub position:Vec3,pub uv:Vec2}
+#[derive(Debug,Clone,Copy,PartialEq,Eq,Hash)]
+pub struct TextureId(pub u64);
+#[derive(Debug,Clone,Copy)]
+pub struct Material {pub color:[u8;4],pub texture:Option<TextureId>}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum AssetError {Invalid,Duplicate,Capacity,Budget,Allocation,InUse}
+pub struct Mesh {vertices:Vec<Vertex>,indices:Vec<u32>,_reservation:Reservation}
+impl Mesh{
+    pub fn vertices(&self)->&[Vertex]{&self.vertices}
+    pub fn indices(&self)->&[u32]{&self.indices}
+}
+pub struct Texture {width:u32,height:u32,rgba:Vec<u8>,_reservation:Reservation}
+impl Texture{
+    pub fn sample(&self,uv:Vec2)->[u8;4]{
+        let x=(uv.x.clamp(0.,1.)*(self.width-1) as f32).round() as usize;
+        let y=(uv.y.clamp(0.,1.)*(self.height-1) as f32).round() as usize;
+        let i=(y*self.width as usize+x)*4;
+        self.rgba[i..i+4].try_into().expect("validated texture")
+    }
+}
+pub struct Assets{
+    budget:Budget,limit:usize,meshes:HashMap<MeshId,Mesh>,
+    textures:HashMap<TextureId,Texture>,materials:HashMap<MaterialId,Material>,
+}
+fn copied<T:Copy>(source:&[T])->Result<Vec<T>,AssetError>{
+    let mut v=Vec::new();v.try_reserve_exact(source.len()).map_err(|_|AssetError::Allocation)?;
+    v.extend_from_slice(source);Ok(v)
+}
+impl Assets{
+    pub fn new(budget:Budget,max_assets:usize)->Self{Self{budget,limit:max_assets,meshes:HashMap::new(),textures:HashMap::new(),materials:HashMap::new()}}
+    pub fn len(&self)->usize{self.meshes.len()+self.textures.len()+self.materials.len()}
+    pub fn is_empty(&self)->bool{self.len()==0}
+    fn capacity(&self)->Result<(),AssetError>{if self.len()>=self.limit{Err(AssetError::Capacity)}else{Ok(())}}
+    pub fn add_mesh(&mut self,id:MeshId,vertices:&[Vertex],indices:&[u32])->Result<(),AssetError>{
+        if self.meshes.contains_key(&id){return Err(AssetError::Duplicate);}
+        self.capacity()?;
+        if vertices.is_empty()||indices.is_empty()||indices.len()%3!=0||
+           indices.iter().any(|&i|i as usize>=vertices.len())||
+           vertices.iter().any(|v|![v.position.x,v.position.y,v.position.z,v.uv.x,v.uv.y].iter().all(|x|x.is_finite())){
+            return Err(AssetError::Invalid);
+        }
+        let bytes=vertices.len().checked_mul(size_of::<Vertex>()).and_then(|n|indices.len().checked_mul(4).and_then(|m|n.checked_add(m))).ok_or(AssetError::Invalid)?;
+        let reservation=self.budget.reserve(bytes).map_err(|_|AssetError::Budget)?;
+        let mesh=Mesh{vertices:copied(vertices)?,indices:copied(indices)?,_reservation:reservation};
+        self.meshes.insert(id,mesh);Ok(())
+    }
+    pub fn add_texture(&mut self,id:TextureId,width:u32,height:u32,rgba:&[u8])->Result<(),AssetError>{
+        if self.textures.contains_key(&id){return Err(AssetError::Duplicate);}
+        self.capacity()?;
+        let bytes=(width as usize).checked_mul(height as usize).and_then(|n|n.checked_mul(4)).ok_or(AssetError::Invalid)?;
+        if width==0||height==0||width>16384||height>16384||bytes!=rgba.len(){return Err(AssetError::Invalid);}
+        let reservation=self.budget.reserve(bytes).map_err(|_|AssetError::Budget)?;
+        self.textures.insert(id,Texture{width,height,rgba:copied(rgba)?,_reservation:reservation});Ok(())
+    }
+    pub fn add_material(&mut self,id:MaterialId,material:Material)->Result<(),AssetError>{
+        if self.materials.contains_key(&id){return Err(AssetError::Duplicate);}
+        self.capacity()?;
+        if material.texture.is_some_and(|t|!self.textures.contains_key(&t)){return Err(AssetError::Invalid);}
+        self.materials.insert(id,material);Ok(())
+    }
+    pub fn mesh(&self,id:MeshId)->Option<&Mesh>{self.meshes.get(&id)}
+    pub fn texture(&self,id:TextureId)->Option<&Texture>{self.textures.get(&id)}
+    pub fn material(&self,id:MaterialId)->Option<&Material>{self.materials.get(&id)}
+    pub fn remove_mesh(&mut self,id:MeshId)->bool{self.meshes.remove(&id).is_some()}
+    pub fn remove_material(&mut self,id:MaterialId)->bool{self.materials.remove(&id).is_some()}
+    pub fn remove_texture(&mut self,id:TextureId)->Result<bool,AssetError>{
+        if self.materials.values().any(|m|m.texture==Some(id)){return Err(AssetError::InUse);}
+        Ok(self.textures.remove(&id).is_some())
+    }
+}
+pub fn quad()->([Vertex;4],[u32;6]){
+    let v=|x,y,u,v|Vertex{position:Vec3::new(x,y,0.),uv:Vec2::new(u,v)};
+    ([v(-0.5,-0.5,0.,1.),v(0.5,-0.5,1.,1.),v(0.5,0.5,1.,0.),v(-0.5,0.5,0.,0.)],[0,1,2,0,2,3])
+}

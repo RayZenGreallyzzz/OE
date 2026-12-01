@@ -367,6 +367,34 @@ adapters/android/java/game/oe/core/RustRuntime.java, упаковать .so
 для arm64-v8a и связать lifecycle с EditorActivity. Сейчас мост только
 создаёт пустой runtime, тикает, читает номер кадра и уничтожает runtime.
 
+## Android Smoke APK (Stage 9)
+
+Отдельное приложение game.oe.smoke, arm64-v8a, Android 8.0+ (API 26),
+target API 35, без сетевых разрешений. Не заменяет редактор.
+Сборка использует существующий JNI .so, javac/d8/aapt2/zipalign/apksigner
+и SDK 35/build-tools 35.0.0; Gradle не нужен.
+
+После сборки JNI (см. android-bridge CI):
+
+```sh
+bash rust-core/adapters/android/smoke/build-apk.sh /tmp/oe-bridge/liboe_rust_bridge.so /tmp/oe-smoke-apk
+adb install /tmp/oe-smoke-apk/oe-core-smoke-arm64.apk
+adb shell am start -n game.oe.smoke/.SmokeActivity
+```
+
+CI публикует только debug-подписанный APK, не ключ. CI ключ эфемерный:
+следующий APK может потребовать удаления предыдущего game.oe.smoke
+(теряются данные только этого диагностического приложения). Для локальной
+сборки сохраняйте keystore и не коммитьте его.
+Проверка на устройстве: дождаться PASS, проверить рост Frame, Pause/Resume,
+Home/возврат, Recreate, поворот экрана, закрытие и повторный запуск.
+Все операции JNI происходят на HandlerThread; один запланированный тик.
+Тик фиксированный 16 мс каждые примерно 100 мс, счётчик не является FPS.
+Реальный workload проверяется отдельно в oe_smoke_test: 128 сущностей,
+10 тиков, matmul 2x2, фоновая задача и возврат бюджета. Это не LLM
+или графическая игра. APK-сборка и устройство пока не подтверждены;
+16 KB zip alignment не подтверждает совместимость ELF с 16 KB pages.
+
 ## CPU-рендер 2D/3D
 
 Пример render_scene создаёт текстурированный куб и сохраняет PPM 256x256.

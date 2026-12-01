@@ -1,15 +1,19 @@
-use oe_core::{budget::Budget, jobs::{JobContext, JobError, JobPool}, neural::BinaryNet};
+use oe_core::{budget::Budget, jobs::{JobContext, JobError}, neural::BinaryNet, resources::{ResourceController, ResourceLimits, Workload}};
 
 fn main() {
-    let pool = JobPool::new(1, 1).expect("worker");
-    let job = pool.submit_controlled(None, train_xor).expect("queue capacity");
+    let controller = ResourceController::new(
+        ResourceLimits::for_host(Workload::Assistant, 1024 * 1024)
+    ).expect("worker");
+    let budget = controller.budget();
+    // BinaryNet accounts for its own buffers through the shared budget.
+    let job = controller.submit(0, None, move |ctx| train_xor(ctx, &budget))
+        .expect("queue capacity");
     // CLI demo only: an interactive host should poll instead of blocking.
     job.wait().expect("training completed");
 }
 
-fn train_xor(ctx: &JobContext) -> Result<(), JobError> {
-    let budget=Budget::new(1024*1024);
-    let mut model=BinaryNet::new(2,8,12345,&budget).expect("model");
+fn train_xor(ctx: &JobContext, budget: &Budget) -> Result<(), JobError> {
+    let mut model=BinaryNet::new(2,8,12345,budget).expect("model");
     let samples=[([0.,0.],0.),([0.,1.],1.),([1.,0.],1.),([1.,1.],0.)];
     let loss=|m:&mut BinaryNet|samples.iter().map(|(x,y)|m.loss(x,*y).unwrap()).sum::<f32>()/4.;
     let initial=loss(&mut model);

@@ -76,3 +76,21 @@ fn sgd_gradient_and_xor(){
     assert!(m.train(&[f32::NAN,0.],0.,0.1).is_err());
     assert_eq!(m.parameters(),before.as_slice());
 }
+
+#[test]
+fn tile_draw_limit_and_positions(){
+    use oe_core::{tilemap::{TileMap,TileError},math::Mat4};
+    let budget=Budget::new(1024);
+    let mut layer=TileMap::new(2,2,&budget).unwrap();
+    layer.set(0,0,Some(MaterialId(1))).unwrap();
+    layer.set(1,1,Some(MaterialId(2))).unwrap();
+    assert_eq!(layer.set(2,0,None),Err(TileError::Bounds));
+    let mut world=World::new(1);let entity=world.spawn().unwrap();
+    let mut out=Vec::new();
+    assert!(layer.append_draws(entity,MeshId(1),Mat4::IDENTITY,1,&mut out));
+    out.clear();
+    assert!(!layer.append_draws(entity,MeshId(1),Mat4::IDENTITY,2,&mut out));
+    assert_eq!(out.len(),2);
+    let v=out[1].model.transform_point(Vec3::ZERO).unwrap();
+    close(v.x,1.);close(v.y,-1.);
+}

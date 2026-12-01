@@ -156,6 +156,36 @@ submit резервирует заявленные временные байты
 и learn_xor используют этот модуль. Тесты добавлены; результаты CI
 ещё не подтверждены.
 
+## Performance Benchmark (этап 0.5)
+
+```sh
+cargo test --manifest-path rust-core/Cargo.toml --all-targets
+cargo run --release --manifest-path rust-core/Cargo.toml --example benchmark -- --smoke
+cargo run --release --manifest-path rust-core/Cargo.toml --example benchmark
+```
+
+Пример benchmark измеряет пять CPU-нагрузок: ECS query/update, SAXPY,
+матричное умножение f32, отправку и получение фоновых задач (2 worker),
+отрисовку одного куба CPU reference renderer. Каждая нагрузка имеет
+один прогрев и 3 (smoke) или 11 (full) замеров. CSV: название, единицы
+работы на замер, число замеров, min/median/p95/max в наносекундах.
+P95 — nearest rank; при таком малом числе замеров это ориентир, не
+надёжная оценка хвостов задержек. В stderr выводятся параметры профиля,
+ОС, архитектура, доступные логические CPU и режим debug_assertions.
+Полный профиль: 32768 сущностей, 262144 f32, matmul 128x128, 32 задачи,
+кадр 256x256. Smoke: 256 сущностей, 4096 f32, matmul 16x16, 8 задач,
+кадр 64x64. Матрицы выделяются и проверяются в измеряемом участке;
+проверки результата остальных сценариев частично вне замеров.
+Утверждения проверяют результаты и возврат логического бюджета.
+Замеры wall-clock не являются FPS реальной игры, LLM tokens/s, RSS,
+VRAM, температурой или сравнением GPU. Не устанавливать пороги CI
+по времени до накопления baseline на сопоставимом оборудовании.
+
+CI запускает cargo test --all-targets, release smoke на Linux/Windows/macOS
+и Rust 1.75/stable, полный benchmark на Linux stable и сохраняет CSV.
+На момент внедрения результаты выполнения не подтверждены.
+ARM64 cross-check не заменяет запуск на физическом Android-устройстве.
+
 ## GPU (отдельный пакет, stable Rust)
 
 ```sh

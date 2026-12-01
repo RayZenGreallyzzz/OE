@@ -42,7 +42,7 @@ fn lifecycle_and_order() {
 fn events_are_broadcast_and_expire() {
     let mut b = AppBuilder::new();
     b.add_system(Stage::Update, 0, "emit", |c| {
-        if c.clock().frame() == 1 { c.events.send(7u32); }
+        if c.clock().frame() == 1 { c.events.send(7u32)?; }
         Ok(())
     }).unwrap();
     let mut app = b.build();
@@ -87,4 +87,22 @@ fn duplicate_registration_is_rejected() {
     let mut b = AppBuilder::new();
     b.add_system(Stage::Update, 0, "a", |_| Ok(())).unwrap();
     assert!(matches!(b.add_system(Stage::Startup, 0, "a", |_| Ok(())), Err(Error::DuplicateSystem(_))));
+}
+
+#[test]
+fn unhandled_event_overflow_fails_system_explicitly() {
+    let mut b = AppBuilder::new().with_event_limit(1);
+    b.add_system(Stage::Update, 0, "emit", |c| {
+        c.events.send(1u32)?;
+        c.events.send(2u32)?;
+        Ok(())
+    }).unwrap();
+    let mut app = b.build();
+    app.start().unwrap();
+    assert!(matches!(app.tick(Duration::ZERO), Err(Error::SystemFailed { .. })));
+    assert_eq!(app.state(), State::Failed);
+    assert_eq!(app.context().events.accepted(), 1);
+    assert_eq!(app.context().events.rejected(), 1);
+    assert_eq!(app.context().events.pending_len(), 1);
+    assert!(app.shutdown().is_empty());
 }

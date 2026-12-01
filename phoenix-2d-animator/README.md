@@ -1,6 +1,10 @@
-# Phoenix 2D Animator — Android beta 0.7
+# Phoenix 2D Animator — Android beta 0.8
 
 English-language 3D-to-2D sprite capture studio. The application is isolated in this directory and does not replace the existing OE project.
+
+## Canvas-first workspace
+- Wide single-column layout, compact model and animation controls, collapsible rig/camera/export settings. The 3D preview and atlas can expand independently into full-screen workspace modes. 3D playback and direction controls remain available in expanded mode.
+- Atlas display height is adjustable from 128 to 512 screen pixels, independent of export dimensions. The larger 2D playback preview can focus on the union of visible pixels across the sheet, keeping one crop for all displayed frames. Focus is preview-only; exported PNG and pivot coordinates are unchanged.
 
 ## Quick capture (default)
 1. Load a character and choose Run, Attack, Idle or another clip.

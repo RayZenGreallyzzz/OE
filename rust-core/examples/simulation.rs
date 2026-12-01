@@ -37,11 +37,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let reservation = budget.reserve(100 * std::mem::size_of::<f32>()).expect("memory budget");
     let snapshot: Vec<_> = app.context().world.query::<Position>().map(|(_, p)| p.0).collect();
     let pool = JobPool::new(2, 4)?;
-    let job = pool.submit(move || {
-        let sum = snapshot.iter().sum::<f32>();
+    let job = pool.submit_controlled(None, move |ctx| {
+        let mut sum = 0.0f32;
+        for chunk in snapshot.chunks(32) {
+            ctx.checkpoint()?;
+            sum += chunk.iter().sum::<f32>();
+        }
         drop(snapshot);
         drop(reservation);
-        sum
+        Ok(sum)
     }).expect("queue capacity");
     println!("entities={}, sum={:.2}", app.context().world.len(), job.wait().expect("job completed"));
     println!("tracked bytes after job: {}", budget.used());

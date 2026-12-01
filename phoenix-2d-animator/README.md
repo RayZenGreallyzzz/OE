@@ -1,4 +1,4 @@
-# Phoenix 2D Animator — Android beta 0.5
+# Phoenix 2D Animator — Android beta 0.6
 
 English-language 3D-to-2D sprite capture studio. The application is isolated in this directory and does not replace the existing OE project.
 
@@ -12,6 +12,11 @@ English-language 3D-to-2D sprite capture studio. The application is isolated in 
 - Each successful recording stays in the session library; failed or cancelled captures do not remove prior recordings. Select the animation, angle and page from the atlas selector. Save PNG or ZIP + JSON for that capture, play the selected sheet as 2D sprites, remove a capture, or save the entire collection in one ZIP.
 - Swipe the 3D viewport to change yaw; pinch with two fingers to zoom. Direction presets highlight the current angle. Frame size, count and spacing sit next to the atlas.
 - Camera and render preferences persist locally between launches. The capture collection is session-only and cleared on a successful model change (with confirmation); save it before closing. Collection storage is limited to 96 MB of compressed in-memory data.
+
+## Automatic safe framing
+- Auto Fit (default: all animations, same scale) scans the actual exported poses and 33 evenly spaced phases of each selected clip, including animated mesh vertices. The conservative all-angle envelope protects weapons and limbs from cropping, with a configurable safe margin. Results are cached per clip, frame count and rig mapping for the session.
+- Select **Selected animation** to fill the frame more tightly, or **Manual zoom** for intentional cropping. Dragging the zoom slider or pinching switches to manual. Press **Auto Fit Now** or simply use Play & Capture. The locked ground pivot must sit inside the chosen safe margin. Scale stays fixed within a recording and, in all-animations mode, across captures with unchanged settings. Actual foot contact is not solved by Auto Fit; this is camera framing rather than IK.
+- Very large meshes or animation libraries may take longer to scan; cancel or switch to Selected animation. The renderer does not guarantee unsampled poses are bounded.
 
 ## Advanced workflow
 1. Open the demo or choose a GLB / glTF and its local BIN and texture assets.

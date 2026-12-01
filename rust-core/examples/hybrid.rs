@@ -43,13 +43,24 @@ impl Module for Agent {
 }
 
 fn main() -> Result {
-    let mut app = AppBuilder::new().with_module(Game)?.with_module(Agent)?.build();
+    let mut app = AppBuilder::new().with_runtime_profile(16).with_module(Game)?.with_module(Agent)?.build();
     let result = (|| -> Result {
         app.start()?;
         for _ in 0..8 { app.tick(Duration::from_millis(16))?; }
         Ok(())
     })();
     let errors = app.shutdown();
+    if let Some(p) = app.runtime_profile() {
+        let tick = p.tick();
+        println!("profile: ticks={}, failures={}, total={:?}, max={:?}",
+            tick.timing.samples, tick.failures, tick.timing.total, tick.timing.max);
+        let mut systems: Vec<_> = p.systems().collect();
+        systems.sort_by(|a, b| a.0.cmp(b.0));
+        for (name, stats) in systems {
+            println!("  {name}: calls={}, failures={}, total={:?}",
+                stats.timing.samples, stats.failures, stats.timing.total);
+        }
+    }
     result?;
     if let Some(error) = errors.into_iter().next() { return Err(error); }
     Ok(())

@@ -48,9 +48,54 @@ pub extern "C" fn oe_destroy(handle:u64)->i32 {
         Some(if app.shutdown().is_empty(){0}else{-1})
     })
 }
+/// Bounded, independent diagnostic exercising the game/AI shared core.
+/// Does not mutate the handle registry. Run on a background host thread.
+/// 0 means all deterministic checks passed; -1 means failure.
+#[no_mangle]
+pub extern "C" fn oe_smoke_test()->i32 {
+    guard(-1,||{
+        use oe_core::{adaptive::{AdaptivePolicy,PolicyConfig},jobs::Priority,
+            resources::{ResourceController,ResourceLimits,Workload},tensor::Tensor,Stage};
+        let limits=ResourceLimits::for_workload(Workload::Hybrid,1024*1024,1);
+        let controller=ResourceController::new_prioritized(limits).ok()?;
+        let mut builder=controller.app_builder().ok()?;
+        builder.add_system(Stage::Startup,0,"spawn",|ctx|{
+            for _ in 0..128 {
+                let e=ctx.world.spawn().expect("smoke entity");
+                ctx.world.insert(e,0u32).expect("smoke component");
+            }
+            Ok(())
+        }).ok()?;
+        builder.add_system(Stage::Update,0,"update",|ctx|{
+            ctx.world.for_each_mut::<u32>(|_,v|*v+=1);
+            Ok(())
+        }).ok()?;
+        let mut app=builder.build();
+        app.start().ok()?;
+        for _ in 0..10 {app.tick(Duration::from_millis(16)).ok()?;}
+        let sum:u32=app.context().world.query::<u32>().map(|(_,v)|*v).sum();
+        if sum!=1280 || app.context().clock().frame()!=10{return None;}
+        let mut policy=AdaptivePolicy::new(PolicyConfig::new(Duration::from_millis(16))).ok()?;
+        // This tests admission, not a device-specific performance threshold.
+        policy.observe_controller(&controller,None).ok()?;
+        let budget=controller.budget();
+        let task=policy.submit(&controller,Priority::Background,0,None,move |ctx|{
+            ctx.checkpoint()?;
+            let a=Tensor::from_slice(&[2,2],&[1.,2.,3.,4.],&budget).expect("smoke tensor");
+            let b=Tensor::from_slice(&[2,2],&[5.,6.,7.,8.],&budget).expect("smoke tensor");
+            let c=a.matmul(&b,&budget).expect("smoke matmul");
+            Ok(c.values()==[19.,22.,43.,50.])
+        }).ok()?;
+        if !task.wait().ok()? || controller.budget().used()!=0{return None;}
+        if !app.shutdown().is_empty(){return None;}
+        Some(0)
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_core_smoke(){assert_eq!(oe_smoke_test(),0);}
     #[test]
     fn lifecycle(){
         let h=oe_create(100);assert_ne!(h,0);

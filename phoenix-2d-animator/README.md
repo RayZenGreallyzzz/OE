@@ -1,4 +1,4 @@
-# Phoenix 2D Animator — Android beta 0.9
+# Phoenix 2D Animator — Android beta 0.10
 
 English-language 3D-to-2D sprite capture studio. The application is isolated in this directory and does not replace the existing OE project.
 
@@ -6,6 +6,10 @@ English-language 3D-to-2D sprite capture studio. The application is isolated in 
 - Purple-black panels, cyan navigation, magenta recording accents and golden action buttons. Checkerboard canvases remain neutral for evaluating sprites.
 - Launch screen uses optional packaged artwork at `app/src/main/assets/branding/splash.jpg`; if absent, the neon loading screen is shown. To set the original artwork directly on the device, expand Camera, framing & lighting > Branding & launch screen > Choose splash artwork. The selected image is resized if necessary and stored locally for subsequent launches; Preview splash and Reset splash are provided. No upload or network is required.
 - The launcher uses an illustrated vector based on the glowing spiral symbol in the reference. An optional exact image crop can override it at `app/src/main/res/drawable-nodpi/ic_phoenix_art.png` during build. Both packaged art files are optional; the code repository does not yet contain the supplied binary reference artwork.
+
+## View Setup and camera lock
+- Before capturing, choose Front, Side, Isometric (45° yaw, 35.3° elevation), or Top (90° elevation), or adjust yaw, elevation and zoom manually. Horizontal/vertical drag orbits the model; pinch adjusts zoom.
+- **Lock current view** freezes the displayed orthographic scale, yaw, elevation and pivot for all animations. **Fit all & lock** scans the animations first and then freezes the camera. Locked recordings use one direction even during batch export; unlock to change angles or render multiple directions. JSON records the actual locked camera parameters. Angle preferences persist locally; the scale lock is per loaded character and resets on model change. Manual framing may crop extreme poses; fit before locking if necessary.
 
 ## Canvas-first workspace
 - Wide single-column layout, compact model and animation controls, collapsible rig/camera/export settings. The 3D preview and atlas can expand independently into full-screen workspace modes. 3D playback and direction controls remain available in expanded mode.

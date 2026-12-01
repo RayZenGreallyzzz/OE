@@ -1,0 +1,50 @@
+name: Phoenix 2D Animator APK
+on:
+  push:
+    branches: [phoenix-2d-animator]
+    paths:
+      - 'phoenix-2d-animator/**'
+      - '.github/workflows/phoenix-2d-animator-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    if: github.ref_name == 'phoenix-2d-animator'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: phoenix-2d-animator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Check web module syntax
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          html=Path('app/src/main/assets/index.html').read_text()
+          js=re.search(r'<script type="module">([\s\S]*?)</script>',html).group(1)
+          Path('/tmp/phoenix-check.mjs').write_text(js)
+          PY
+          node --check /tmp/phoenix-check.mjs
+      - name: Assemble debug APK
+        run: gradle :app:assembleDebug --no-daemon
+      - name: Upload test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Phoenix-2D-Animator-debug
+          path: phoenix-2d-animator/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30

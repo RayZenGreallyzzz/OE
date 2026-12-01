@@ -4,7 +4,7 @@ use std::{io, thread, time::Instant};
 use crate::{
     AppBuilder,
     budget::{Budget, BudgetExceeded},
-    jobs::{ControlledJob, JobContext, JobError, JobPool, SubmitError},
+    jobs::{ControlledJob, JobContext, JobError, JobPool, Priority, SubmitError},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +75,13 @@ impl ResourceController {
         Ok(Self { limits, budget: Budget::new(limits.memory_bytes), pool })
     }
 
+    /// Same resource limits with opt-in weighted priority dispatch.
+    pub fn new_prioritized(limits: ResourceLimits) -> io::Result<Self> {
+        limits.validate()?;
+        let pool = JobPool::new_prioritized(limits.workers, limits.queue_capacity)?;
+        Ok(Self { limits, budget: Budget::new(limits.memory_bytes), pool })
+    }
+
     pub fn limits(&self) -> ResourceLimits { self.limits }
     pub fn budget(&self) -> Budget { self.budget.clone() }
 
@@ -98,8 +105,15 @@ impl ResourceController {
     pub fn submit<T, F>(&self, working_bytes: usize, deadline: Option<Instant>, f: F)
         -> Result<ControlledJob<T>, ResourceSubmitError>
     where T: Send + 'static, F: FnOnce(&JobContext) -> Result<T, JobError> + Send + 'static {
+        self.submit_priority(Priority::Normal, working_bytes, deadline, f)
+    }
+
+    /// Priority applies to dispatch only; shared budget and queue limits remain.
+    pub fn submit_priority<T, F>(&self, priority: Priority, working_bytes: usize, deadline: Option<Instant>, f: F)
+        -> Result<ControlledJob<T>, ResourceSubmitError>
+    where T: Send + 'static, F: FnOnce(&JobContext) -> Result<T, JobError> + Send + 'static {
         let reservation = self.budget.reserve(working_bytes).map_err(ResourceSubmitError::Memory)?;
-        self.pool.submit_controlled(deadline, move |ctx| {
+        self.pool.submit_controlled_priority(priority, deadline, move |ctx| {
             let _reservation = reservation;
             f(ctx)
         }).map_err(ResourceSubmitError::Queue)
@@ -183,6 +197,22 @@ mod tests {
         assert_eq!(controller.budget().used(), 0);
         controller.close();
         assert!(matches!(controller.submit(16, None, |_| Ok(())), Err(ResourceSubmitError::Queue(SubmitError::Closed))));
+        assert_eq!(controller.budget().used(), 0);
+    }
+
+    #[test]
+    fn priority_policy_preserves_shared_budget_and_fifo_rejection() {
+        let controller = ResourceController::new(limits()).unwrap();
+        assert!(matches!(controller.submit_priority(Priority::Interactive, 32, None, |_| Ok(())),
+            Err(ResourceSubmitError::Queue(SubmitError::PriorityUnsupported))));
+        assert_eq!(controller.budget().used(), 0);
+        let controller = ResourceController::new_prioritized(limits()).unwrap();
+        let budget = controller.budget();
+        let job = controller.submit_priority(Priority::Background, 32, None, move |_| {
+            assert_eq!(budget.used(), 32);
+            Ok(5)
+        }).unwrap();
+        assert_eq!(job.wait(), Ok(5));
         assert_eq!(controller.budget().used(), 0);
     }
 

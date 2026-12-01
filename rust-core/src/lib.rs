@@ -21,6 +21,7 @@ pub mod jobs;
 pub mod resources;
 pub mod adaptive;
 pub mod identity;
+pub mod resource_format;
 
 use std::{
     any::{type_name, Any, TypeId},

@@ -457,3 +457,27 @@ CI настроен на Rust 1.75/stable для ядра, XOR, PPM, Android ARM
 3. GPU graphics pipeline, постоянные GPU-буферы, физика, GLB/PNG.
 4. Модельные интерфейсы, тензорный autodiff, чекпойнты и LLM-бэкенд.
 5. Память ассистента, инструменты с разрешениями, изолированные агенты.
+
+## Stable resource identity (0.6, Stage 1)
+
+Модуль identity: StableId — ненулевой u128, строка из ровно 32
+строчных hex-цифр, 16 байт big endian. Идентификатор задаёт хост
+или проект; генератор UUID, файловый формат и миграция старых ID
+не реализованы. Catalog<T> ограничивает число записей, сортирует
+по ID, не перезаписывает запись молча. insert/replace при отказе
+возвращают входное значение. remove/replace возвращают прежнее
+значение, включая возможные Budget reservations. Раздельные каталоги
+имеют раздельные пространства ключей; хост обеспечивает уникальность
+между ними при необходимости. ECS Entity остаётся временным handle;
+после загрузки проекта привязка StableId к Entity создаётся заново.
+
+```rust
+use oe_core::identity::{StableId, Catalog};
+let key = StableId::new(1).unwrap();
+let mut catalog = Catalog::new(16);
+catalog.insert(key, "mesh or model reference").unwrap();
+assert_eq!(catalog.get(key), Some(&"mesh or model reference"));
+```
+
+Пять тестов добавлены; CI 0.6 Stage 1 ещё не подтверждён. APK 0.5
+собран и проверен в [CI #132](https://github.com/RayZenGreallyzzz/OE/actions/runs/46729402932), физическое устройство не проверено.

@@ -19,3 +19,8 @@ extern "C" JNIEXPORT jint JNICALL
 Java_game_oe_core_RustRuntime_nativeDestroy(JNIEnv*, jclass, jlong handle) {
     return oe_destroy(static_cast<uint64_t>(handle));
 }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_game_oe_core_RustRuntime_nativeSmokeTest(JNIEnv*, jclass) {
+    return oe_smoke_test();
+}

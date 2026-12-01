@@ -527,3 +527,40 @@ let view = decode(encoded.as_bytes(), limits).unwrap();
 assert_eq!(view.id(), key);
 assert_eq!(view.payload(), b"data");
 ```
+
+## Universal Resource Manager (0.6, Stage 3)
+
+Модуль resource_manager загружает проверенные OERF v1 пакеты в общий
+каталог, ограниченный числом записей и логическим Budget. Зависимости
+должны быть загружены раньше ресурса, который на них ссылается.
+Пакеты неизменяемы; такой порядок исключает циклы в загруженном графе.
+Повторный ID отклоняется. При ошибке валидации, лимита, зависимости,
+резерва или выделения буфера каталог и счётчики не изменяются.
+Менеджер владеет копией пакета и резервом её размера; входные буферы
+и метаданные BTreeMap учитываются отдельно либо не учитываются.
+view возвращает borrowed ResourceView, packet_bytes — исходный пакет.
+unload отклоняет выгрузку при наличии зависимых записей; сначала нужно
+выгрузить потребителей. clear удаляет весь каталог и освобождает его
+резервы, не затрагивая внешние резервы. Borrowing предотвращает
+изменение каталога при использовании заимствованного представления.
+
+```rust
+use oe_core::{budget::Budget, identity::StableId,
+    resource_format::{encode, FormatLimits, ResourceKind},
+    resource_manager::ResourceManager};
+let budget = Budget::new(4096);
+let limits = FormatLimits::default();
+let key = StableId::new(1).unwrap();
+let packet = encode(key, ResourceKind::Texture, &[], b"opaque", limits, &budget).unwrap();
+let mut manager = ResourceManager::new(16, limits, budget.clone());
+manager.load(packet.as_bytes()).unwrap();
+drop(packet);
+assert_eq!(manager.view(key).unwrap().payload(), b"opaque");
+manager.unload(key).unwrap();
+assert_eq!(budget.used(), 0);
+```
+
+Нет файлового I/O, автоматического стриминга, кеширования, hot reload,
+декодирования payload, фоновой загрузки или GPU residency. Пока только
+синхронное управление уже предоставленными пакетами в памяти. Шесть
+тестов добавлены; результат CI Stage 3 ещё не подтверждён.

@@ -6,8 +6,8 @@ android {
         applicationId 'com.phoenix.animator'
         minSdk 26
         targetSdk 34
-        versionCode 11
-        versionName '0.11.0'
+        versionCode 12
+        versionName '0.12.0'
         manifestPlaceholders = [phoenixIcon: file('src/main/res/drawable-nodpi/ic_phoenix_art.png').exists() ? '@drawable/ic_phoenix_art' : '@drawable/ic_phoenix']
     }
     compileOptions {

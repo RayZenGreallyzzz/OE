@@ -1,4 +1,4 @@
-# Phoenix 2D Animator — Android beta 0.12.1
+# Phoenix 2D Animator — Android beta 0.13
 
 English-language 3D-to-2D sprite capture studio. The application is isolated in this directory and does not replace the existing OE project.
 
@@ -10,6 +10,10 @@ English-language 3D-to-2D sprite capture studio. The application is isolated in 
 ## View Setup and camera lock
 - Before capturing, choose one of three quick views: Isometric (45° yaw, 35.3° elevation), Side (90° yaw, 0° elevation), or Top (90° elevation). Front-facing is a direction within the horizontal view, not a separate projection. Custom yaw, elevation and zoom remain available. Horizontal/vertical drag orbits the model; pinch adjusts zoom.
 - **Confirm view · Fit & lock** or the first capture automatically locks the camera for the loaded model. **Lock without fitting** preserves the current framing. The lock freezes orthographic scale, elevation, pivot, frame size and pixel scale, but yaw remains editable. Automatic framing scans all animations before locking unless manual zoom is selected for first capture. Capture 8 directions renders eight separate horizontal strips, starting from the yaw at lock time; this same base yaw is reused for all subsequent multi-direction recordings while locked. Single-direction capture uses the currently selected yaw. JSON records camera parameters. The lock resets on model change. Manual framing may crop extreme poses; fit before locking if necessary.
+
+## Sprite Slicer
+- Expand Sprite Slicer below the atlas. Tap a sprite in the atlas or select a frame number to preview the original untrimmed frame. Save frame PNG exports just that frame; Slice this atlas exports individual PNGs and a manifest; Slice animation exports all captured directions of the selected animation, including original sheets and separate frame PNGs in each direction folder.
+- Slicing uses recorded frame rectangles, removes only atlas gutters, preserves frame dimensions, alpha, timing and pivot coordinates in the ZIP manifest. No rerendering or rescaling. The tool operates on captured sheets in the current session. Imported third-party sheets are not yet supported.
 
 ## Animation folders
 - The gallery filters by animation; selecting another animation shows its own captured sheets instead of mixing all actions. Direction / atlas selects a sheet inside that group.

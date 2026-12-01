@@ -1,11 +1,11 @@
-# Phoenix 2D Animator — Android beta 0.12
+# Phoenix 2D Animator — Android beta 0.12.1
 
 English-language 3D-to-2D sprite capture studio. The application is isolated in this directory and does not replace the existing OE project.
 
 ## Neon plasma branding
 - Purple-black panels, cyan navigation, magenta recording accents and golden action buttons. Checkerboard canvases remain neutral for evaluating sprites.
 - Launch screen uses optional packaged artwork at `app/src/main/assets/branding/splash.jpg`; if absent, the neon loading screen is shown. To set the original artwork directly on the device, expand Camera, framing & lighting > Branding & launch screen > Choose splash artwork. The selected image is resized if necessary and stored locally for subsequent launches; Preview splash and Reset splash are provided. No upload or network is required.
-- The launcher uses an illustrated vector based on the glowing spiral symbol in the reference. An optional exact image crop can override it at `app/src/main/res/drawable-nodpi/ic_phoenix_art.png` during build. Both packaged art files are optional; the code repository does not yet contain the supplied binary reference artwork.
+- The build now prepares the uploaded neon flame PNG as the actual launcher icon, and the uploaded cosmic meerkat PNG as the default splash. Run `python3 scripts/prepare-branding.py` with Pillow installed before a local Gradle build. An optional exact image crop can override it at `app/src/main/res/drawable-nodpi/ic_phoenix_art.png` during build. GitHub Actions generates both packaged assets automatically from the two PNG files in the repository root.
 
 ## View Setup and camera lock
 - Before capturing, choose one of three quick views: Isometric (45° yaw, 35.3° elevation), Side (90° yaw, 0° elevation), or Top (90° elevation). Front-facing is a direction within the horizontal view, not a separate projection. Custom yaw, elevation and zoom remain available. Horizontal/vertical drag orbits the model; pinch adjusts zoom.

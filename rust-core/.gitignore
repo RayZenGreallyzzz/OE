@@ -1,3 +1,8 @@
 /target/
 /adapters/*/target/
 /scene.ppm
+
+# Standalone Android diagnostic output and debug keys
+/adapters/android/smoke/build/
+*.jks
+*.keystore

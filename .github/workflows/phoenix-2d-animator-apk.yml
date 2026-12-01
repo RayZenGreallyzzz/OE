@@ -5,6 +5,8 @@ on:
     paths:
       - 'phoenix-2d-animator/**'
       - '.github/workflows/phoenix-2d-animator-apk.yml'
+      - 'Неоновая магическая эмблема пламени.png'
+      - 'Неоновая медитация космического суриката.png'
   workflow_dispatch:
 
 permissions:
@@ -55,6 +57,13 @@ jobs:
           Path('/tmp/phoenix-check.mjs').write_text(js)
           PY
           node --check /tmp/phoenix-check.mjs
+      - name: Prepare bundled neon branding
+        run: |
+          python3 -m venv /tmp/phoenix-branding
+          /tmp/phoenix-branding/bin/pip install Pillow==11.3.0
+          /tmp/phoenix-branding/bin/python scripts/prepare-branding.py
+          test -s app/src/main/res/drawable-nodpi/ic_phoenix_art.png
+          test -s app/src/main/assets/branding/splash.jpg
       - name: Assemble debug APK
         run: gradle :app:assembleDebug --no-daemon
       - name: Upload test APK

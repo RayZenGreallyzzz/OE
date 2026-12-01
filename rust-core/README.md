@@ -481,3 +481,49 @@ assert_eq!(catalog.get(key), Some(&"mesh or model reference"));
 
 Пять тестов добавлены; CI 0.6 Stage 1 ещё не подтверждён. APK 0.5
 собран и проверен в [CI #132](https://github.com/RayZenGreallyzzz/OE/actions/runs/46729402932), физическое устройство не проверено.
+
+## OERF resource envelope (0.6, Stage 2)
+
+OERF v1 — бинарная оболочка одного ресурса; не декодер GLB, PNG,
+сцены или модели. Виды Mesh, Texture, Material, Scene, Audio, Tensor,
+Model, AssistantMemory и Opaque. Все числа big endian.
+
+| Offset | Bytes | Field |
+| ---: | ---: | --- |
+| 0 | 4 | Magic OERF |
+| 4 | 2 | Version = 1 |
+| 6 | 2 | ResourceKind |
+| 8 | 16 | StableId |
+| 24 | 8 | Payload length |
+| 32 | 4 | Reference count |
+| 36 | 4 | CRC-32/ISO-HDLC |
+| 40 | 16 * count | StableId references |
+| following | payload length | Opaque payload |
+
+CRC покрывает байты 0..36 и 40..end. Ссылки строго возрастают,
+без нулей, повторов и ссылки на собственный ID. Не проверяются
+существование ресурсов, циклы между ними или семантика payload.
+Декодирование возвращает borrowed ResourceView без аллокаций,
+проверяет версию, вид, длины, лимиты, CRC и ссылки; лишние байты
+запрещены. По умолчанию 64 MiB payload и 4096 ссылок, хост задаёт
+меньшие/большие лимиты по потребности. Кодирование резервирует размер
+выхода в Budget до аллокации, возвращает EncodedResource с резервом
+на срок жизни. Это не ограничение физической RAM; входные буферы
+и метаданные allocator не учитываются. CRC не криптографическая
+подпись и не шифрование, особенно для приватной памяти ассистента.
+Нет файлового I/O, атомарной записи, компрессии, миграции версий,
+проверки содержимого payload. Данные будущих форматов читаются только
+после добавления соответствующих декодеров. Семь тестов добавлены,
+новый CI пока не подтверждён.
+
+```rust
+use oe_core::{budget::Budget, identity::StableId,
+    resource_format::{encode, decode, ResourceKind, FormatLimits}};
+let budget = Budget::new(1024);
+let limits = FormatLimits::default();
+let key = StableId::new(10).unwrap();
+let encoded = encode(key, ResourceKind::Opaque, &[], b"data", limits, &budget).unwrap();
+let view = decode(encoded.as_bytes(), limits).unwrap();
+assert_eq!(view.id(), key);
+assert_eq!(view.payload(), b"data");
+```

@@ -213,6 +213,54 @@ SAXPY, 8 интерактивных ECS. Сначала все workers заня�
 не длительная нагрузка и не доказательство аппаратного ускорения.
 Результаты нового CI пока не подтверждены.
 
+## Adaptive Performance (этап 0.5, Stage 8)
+
+Опциональный host-driven AdaptivePolicy из модуля adaptive ограничивает
+приём **новых** Background-задач, отправленных через policy.submit.
+observe_controller берёт снимки ожидающей очереди prioritized JobPool и
+логического Budget; хост передаёт измеренную задержку (например,
+app.runtime_profile().unwrap().tick().timing.last после tick).
+Снимки не атомарны между собой. FIFO не предоставляет queue_snapshot.
+
+Стартовая политика (пороги — предварительная эвристика, не
+оптимизированные параметры):
+- Normal: до 4 новых фоновых задач за интервал наблюдения.
+- Constrained: до 1 после двух наблюдений >=80% очереди/памяти
+  или задержки >= заданной цели.
+- Critical: 0 немедленно при >=95% очереди/памяти либо >=2x цели.
+- Восстановление ступенчатое, 4 последовательных наблюдения <=50%
+  очереди/памяти и <= половины цели на ступень. При отсутствии
+  задержки восстановление определяется ресурсами.
+
+Квота обновляется вызовом observe, который хост делает один раз за
+интервал. Настройка latency_target и квот через PolicyConfig.
+Interactive и Normal не ограничены этой квотой, но могут получить
+отказ общего бюджета/очереди. Deferred требует обработки хостом;
+нет внутренней очереди повторов. Принятые задачи не прерываются.
+Прямой submit_priority минует политику. Не измеряет CPU/GPU load,
+физическую RAM, температуру; не меняет качество графики, число
+потоков или частоты. При постоянном Critical новые фоновые работы
+могут откладываться неопределённо долго.
+
+```rust
+use oe_core::{adaptive::{AdaptivePolicy, PolicyConfig}, jobs::Priority,
+    resources::{ResourceController, ResourceLimits, Workload}};
+use std::time::Duration;
+let c = ResourceController::new_prioritized(
+    ResourceLimits::for_host(Workload::Hybrid, 64 * 1024 * 1024)
+).unwrap();
+let mut policy = AdaptivePolicy::new(PolicyConfig::new(Duration::from_millis(16))).unwrap();
+policy.observe_controller(&c, Some(Duration::from_millis(10))).unwrap();
+let job = policy.submit(&c, Priority::Background, 1024, None, |ctx| {
+    ctx.checkpoint()?;
+    Ok(42)
+}).unwrap();
+assert_eq!(job.wait(), Ok(42)); // CLI; UI использует try_take
+```
+
+Проверки переходов, гистерезиса и интеграции добавлены; новый CI
+ещё не подтверждён.
+
 ## Performance Benchmark (этап 0.5)
 
 ```sh

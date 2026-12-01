@@ -1,0 +1,34 @@
+"""Prepare bundled branding from the two reference PNG files in the repository root."""
+from pathlib import Path
+from PIL import Image, ImageOps
+
+project = Path(__file__).resolve().parents[1]
+root = project.parent
+icon_source = root / "Неоновая магическая эмблема пламени.png"
+splash_source = root / "Неоновая медитация космического суриката.png"
+
+icon_target = project / "app/src/main/res/drawable-nodpi/ic_phoenix_art.png"
+splash_target = project / "app/src/main/assets/branding/splash.jpg"
+for path in (icon_source, splash_source):
+    if not path.is_file():
+        raise FileNotFoundError(path)
+icon_target.parent.mkdir(parents=True, exist_ok=True)
+splash_target.parent.mkdir(parents=True, exist_ok=True)
+
+with Image.open(icon_source) as source:
+    art = ImageOps.exif_transpose(source).convert("RGBA")
+    # Keep the entire supplied icon, including its neon frame.
+    art.thumbnail((512, 512), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGBA", (512, 512), (11, 9, 25, 255))
+    canvas.alpha_composite(art, ((512 - art.width)//2, (512 - art.height)//2))
+    canvas.save(icon_target, optimize=True)
+
+with Image.open(splash_source) as source:
+    art = ImageOps.exif_transpose(source).convert("RGB")
+    # Preserve aspect ratio and the complete character.
+    art.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+    art.save(splash_target, quality=92, optimize=True)
+    print("Splash:", art.size)
+
+print("Icon:", icon_target, icon_target.stat().st_size, "bytes")
+print("Splash:", splash_target, splash_target.stat().st_size, "bytes")

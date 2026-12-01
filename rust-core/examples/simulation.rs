@@ -1,12 +1,16 @@
 //! Headless entity simulation plus background computation.
-use oe_core::{budget::Budget, jobs::JobPool, fixed_step::FixedStep, AppBuilder, Stage};
+use oe_core::{resources::{ResourceController, ResourceLimits, Workload}, fixed_step::FixedStep, Stage};
 use std::time::Duration;
 
 struct Position(f32);
 struct Velocity(f32);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut builder = AppBuilder::with_world_limit(1024);
+    let mut limits = ResourceLimits::for_host(Workload::Game, 4096);
+    limits.entity_slots = 1024;
+    limits.queue_capacity = 4;
+    let controller = ResourceController::new(limits)?;
+    let mut builder = controller.app_builder()?;
     builder.add_system(Stage::Startup, 0, "spawn", |ctx| {
         for i in 0..100 {
             let e = ctx.world.spawn().expect("entity capacity");
@@ -33,11 +37,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for _ in 0..plan.steps { app.tick(fixed.step())?; }
     }
 
-    let budget = Budget::new(4096);
+    let budget = controller.budget();
     let reservation = budget.reserve(100 * std::mem::size_of::<f32>()).expect("memory budget");
     let snapshot: Vec<_> = app.context().world.query::<Position>().map(|(_, p)| p.0).collect();
-    let pool = JobPool::new(2, 4)?;
-    let job = pool.submit_controlled(None, move |ctx| {
+    // Snapshot is already reserved; no additional working bytes requested.
+    let job = controller.submit(0, None, move |ctx| {
         let mut sum = 0.0f32;
         for chunk in snapshot.chunks(32) {
             ctx.checkpoint()?;

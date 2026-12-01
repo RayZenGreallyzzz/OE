@@ -1,27 +1,30 @@
-# Phoenix 2D Animator (prototype 0.2)
+# Phoenix 2D Animator — Android beta 0.3
 
-English-language 3D-to-2D sprite capture studio for Android and browsers. The application lives in this directory and does not replace the existing OE project.
+English-language 3D-to-2D sprite capture studio. The application is isolated in this directory and does not replace the existing OE project.
 
-## Use
+## Workflow
+1. Open the demo or choose a GLB / glTF and its local BIN and texture assets.
+2. Select an embedded animation or a procedural humanoid preset (Idle, Walk, Run, Attack, Jump, Hit, Death). Map bones manually if needed.
+3. Set yaw with the circular dial (0–360°), camera pitch, zoom and lighting. Lock the ground pivot to a chosen percentage of the frame (default X 50%, Y 75%). Horizontal root-motion stabilization uses hips or a root fallback. Grid and pivot marker are preview-only.
+4. Play, pause, scrub the timeline or step one sampled frame at a time.
+5. Choose output frame size, FPS, sheet columns, pixel scale (1/2/4/8), and 1/4/8 directions. Record samples one animation deterministically and previews all its sheets. Export All renders all non-static animations.
+6. Select a captured sheet and save its transparent PNG, or save the complete recording ZIP. JSON includes sheet paths, frame rectangles, timing, camera angles and pivot coordinates in frame pixels. Android uses the system document save picker.
 
-1. Choose a GLB or select a glTF plus all external textures and BIN assets. Try **Open demo character** to check the renderer first.
-2. Pick an embedded clip or a basic procedural animation. Procedural motions require matching humanoid bones; use Manual bone mapping if needed.
-3. Set yaw (0–360 degrees), pitch, zoom, lighting, FPS, resolution and direction count.
-4. Play or scrub the timeline. The guide grid and orange ground pivot marker are preview-only. Horizontal hips stabilization keeps locomotion in place when the hips are mapped.
-5. Record samples the animation at fixed intervals and packs transparent PNG sheets and a JSON manifest into ZIP. The first page is previewed and can be saved separately.
-6. On Android, select a destination in the system save dialog. The app does not need storage permissions.
+## Build and run
+GitHub Actions workflow **Phoenix 2D Animator APK** builds the debug APK on pushes to the `phoenix-2d-animator` branch. Download its artifact `Phoenix-2D-Animator-debug` from a successful run and extract the APK. It is debug-signed for direct testing, not a Play Store release.
 
-## Build
+Local prerequisites: JDK 17, Android SDK 35, Gradle 8.9, Node/npm and Bash. From this folder, run `bash scripts/vendor-web.sh`, then `gradle :app:assembleDebug`. Output: `app/build/outputs/apk/debug/app-debug.apk`.
 
-The branch-specific GitHub Actions workflow builds a debug APK as an artifact. Local build: JDK 17, Android SDK 35, Gradle 8.9; run `gradle :app:assembleDebug` from this directory. APK: `app/build/outputs/apk/debug/app-debug.apk`.
+To run in a desktop browser after vendoring: `python3 -m http.server 8080 --directory app/src/main/assets`, then open http://localhost:8080.
 
-The prototype needs an internet connection for the pinned Three.js 0.180.0, decoder and ZIP libraries. Android System WebView must support WebGL2. Browser code: `app/src/main/assets/index.html`. Models and rendered frames are processed locally. Do not load untrusted external resources. Basic humanoid presets are not full motion-capture retargeting. Pixel-art conversion is not implemented yet.
+Three.js 0.180.0 (including Draco, Meshopt and KTX2 decoders) and JSZip 3.10.1 are packaged in the APK; internet access is required at build time, not for normal app operation. Models must use local resources. WebGL2 and a modern Android System WebView are required. No model is uploaded.
 
 ## Device test checklist
+- Demo, all seven basic motions, playback and frame stepping.
+- Embedded clips and skinned humanoid GLB without clips; manual bone mapping.
+- Draco, Meshopt, KTX2 and multipart glTF.
+- Touch yaw dial, fixed pivot, 4/8 directions, smooth and pixel rendering.
+- Transparent PNG sheet preview and save, ZIP and manifest, export cancellation.
+- Offline mode, large models, Android document picker, restart and screen rotation.
 
-- Demo model, play and timeline, all seven procedural motions.
-- GLB with embedded animations, skinned humanoid without clips, Draco, Meshopt, KTX2 and multipart glTF.
-- Touch yaw dial, 4/8 directions, stable pivot and framing.
-- Record ZIP, transparent PNG preview, manifest frame coordinates, cancel export.
-- Save files with Android's system document picker.
-- Verify large model and sheet performance; reduce resolution/FPS if memory is low.
+Procedural animation is approximate, not motion-capture retargeting; arbitrary rigs can require manual mapping or embedded clips. Large exports are capped to reduce memory pressure. Real-device testing remains required.

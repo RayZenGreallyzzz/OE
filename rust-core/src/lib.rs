@@ -20,6 +20,7 @@ pub mod fixed_step;
 pub mod jobs;
 pub mod resources;
 pub mod adaptive;
+pub mod identity;
 
 use std::{
     any::{type_name, Any, TypeId},

@@ -29,6 +29,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Bundle offline web libraries
+        run: bash scripts/vendor-web.sh
       - name: Check web module syntax
         run: |
           python3 - <<'PY'

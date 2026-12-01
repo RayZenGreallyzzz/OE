@@ -29,6 +29,11 @@ public final class RustRuntime implements AutoCloseable {
             if (nativeDestroy(old) != 0) throw new IllegalStateException("OE close failed");
         }
     }
+    /** Independent bounded diagnostic; invoke from a background thread. */
+    public static void smokeTest() {
+        if (nativeSmokeTest() != 0) throw new IllegalStateException("OE core smoke failed");
+    }
+    private static native int nativeSmokeTest();
     private static native long nativeCreate(int maxSlots);
     private static native int nativeTick(long handle, long deltaMicros);
     private static native long nativeFrame(long handle);

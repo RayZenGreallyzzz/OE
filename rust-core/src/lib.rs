@@ -1,6 +1,13 @@
 //! OE universal headless runtime. No external dependencies.
 #![forbid(unsafe_code)]
 
+pub mod assets;
+pub mod autograd;
+pub mod camera;
+pub mod neural;
+pub mod scene;
+pub mod software;
+pub mod tilemap;
 pub mod budget;
 pub mod buffer;
 pub mod math;

@@ -36,6 +36,7 @@ pub enum Error {
     MissingResource(&'static str),
     InvalidState { operation: &'static str, state: State },
     ClockOverflow,
+    EventCapacity { limit: usize },
     SystemFailed { name: String, stage: Stage, reason: String },
     Message(String),
 }
@@ -49,6 +50,7 @@ impl fmt::Display for Error {
             Self::MissingResource(n) => write!(f, "missing resource: {n}"),
             Self::InvalidState { operation, state } => write!(f, "cannot {operation} in {state:?}"),
             Self::ClockOverflow => write!(f, "simulation clock overflow"),
+            Self::EventCapacity { limit } => write!(f, "event queue capacity reached ({limit})"),
             Self::SystemFailed { name, stage, reason } => write!(f, "{stage:?}/{name}: {reason}"),
             Self::Message(m) => f.write_str(m),
         }
@@ -92,18 +94,52 @@ impl Resources {
     }
 }
 
+/// Default maximum number of pending events across all event types.
+pub const DEFAULT_EVENT_LIMIT: usize = 4096;
+
 /// Events emitted during tick N are visible throughout tick N+1.
 /// Reads do not consume events. Events expire after one readable tick.
-#[derive(Default)]
+/// Each of the two buffers holds at most limit events. This is a count
+/// limit, not a byte limit; event payloads can own additional allocations.
 pub struct Events {
     current: Buffer,
     pending: Buffer,
+    limit: usize,
+    current_len: usize,
+    pending_len: usize,
+    accepted: u64,
+    rejected: u64,
+}
+impl Default for Events {
+    fn default() -> Self { Self::new(DEFAULT_EVENT_LIMIT) }
 }
 impl Events {
-    pub fn send<T: Send + Sync + 'static>(&mut self, event: T) {
+    /// A zero limit disables event submission.
+    pub fn new(limit: usize) -> Self {
+        Self {
+            current: Buffer::new(), pending: Buffer::new(), limit,
+            current_len: 0, pending_len: 0, accepted: 0, rejected: 0,
+        }
+    }
+    pub fn limit(&self) -> usize { self.limit }
+    pub fn current_len(&self) -> usize { self.current_len }
+    pub fn pending_len(&self) -> usize { self.pending_len }
+    /// Lifetime counters; saturate rather than wrap.
+    pub fn accepted(&self) -> u64 { self.accepted }
+    pub fn rejected(&self) -> u64 { self.rejected }
+    /// Reject the newest event when the pending buffer is full.
+    /// The caller chooses whether to propagate or handle the error.
+    pub fn send<T: Send + Sync + 'static>(&mut self, event: T) -> Result {
+        if self.pending_len >= self.limit {
+            self.rejected = self.rejected.saturating_add(1);
+            return Err(Error::EventCapacity { limit: self.limit });
+        }
         self.pending.entry(TypeId::of::<T>())
             .or_insert_with(|| Box::new(Vec::<T>::new()))
             .downcast_mut::<Vec<T>>().expect("event type invariant").push(event);
+        self.pending_len += 1;
+        self.accepted = self.accepted.saturating_add(1);
+        Ok(())
     }
     pub fn read<T: Send + Sync + 'static>(&self) -> &[T] {
         self.current.get(&TypeId::of::<T>())
@@ -113,6 +149,8 @@ impl Events {
     fn advance(&mut self) {
         self.current.clear();
         std::mem::swap(&mut self.current, &mut self.pending);
+        self.current_len = self.pending_len;
+        self.pending_len = 0;
     }
 }
 
@@ -185,6 +223,11 @@ impl AppBuilder {
     /// Configure a bounded entity-slot count before modules install.
     pub fn with_world_limit(max_slots: usize) -> Self {
         Self { ctx: Context { world: ecs::World::new(max_slots), ..Context::default() }, ..Self::default() }
+    }
+    /// Set the per-tick event count limit before building the application.
+    pub fn with_event_limit(mut self, limit: usize) -> Self {
+        self.ctx.events = Events::new(limit);
+        self
     }
     pub fn add_resource<T: Send + Sync + 'static>(&mut self, value: T) -> Result {
         self.ctx.resources.insert(value)
@@ -272,5 +315,60 @@ impl App {
             if let Err(e) = s.execute(&mut self.ctx) { errors.push(e); }
         }
         errors
+    }
+}
+
+#[cfg(test)]
+mod event_capacity_tests {
+    use super::*;
+
+    #[test]
+    fn mixed_types_share_limit_and_preserve_accepted_events() {
+        let mut e = Events::new(2);
+        e.send(7u32).unwrap();
+        e.send("hello").unwrap();
+        assert_eq!(e.send(8u32), Err(Error::EventCapacity { limit: 2 }));
+        assert_eq!((e.pending_len(), e.current_len()), (2, 0));
+        assert_eq!((e.accepted(), e.rejected()), (2, 1));
+        e.advance();
+        assert_eq!(e.read::<u32>(), &[7]);
+        assert_eq!(e.read::<&str>(), &["hello"]);
+        assert_eq!((e.pending_len(), e.current_len()), (0, 2));
+        e.send(9u32).unwrap();
+        assert_eq!(e.read::<u32>(), &[7]);
+        e.advance();
+        assert_eq!(e.read::<u32>(), &[9]);
+        assert!(e.read::<&str>().is_empty());
+        e.advance();
+        assert_eq!((e.pending_len(), e.current_len()), (0, 0));
+        assert_eq!((e.accepted(), e.rejected()), (3, 1));
+    }
+
+    #[test]
+    fn zero_limit_and_default() {
+        assert_eq!(Events::default().limit(), DEFAULT_EVENT_LIMIT);
+        let mut e = Events::new(0);
+        assert_eq!(e.send(()), Err(Error::EventCapacity { limit: 0 }));
+        e.advance();
+        assert_eq!((e.current_len(), e.pending_len()), (0, 0));
+        assert_eq!(e.rejected(), 1);
+    }
+
+    #[test]
+    fn limit_reopens_each_tick_and_is_shared_across_systems() {
+        let mut b = AppBuilder::with_world_limit(8).with_event_limit(1);
+        b.add_system(Stage::Update, 0, "first", |c| c.events.send(42u32)).unwrap();
+        b.add_system(Stage::PostUpdate, 0, "second", |c| {
+            assert_eq!(c.events.send(true), Err(Error::EventCapacity { limit: 1 }));
+            Ok(())
+        }).unwrap();
+        let mut a = b.build();
+        a.start().unwrap();
+        a.tick(Duration::ZERO).unwrap();
+        assert_eq!(a.context().events.current_len(), 0);
+        a.tick(Duration::ZERO).unwrap();
+        assert_eq!(a.context().events.read::<u32>(), &[42]);
+        assert_eq!(a.context().events.pending_len(), 1);
+        assert_eq!(a.context().events.rejected(), 2);
     }
 }

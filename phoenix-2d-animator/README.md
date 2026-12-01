@@ -1,4 +1,4 @@
-# Phoenix 2D Animator — Android beta 0.11
+# Phoenix 2D Animator — Android beta 0.12
 
 English-language 3D-to-2D sprite capture studio. The application is isolated in this directory and does not replace the existing OE project.
 
@@ -8,8 +8,8 @@ English-language 3D-to-2D sprite capture studio. The application is isolated in 
 - The launcher uses an illustrated vector based on the glowing spiral symbol in the reference. An optional exact image crop can override it at `app/src/main/res/drawable-nodpi/ic_phoenix_art.png` during build. Both packaged art files are optional; the code repository does not yet contain the supplied binary reference artwork.
 
 ## View Setup and camera lock
-- Before capturing, choose Front, Side, Isometric (45° yaw, 35.3° elevation), or Top (90° elevation), or adjust yaw, elevation and zoom manually. Horizontal/vertical drag orbits the model; pinch adjusts zoom.
-- **Lock current view** freezes orthographic scale, elevation, pivot, frame size and pixel scale, but yaw remains editable. **Fit all & lock** scans the animations first. Capture 8 directions renders eight separate horizontal strips, starting from the yaw at lock time; this same base yaw is reused for all subsequent multi-direction recordings while locked. Single-direction capture uses the currently selected yaw. JSON records camera parameters. The lock resets on model change. Manual framing may crop extreme poses; fit before locking if necessary.
+- Before capturing, choose one of three quick views: Isometric (45° yaw, 35.3° elevation), Side (90° yaw, 0° elevation), or Top (90° elevation). Front-facing is a direction within the horizontal view, not a separate projection. Custom yaw, elevation and zoom remain available. Horizontal/vertical drag orbits the model; pinch adjusts zoom.
+- **Confirm view · Fit & lock** or the first capture automatically locks the camera for the loaded model. **Lock without fitting** preserves the current framing. The lock freezes orthographic scale, elevation, pivot, frame size and pixel scale, but yaw remains editable. Automatic framing scans all animations before locking unless manual zoom is selected for first capture. Capture 8 directions renders eight separate horizontal strips, starting from the yaw at lock time; this same base yaw is reused for all subsequent multi-direction recordings while locked. Single-direction capture uses the currently selected yaw. JSON records camera parameters. The lock resets on model change. Manual framing may crop extreme poses; fit before locking if necessary.
 
 ## Animation folders
 - The gallery filters by animation; selecting another animation shows its own captured sheets instead of mixing all actions. Direction / atlas selects a sheet inside that group.

@@ -1,4 +1,4 @@
-# Phoenix 2D Animator — Android beta 0.4
+# Phoenix 2D Animator — Android beta 0.5
 
 English-language 3D-to-2D sprite capture studio. The application is isolated in this directory and does not replace the existing OE project.
 
@@ -7,6 +7,11 @@ English-language 3D-to-2D sprite capture studio. The application is isolated in 
 2. Select a camera angle (0–360°), 8/16/24 frames and transparent spacing (default 4 px).
 3. Press **Play & Capture**. One cycle plays, then fixed-time samples are rendered as a horizontal atlas below the viewport. Swipe horizontally to inspect all frames.
 4. Save PNG or ZIP + JSON directly under the atlas. Disable auto capture to play without recording. Record captures immediately without playback. Quick capture uses the current direction; batch export still supports 1/4/8 directions. The single-row atlas is capped at 8192 px wide; reduce frame size for large frame counts.
+
+## Capture library and touch controls
+- Each successful recording stays in the session library; failed or cancelled captures do not remove prior recordings. Select the animation, angle and page from the atlas selector. Save PNG or ZIP + JSON for that capture, play the selected sheet as 2D sprites, remove a capture, or save the entire collection in one ZIP.
+- Swipe the 3D viewport to change yaw; pinch with two fingers to zoom. Direction presets highlight the current angle. Frame size, count and spacing sit next to the atlas.
+- Camera and render preferences persist locally between launches. The capture collection is session-only and cleared on a successful model change (with confirmation); save it before closing. Collection storage is limited to 96 MB of compressed in-memory data.
 
 ## Advanced workflow
 1. Open the demo or choose a GLB / glTF and its local BIN and texture assets.

@@ -89,17 +89,26 @@ Host: Android / Windows / Linux / macOS
 - [x] Подтвердить Rust CI Stage 6–7 на Linux/Windows 1.75/stable, ARM64/JNI и native adapters; Linux stable 47 тестов, 0 ошибок. Mixed benchmark: [QA_MIXED_0_5.md](QA_MIXED_0_5.md). macOS ещё в очереди.
 - [x] Stage 8: добавить opt-in AdaptivePolicy (гистерезис, три состояния, фоновые квоты, реальные snapshots очереди и Budget, latency от хоста), пять тестов. Пороги предварительные, не автоматический контроль GPU/нагрева.
 - [x] Stage 8: Linux/Windows 1.75/stable и Android ARM64 cross-check успешны, Linux stable 52 теста, 0 ошибок ([CI #106](https://github.com/RayZenGreallyzzz/OE/actions/runs/46700768793)). macOS в очереди.
-- [x] Добавить повторяемый hybrid regression: 1600 тиков, 100 циклов изменения логического бюджета, ECS/events, 2 workers, Tensor, приоритет и адаптивные квоты. Код теста добавлен; CI для него ещё не подтверждён.
+- [x] Добавить повторяемый hybrid regression: 1600 тиков, 100 циклов изменения логического бюджета, ECS/events, 2 workers, Tensor, приоритет и адаптивные квоты. CI #132: тест успешно пройден.
 - [ ] Проверить длительную нагрузку и подобрать адаптивную политику на реальном устройстве.
 - [x] Stage 9: добавить отдельный Android smoke host game.oe.smoke, JNI diagnostic ECS/Tensor/Jobs/Adaptive, HandlerThread lifecycle, ARM64 debug APK build/verify в CI. Существующий редактор не меняется.
 - [x] Stage 9 CI #125: Linux/Windows 1.75/stable, macOS 1.75, ARM64 cross-check и native adapters успешны; 2 FFI теста, включая shared_core_smoke, успешны. macOS stable отменён. JNI .so собран; APK блокирован отсутствием sdkmanager в PATH.
 - [x] Исправить обнаружение SDK в CI: использовать уже установленные пакеты, искать sdkmanager по абсолютному пути при необходимости; включить static STL и проверку ARM64 ELF/16K alignment.
-- [ ] Подтвердить исправленную сборку Stage 9, получить APK, испытать ABI и lifecycle на физическом arm64-v8a Android (PASS, pause/resume, reset, поворот, повторный запуск).
+- [x] CI #132: APK успешно собран, v2/v3 подпись и ELF 16 KiB проверены, Linux stable 53 теста, 0 ошибок; Windows/Linux 1.75/stable, macOS 1.75, Android ARM64 и native adapters успешны. macOS stable отменён, общий CI не зелёный. [APK artifact](https://github.com/RayZenGreallyzzz/OE/actions/runs/46729402932/artifacts/15531083917).
+- [ ] Испытать ABI и lifecycle на физическом arm64-v8a Android (PASS, pause/resume, reset, поворот, повторный запуск).
 - [ ] Документировать результаты, ограничения и следующий шаг. Не менять основной редактор до отдельного решения.
 
 Прогресс этапа 0.5: bounded Events реализован, счётчики accepted/rejected и текущая/ожидающая длина добавлены; пример hybrid и runtime-тесты мигрированы на Result. RuntimeProfile добавлен: opt-in, ограничение имён, wall-clock систем и целых тиков, тесты и вывод в hybrid. Task Controller добавлен; старый submit сохранён, новый submit_controlled применён в игровой симуляции и обучении сети. Resource Controller добавлен; simulation и learn_xor используют профили с общим учётом памяти. Performance Benchmark добавлен: 5 сценариев, smoke/full, CSV, CI matrix. Подтверждённый baseline Stage 1–5 сохранён отдельно. Stage 6: Priority Scheduler и mixed priority benchmark добавлены. Stage 6–7 подтверждены на Linux/Windows, измерения сохранены. Stage 8: Linux/Windows CI подтверждён. Stage 9: независимый smoke APK и расширенная диагностика JNI добавлены; требуется результат сборки и проверка на устройстве. Версия пакета остаётся 0.4.0 до завершения этапа.
 
-## 6. Дисциплина разработки
+## 6. Начало работ 0.6 (параллельно проверке 0.5 на устройстве)
+
+- [x] Stage 1: StableId — ненулевой 128-битный ID, канонический текст/байты, bounded Catalog<T>, пять тестов. Независим от ECS handle; назначение ID и сохранение данных остаются ответственностью хоста. CI нового кода ещё не подтверждён.
+- [ ] Версионированный формат ресурсов: ограничения размера, строгая валидация, ссылки по StableId, тесты roundtrip и повреждённых данных.
+- [ ] Общие интерфейсы CPU/GPU buffers и вычислений, затем графический GPU pipeline и расширение AI kernels.
+
+Версия 0.5 не считается завершённой до проверки на физическом Android и macOS stable; версия пакета пока 0.4.0. Не сливать в main.
+
+## 7. Дисциплина разработки
 
 Каждое изменение: небольшие коммиты, тесты, документация ограничений; main остаётся стабильной. Новые зависимости фиксируются и проверяются. Непроверенные предположения отмечаются как таковые. Для GPU smoke на software Vulkan не заявлять аппаратное ускорение.
 

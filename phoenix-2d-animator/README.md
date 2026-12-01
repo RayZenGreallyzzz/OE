@@ -1,6 +1,11 @@
-# Phoenix 2D Animator — Android beta 0.8
+# Phoenix 2D Animator — Android beta 0.9
 
 English-language 3D-to-2D sprite capture studio. The application is isolated in this directory and does not replace the existing OE project.
+
+## Neon plasma branding
+- Purple-black panels, cyan navigation, magenta recording accents and golden action buttons. Checkerboard canvases remain neutral for evaluating sprites.
+- Launch screen uses optional packaged artwork at `app/src/main/assets/branding/splash.jpg`; if absent, the neon loading screen is shown. To set the original artwork directly on the device, expand Camera, framing & lighting > Branding & launch screen > Choose splash artwork. The selected image is resized if necessary and stored locally for subsequent launches; Preview splash and Reset splash are provided. No upload or network is required.
+- The launcher uses an illustrated vector based on the glowing spiral symbol in the reference. An optional exact image crop can override it at `app/src/main/res/drawable-nodpi/ic_phoenix_art.png` during build. Both packaged art files are optional; the code repository does not yet contain the supplied binary reference artwork.
 
 ## Canvas-first workspace
 - Wide single-column layout, compact model and animation controls, collapsible rig/camera/export settings. The 3D preview and atlas can expand independently into full-screen workspace modes. 3D playback and direction controls remain available in expanded mode.

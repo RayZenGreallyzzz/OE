@@ -206,6 +206,13 @@ impl JobPool {
         }
         Ok(pool)
     }
+    /// Snapshot of waiting jobs (not running jobs) and maximum queue size.
+    /// Available only for open prioritized pools.
+    pub fn queue_snapshot(&self) -> Option<(usize, usize)> {
+        let Sender::Prioritized(shared) = self.sender.as_ref()? else { return None; };
+        let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        Some((state.len, state.capacity))
+    }
     pub fn worker_count(&self) -> usize { self.workers.len() }
     pub fn submit<T, F>(&self, f: F) -> Result<Job<T>, SubmitError>
     where T: Send + 'static, F: FnOnce() -> T + Send + 'static {

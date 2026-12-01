@@ -66,7 +66,8 @@ ControlledJob предоставляет cancel, token, try_take и wait. Коп
 может использоваться другим потоком; drop handle/token не отменяет задачу.
 Отменённая ожидающая задача занимает слот до извлечения worker.
 Нет принудительного прерывания, отмены блокирующего I/O, вытеснения,
-отката побочных эффектов, автоматической отмены при shutdown или приоритетов.
+отката побочных эффектов или автоматической отмены при shutdown.
+FIFO остаётся режимом по умолчанию; опциональный Priority Scheduler описан ниже.
 
 ```rust
 use oe_core::jobs::JobPool;
@@ -156,6 +157,41 @@ submit резервирует заявленные временные байты
 и learn_xor используют этот модуль. Тесты добавлены; результаты CI
 ещё не подтверждены.
 
+## Priority Scheduler (этап 0.5, Stage 6)
+
+`JobPool::new_prioritized(workers, queue_capacity)` и
+`ResourceController::new_prioritized(limits)` включают ограниченную
+очередь с тремя классами: Interactive, Normal, Background.
+`submit_controlled_priority` и `submit_priority` принимают класс;
+старые submit/submit_controlled используют Normal.
+При заполнении всех классов выбирается 4:2:1 по числу извлечённых задач,
+FIFO внутри класса. Пустые классы пропускаются. Очередь общая: Interactive
+не вытесняет уже принятые задачи. Это справедливость по dispatch, не по
+CPU-времени, дедлайну или порядку завершения при нескольких workers.
+Работающие задачи не прерываются, поэтому длительные вычисления
+следует разбивать на порции. Приоритет OS-потока не меняется.
+Ёмкость prioritized-очереди должна быть больше нуля; старый FIFO
+поддерживает rendezvous при нуле. Ненормальный приоритет в FIFO
+возвращает SubmitError::PriorityUnsupported (учесть в exhaustive match).
+Резервы памяти, отмена и дедлайны работают по прежним правилам.
+
+```rust
+use oe_core::{jobs::Priority, resources::{ResourceController, ResourceLimits, Workload}};
+let controller = ResourceController::new_prioritized(
+    ResourceLimits::for_host(Workload::Hybrid, 64 * 1024 * 1024)
+).unwrap();
+let job = controller.submit_priority(Priority::Interactive, 1024, None, |ctx| {
+    ctx.checkpoint()?;
+    Ok(42)
+}).unwrap();
+assert_eq!(job.wait(), Ok(42)); // CLI; UI использует try_take
+```
+
+Применение: Interactive — подготовка ответа/реакция на ввод;
+Normal — игровые и ассистентские задачи обычной важности;
+Background — обучение, стриминг ресурсов, индексация памяти.
+Это классификация хостом, не автоматическая адаптация и не hard real-time.
+
 ## Performance Benchmark (этап 0.5)
 
 ```sh
@@ -183,7 +219,8 @@ VRAM, температурой или сравнением GPU. Не устан�
 
 CI запускает cargo test --all-targets, release smoke на Linux/Windows/macOS
 и Rust 1.75/stable, полный benchmark на Linux stable и сохраняет CSV.
-На момент внедрения результаты выполнения не подтверждены.
+Подтверждённые результаты Stage 1–5 и реальный CSV: [QA baseline](QA_BASELINE_0_5.md).
+Новый Stage 6 проверяется отдельно; не переносить старый результат на новый код.
 ARM64 cross-check не заменяет запуск на физическом Android-устройстве.
 
 ## GPU (отдельный пакет, stable Rust)

@@ -25,6 +25,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
+        s.setJavaScriptCanOpenWindowsAutomatically(false);
         s.setAllowContentAccess(true);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         web.addJavascriptInterface(exporter, "PhoenixAndroid");
@@ -33,11 +34,22 @@ public class MainActivity extends Activity {
                 return !HOME.equals(r.getUrl().toString());
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
-                if (HOME.equals(r.getUrl().toString())) {
-                    try { return new WebResourceResponse("text/html", "UTF-8", getAssets().open("index.html")); }
-                    catch (IOException ex) { return null; }
+                Uri uri=r.getUrl();
+                String scheme=uri.getScheme(), path=uri.getPath();
+                if ("https".equals(scheme) && "appassets.androidplatform.net".equals(uri.getHost())
+                    && path!=null && path.startsWith("/assets/") && !path.contains("..")) {
+                    String asset=path.substring("/assets/".length());
+                    if (!asset.equals("index.html") && !asset.startsWith("vendor/"))
+                        return blocked();
+                    String mime=asset.endsWith(".js")||asset.endsWith(".mjs")?"application/javascript":
+                        asset.endsWith(".wasm")?"application/wasm":
+                        asset.endsWith(".json")?"application/json":
+                        asset.endsWith(".html")?"text/html":"application/octet-stream";
+                    try { return new WebResourceResponse(mime,mime.startsWith("text/")||mime.equals("application/javascript")||mime.equals("application/json")?"UTF-8":null,getAssets().open(asset)); }
+                    catch (IOException ex) { return blocked(); }
                 }
-                return null;
+                if ("data".equals(scheme)||"blob".equals(scheme)||"content".equals(scheme)) return null;
+                return blocked();
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -54,6 +66,10 @@ public class MainActivity extends Activity {
             }
         });
         web.loadUrl(HOME);
+    }
+    private WebResourceResponse blocked() {
+        return new WebResourceResponse("text/plain","UTF-8",403,"Forbidden",
+                java.util.Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
     }
     private void toast(String s) { runOnUiThread(() -> Toast.makeText(this,s,Toast.LENGTH_LONG).show()); }
     @Override protected void onActivityResult(int request, int result, Intent data) {

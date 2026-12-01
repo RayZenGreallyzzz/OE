@@ -1,13 +1,19 @@
-# Phoenix 2D Animator — Android beta 0.3
+# Phoenix 2D Animator — Android beta 0.4
 
 English-language 3D-to-2D sprite capture studio. The application is isolated in this directory and does not replace the existing OE project.
 
-## Workflow
+## Quick capture (default)
+1. Load a character and choose Run, Attack, Idle or another clip.
+2. Select a camera angle (0–360°), 8/16/24 frames and transparent spacing (default 4 px).
+3. Press **Play & Capture**. One cycle plays, then fixed-time samples are rendered as a horizontal atlas below the viewport. Swipe horizontally to inspect all frames.
+4. Save PNG or ZIP + JSON directly under the atlas. Disable auto capture to play without recording. Record captures immediately without playback. Quick capture uses the current direction; batch export still supports 1/4/8 directions. The single-row atlas is capped at 8192 px wide; reduce frame size for large frame counts.
+
+## Advanced workflow
 1. Open the demo or choose a GLB / glTF and its local BIN and texture assets.
 2. Select an embedded animation or a procedural humanoid preset (Idle, Walk, Run, Attack, Jump, Hit, Death). Map bones manually if needed.
 3. Set yaw with the circular dial (0–360°), camera pitch, zoom and lighting. Lock the ground pivot to a chosen percentage of the frame (default X 50%, Y 75%). Horizontal root-motion stabilization uses hips or a root fallback. Grid and pivot marker are preview-only.
 4. Play, pause, scrub the timeline or step one sampled frame at a time.
-5. Choose output frame size, FPS, sheet columns, pixel scale (1/2/4/8), and 1/4/8 directions. Record samples one animation deterministically and previews all its sheets. Export All renders all non-static animations.
+5. Choose output frame size, fixed frame count or FPS, sheet columns, pixel scale (1/2/4/8), and 1/4/8 directions. Record samples one animation deterministically and previews all its sheets. Export All renders all non-static animations.
 6. Select a captured sheet and save its transparent PNG, or save the complete recording ZIP. JSON includes sheet paths, frame rectangles, timing, camera angles and pivot coordinates in frame pixels. Android uses the system document save picker.
 
 ## Build and run

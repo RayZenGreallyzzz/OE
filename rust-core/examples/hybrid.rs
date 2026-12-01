@@ -12,7 +12,7 @@ impl Module for Game {
     fn install(&self, b: &mut AppBuilder) -> Result {
         b.add_resource(Position(0))?;
         b.add_system(Stage::Startup, 0, "game.initial", |ctx| {
-            ctx.events.send(Observation(0));
+            ctx.events.send(Observation(0))?;
             Ok(())
         })?;
         b.add_system(Stage::Update, 0, "game.move", |ctx| {
@@ -22,7 +22,7 @@ impl Module for Game {
         })?;
         b.add_system(Stage::PostUpdate, 0, "game.observe", |ctx| {
             let x = ctx.resources.get::<Position>()?.0;
-            ctx.events.send(Observation(x));
+            ctx.events.send(Observation(x))?;
             println!("tick {}: position {x}", ctx.clock().frame());
             Ok(())
         })
@@ -36,7 +36,7 @@ impl Module for Agent {
         b.add_system(Stage::Update, 10, "agent.decide", |ctx| {
             let step = ctx.events.read::<Observation>().last()
                 .map(|o| (3 - o.0).clamp(-1, 1));
-            if let Some(dx) = step { ctx.events.send(MoveCommand(dx)); }
+            if let Some(dx) = step { ctx.events.send(MoveCommand(dx))?; }
             Ok(())
         })
     }

@@ -97,7 +97,7 @@ jobs:
           XDG_RUNTIME_DIR: /tmp
   android-bridge:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: rust-core
@@ -118,3 +118,13 @@ jobs:
         with:
           name: oe-rust-android-arm64
           path: /tmp/oe-bridge/liboe_rust_bridge.so
+      - name: Install Android SDK for standalone smoke APK
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Build and verify debug-signed ARM64 smoke APK
+        run: bash adapters/android/smoke/build-apk.sh /tmp/oe-bridge/liboe_rust_bridge.so /tmp/oe-smoke-apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oe-core-smoke-arm64-apk
+          path: /tmp/oe-smoke-apk/oe-core-smoke-arm64.apk
+          if-no-files-found: error

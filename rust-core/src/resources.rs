@@ -82,6 +82,7 @@ impl ResourceController {
         Ok(Self { limits, budget: Budget::new(limits.memory_bytes), pool })
     }
 
+    pub fn queue_snapshot(&self) -> Option<(usize, usize)> { self.pool.queue_snapshot() }
     pub fn limits(&self) -> ResourceLimits { self.limits }
     pub fn budget(&self) -> Budget { self.budget.clone() }
 

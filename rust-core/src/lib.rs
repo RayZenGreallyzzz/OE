@@ -23,7 +23,7 @@ use std::{
     any::{type_name, Any, TypeId},
     collections::{HashMap, HashSet},
     fmt,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub type Result<T = ()> = std::result::Result<T, Error>;
@@ -190,6 +190,61 @@ impl Context {
     pub fn clock(&self) -> Clock { self.clock }
 }
 
+/// Aggregate wall-clock measurements. No per-tick history is retained.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RuntimeTiming {
+    pub timing: profile::Stats,
+    pub failures: u64,
+}
+impl RuntimeTiming {
+    fn record(&mut self, elapsed: Duration, failed: bool) {
+        self.timing.samples = self.timing.samples.saturating_add(1);
+        self.timing.total = self.timing.total.saturating_add(elapsed);
+        self.timing.max = self.timing.max.max(elapsed);
+        self.timing.last = elapsed;
+        if failed { self.failures = self.failures.saturating_add(1); }
+    }
+}
+
+/// Optional runtime diagnostics, separate from simulated clock time.
+/// System names are globally unique. The first limit distinct measured
+/// systems get entries; later names increment dropped_system_samples.
+pub struct RuntimeProfile {
+    limit: usize,
+    systems: HashMap<String, RuntimeTiming>,
+    tick: RuntimeTiming,
+    dropped_system_samples: u64,
+}
+impl RuntimeProfile {
+    fn new(limit: usize) -> Self {
+        Self { limit, systems: HashMap::new(), tick: RuntimeTiming::default(), dropped_system_samples: 0 }
+    }
+    pub fn system_limit(&self) -> usize { self.limit }
+    pub fn system(&self, name: &str) -> Option<RuntimeTiming> { self.systems.get(name).copied() }
+    pub fn system_count(&self) -> usize { self.systems.len() }
+    pub fn systems(&self) -> impl Iterator<Item = (&str, RuntimeTiming)> + '_ {
+        self.systems.iter().map(|(name, timing)| (name.as_str(), *timing))
+    }
+    pub fn tick(&self) -> RuntimeTiming { self.tick }
+    pub fn dropped_system_samples(&self) -> u64 { self.dropped_system_samples }
+    fn record_system(&mut self, name: &str, elapsed: Duration, failed: bool) {
+        if let Some(stats) = self.systems.get_mut(name) {
+            stats.record(elapsed, failed);
+        } else if self.systems.len() < self.limit {
+            let mut stats = RuntimeTiming::default();
+            stats.record(elapsed, failed);
+            self.systems.insert(name.to_owned(), stats);
+        } else {
+            self.dropped_system_samples = self.dropped_system_samples.saturating_add(1);
+        }
+    }
+    fn reset(&mut self) {
+        self.systems.clear();
+        self.tick = RuntimeTiming::default();
+        self.dropped_system_samples = 0;
+    }
+}
+
 type Callback = Box<dyn FnMut(&mut Context) -> Result + Send + 'static>;
 struct System {
     name: String,
@@ -205,6 +260,17 @@ impl System {
     }
 }
 
+fn execute_profiled(system: &mut System, ctx: &mut Context, profiler: &mut Option<RuntimeProfile>) -> Result {
+    if let Some(p) = profiler {
+        let start = Instant::now();
+        let result = system.execute(ctx);
+        p.record_system(&system.name, start.elapsed(), result.is_err());
+        result
+    } else {
+        system.execute(ctx)
+    }
+}
+
 /// Statically linked module. This is not a dynamic plugin ABI or sandbox.
 pub trait Module {
     fn name(&self) -> &str;
@@ -217,6 +283,7 @@ pub struct AppBuilder {
     systems: Vec<System>,
     names: HashSet<String>,
     modules: HashSet<String>,
+    profile_limit: Option<usize>,
 }
 impl AppBuilder {
     pub fn new() -> Self { Self::default() }
@@ -227,6 +294,12 @@ impl AppBuilder {
     /// Set the per-tick event count limit before building the application.
     pub fn with_event_limit(mut self, limit: usize) -> Self {
         self.ctx.events = Events::new(limit);
+        self
+    }
+    /// Enable wall-clock diagnostics. Zero records only aggregate tick time.
+    /// Disabled by default; no timing calls when profiling is disabled.
+    pub fn with_runtime_profile(mut self, max_systems: usize) -> Self {
+        self.profile_limit = Some(max_systems);
         self
     }
     pub fn add_resource<T: Send + Sync + 'static>(&mut self, value: T) -> Result {
@@ -253,7 +326,7 @@ impl AppBuilder {
     }
     pub fn build(mut self) -> App {
         self.systems.sort_by_key(|s| (s.stage, s.priority));
-        App { ctx: self.ctx, systems: self.systems, state: State::Created }
+        App { ctx: self.ctx, systems: self.systems, state: State::Created, profiler: self.profile_limit.map(RuntimeProfile::new) }
     }
 }
 
@@ -261,15 +334,20 @@ pub struct App {
     ctx: Context,
     systems: Vec<System>,
     state: State,
+    profiler: Option<RuntimeProfile>,
 }
 impl App {
     pub fn state(&self) -> State { self.state }
     pub fn context(&self) -> &Context { &self.ctx }
     pub fn context_mut(&mut self) -> &mut Context { &mut self.ctx }
+    pub fn runtime_profile(&self) -> Option<&RuntimeProfile> { self.profiler.as_ref() }
+    pub fn reset_runtime_profile(&mut self) {
+        if let Some(p) = &mut self.profiler { p.reset(); }
+    }
 
     fn run(&mut self, stage: Stage) -> Result {
         for s in self.systems.iter_mut().filter(|s| s.stage == stage) {
-            if let Err(e) = s.execute(&mut self.ctx) {
+            if let Err(e) = execute_profiled(s, &mut self.ctx, &mut self.profiler) {
                 self.state = State::Failed;
                 return Err(e);
             }
@@ -290,6 +368,14 @@ impl App {
         if self.state != State::Running {
             return Err(Error::InvalidState { operation: "tick", state: self.state });
         }
+        let start = self.profiler.as_ref().map(|_| Instant::now());
+        let result = self.tick_inner(delta);
+        if let (Some(start), Some(p)) = (start, &mut self.profiler) {
+            p.tick.record(start.elapsed(), result.is_err());
+        }
+        result
+    }
+    fn tick_inner(&mut self, delta: Duration) -> Result {
         self.ctx.clock = match self.ctx.clock.next(delta) {
             Ok(clock) => clock,
             Err(e) => { self.state = State::Failed; return Err(e); }
@@ -312,7 +398,7 @@ impl App {
         }
         let mut errors = Vec::new();
         for s in self.systems.iter_mut().rev().filter(|s| s.stage == Stage::Shutdown) {
-            if let Err(e) = s.execute(&mut self.ctx) { errors.push(e); }
+            if let Err(e) = execute_profiled(s, &mut self.ctx, &mut self.profiler) { errors.push(e); }
         }
         errors
     }
@@ -370,5 +456,71 @@ mod event_capacity_tests {
         assert_eq!(a.context().events.read::<u32>(), &[42]);
         assert_eq!(a.context().events.pending_len(), 1);
         assert_eq!(a.context().events.rejected(), 2);
+    }
+}
+
+#[cfg(test)]
+mod runtime_profile_tests {
+    use super::*;
+
+    #[test]
+    fn profile_is_opt_in_and_counts_lifecycle_without_changing_clock() {
+        assert!(AppBuilder::new().build().runtime_profile().is_none());
+        let mut b = AppBuilder::new().with_runtime_profile(4);
+        for (stage, name) in [(Stage::Startup, "start"), (Stage::Update, "update"), (Stage::Shutdown, "stop")] {
+            b.add_system(stage, 0, name, |_| Ok(())).unwrap();
+        }
+        let mut a = b.build();
+        assert!(a.tick(Duration::ZERO).is_err());
+        a.start().unwrap();
+        for _ in 0..3 { a.tick(Duration::from_millis(16)).unwrap(); }
+        assert_eq!(a.context().clock().elapsed(), Duration::from_millis(48));
+        assert!(a.shutdown().is_empty());
+        assert!(a.shutdown().is_empty());
+        let p = a.runtime_profile().unwrap();
+        assert_eq!(p.tick().timing.samples, 3);
+        assert_eq!(p.tick().failures, 0);
+        assert_eq!(p.system("start").unwrap().timing.samples, 1);
+        assert_eq!(p.system("update").unwrap().timing.samples, 3);
+        assert_eq!(p.system("stop").unwrap().timing.samples, 1);
+        assert_eq!(p.systems().count(), 3);
+        a.reset_runtime_profile();
+        let p = a.runtime_profile().unwrap();
+        assert_eq!(p.system_count(), 0);
+        assert_eq!(p.tick().timing.samples, 0);
+    }
+
+    #[test]
+    fn bounded_profile_keeps_existing_names_and_records_failures() {
+        let mut b = AppBuilder::new().with_runtime_profile(1);
+        b.add_system(Stage::Update, 0, "first", |c| {
+            if c.clock().frame() == 2 { Err(Error::Message("test".into())) } else { Ok(()) }
+        }).unwrap();
+        b.add_system(Stage::PostUpdate, 0, "second", |_| Ok(())).unwrap();
+        let mut a = b.build();
+        a.start().unwrap();
+        a.tick(Duration::ZERO).unwrap();
+        assert!(a.tick(Duration::ZERO).is_err());
+        let p = a.runtime_profile().unwrap();
+        assert_eq!(p.system_count(), 1);
+        assert_eq!(p.system("first").unwrap().timing.samples, 2);
+        assert_eq!(p.system("first").unwrap().failures, 1);
+        assert!(p.system("second").is_none());
+        assert_eq!(p.dropped_system_samples(), 1);
+        assert_eq!(p.tick().timing.samples, 2);
+        assert_eq!(p.tick().failures, 1);
+    }
+
+    #[test]
+    fn zero_system_limit_keeps_tick_timing() {
+        let mut b = AppBuilder::new().with_runtime_profile(0);
+        b.add_system(Stage::Update, 0, "work", |_| Ok(())).unwrap();
+        let mut a = b.build();
+        a.start().unwrap();
+        a.tick(Duration::ZERO).unwrap();
+        let p = a.runtime_profile().unwrap();
+        assert_eq!(p.system_count(), 0);
+        assert_eq!(p.dropped_system_samples(), 1);
+        assert_eq!(p.tick().timing.samples, 1);
     }
 }

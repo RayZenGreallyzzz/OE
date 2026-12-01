@@ -23,6 +23,7 @@ cargo run --manifest-path rust-core/Cargo.toml --example render_scene -- scene.p
 | ecs | Сущности с поколениями и ID мира, компоненты, запросы, удаление |
 | jobs | Пул CPU-потоков, ограниченная очередь, polling, получение результата |
 | budget | Атомарное резервирование байтов, автоматический возврат при drop |
+| resources | Профили Game/Assistant/Hybrid/Headless, общий бюджет и JobPool |
 | fixed_step | Фиксированный шаг с ограничением догоняющих тиков |
 | compute | Интерфейс вычислительного бэкенда, CPU-реализация SAXPY |
 | math | Vec2, Vec3, Quat, Mat4, Transform |
@@ -105,6 +106,55 @@ Error::EventCapacity, новое событие отбрасывается, пр
 Методы current_len, pending_len, accepted и rejected показывают длины
 и накопительные насыщаемые счётчики. Тесты добавлены; прохождение CI
 для нового этапа ещё не подтверждено.
+
+## Resource Controller (этап 0.5)
+
+Модуль resources объединяет Budget, JobPool, ECS/events и RuntimeProfile.
+Четыре стартовых профиля: Game, Assistant, Hybrid и Headless. Это
+настраиваемые политики, а не готовые игровые жанры или LLM-модули.
+
+| Профиль | Максимум фоновых workers | Очередь | ECS slots | События/тик |
+| --- | ---: | ---: | ---: | ---: |
+| Game | 4 | 64 | 32768 | 4096 |
+| Assistant | 8 | 32 | 1024 | 1024 |
+| Hybrid | 6 | 64 | 16384 | 4096 |
+| Headless | 16 | 128 | 65536 | 8192 |
+
+for_host использует available_parallelism как подсказку; for_workload
+принимает число логических CPU от хоста. Первые три профиля стараются
+оставить один логический CPU для хоста, минимум один worker. Это не
+привязка потоков к ядрам и не гарантия производительности. Объём памяти
+задаёт хост вручную; реальные RAM, VRAM и температура не измеряются.
+
+```rust
+use oe_core::resources::{ResourceController, ResourceLimits, Workload};
+let limits = ResourceLimits::for_host(Workload::Hybrid, 64 * 1024 * 1024);
+let controller = ResourceController::new(limits).unwrap();
+let mut app = controller.app_builder().unwrap().build();
+app.start().unwrap();
+let task = controller.submit(1024, None, |ctx| {
+    ctx.checkpoint()?;
+    Ok(42)
+}).unwrap();
+assert_eq!(task.wait().unwrap(), 42); // CLI only; UI uses try_take
+assert!(app.shutdown().is_empty());
+```
+
+app_builder создаёт отдельные лимиты ECS и событий на приложение, а
+Budget разделяется между приложениями и задачами контроллера. Профили
+включают RuntimeProfile; нулевой profile_systems отключает его.
+submit резервирует заявленные временные байты до помещения в очередь
+и освобождает их при отказе, отмене или завершении/панике. Не учитывать
+одни и те же буферы дважды: если они уже владеют Reservation, передать
+только дополнительные рабочие байты. Для возвращаемых и других
+долгоживущих объектов необходима отдельная резервация на весь срок жизни.
+Отмена ожидающей задачи освобождает слот и резерв при извлечении worker.
+Закрытие контроллера дожидается задач; не делать это на UI-потоке.
+Лимиты кооперативные, не общий allocator, не глобальная песочница и не
+адаптивный scheduler. Отдельные контроллеры имеют отдельные бюджеты.
+Старые AppBuilder и JobPool доступны без изменений. Примеры simulation
+и learn_xor используют этот модуль. Тесты добавлены; результаты CI
+ещё не подтверждены.
 
 ## GPU (отдельный пакет, stable Rust)
 

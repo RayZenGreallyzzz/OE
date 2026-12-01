@@ -22,6 +22,7 @@ pub mod resources;
 pub mod adaptive;
 pub mod identity;
 pub mod resource_format;
+pub mod resource_manager;
 
 use std::{
     any::{type_name, Any, TypeId},

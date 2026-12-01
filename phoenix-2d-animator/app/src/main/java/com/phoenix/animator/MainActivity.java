@@ -39,11 +39,12 @@ public class MainActivity extends Activity {
                 if ("https".equals(scheme) && "appassets.androidplatform.net".equals(uri.getHost())
                     && path!=null && path.startsWith("/assets/") && !path.contains("..")) {
                     String asset=path.substring("/assets/".length());
-                    if (!asset.equals("index.html") && !asset.startsWith("vendor/"))
+                    if (!asset.equals("index.html") && !asset.equals("branding/splash.jpg") && !asset.startsWith("vendor/"))
                         return blocked();
                     String mime=asset.endsWith(".js")||asset.endsWith(".mjs")?"application/javascript":
                         asset.endsWith(".wasm")?"application/wasm":
                         asset.endsWith(".json")?"application/json":
+                        asset.endsWith(".jpg")?"image/jpeg":
                         asset.endsWith(".html")?"text/html":"application/octet-stream";
                     try { return new WebResourceResponse(mime,mime.startsWith("text/")||mime.equals("application/javascript")||mime.equals("application/json")?"UTF-8":null,getAssets().open(asset)); }
                     catch (IOException ex) { return blocked(); }
@@ -58,8 +59,10 @@ public class MainActivity extends Activity {
                 picker = cb;
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("*/*");
-                i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                String[] types=params.getAcceptTypes();
+                boolean imageOnly=types!=null && types.length==1 && "image/*".equals(types[0]);
+                i.setType(imageOnly?"image/*":"*/*");
+                i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, !imageOnly && params.getMode()==WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE);
                 try { startActivityForResult(i, PICK); }
                 catch (Exception ex) { picker.onReceiveValue(null); picker=null; toast("File picker unavailable"); }
                 return true;

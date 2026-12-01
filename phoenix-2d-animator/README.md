@@ -1,4 +1,4 @@
-# Phoenix 2D Animator — Android beta 0.10
+# Phoenix 2D Animator — Android beta 0.11
 
 English-language 3D-to-2D sprite capture studio. The application is isolated in this directory and does not replace the existing OE project.
 
@@ -9,7 +9,11 @@ English-language 3D-to-2D sprite capture studio. The application is isolated in 
 
 ## View Setup and camera lock
 - Before capturing, choose Front, Side, Isometric (45° yaw, 35.3° elevation), or Top (90° elevation), or adjust yaw, elevation and zoom manually. Horizontal/vertical drag orbits the model; pinch adjusts zoom.
-- **Lock current view** freezes the displayed orthographic scale, yaw, elevation and pivot for all animations. **Fit all & lock** scans the animations first and then freezes the camera. Locked recordings use one direction even during batch export; unlock to change angles or render multiple directions. JSON records the actual locked camera parameters. Angle preferences persist locally; the scale lock is per loaded character and resets on model change. Manual framing may crop extreme poses; fit before locking if necessary.
+- **Lock current view** freezes orthographic scale, elevation, pivot, frame size and pixel scale, but yaw remains editable. **Fit all & lock** scans the animations first. Capture 8 directions renders eight separate horizontal strips, starting from the yaw at lock time; this same base yaw is reused for all subsequent multi-direction recordings while locked. Single-direction capture uses the currently selected yaw. JSON records camera parameters. The lock resets on model change. Manual framing may crop extreme poses; fit before locking if necessary.
+
+## Animation folders
+- The gallery filters by animation; selecting another animation shows its own captured sheets instead of mixing all actions. Direction / atlas selects a sheet inside that group.
+- Save animation ZIP exports only the chosen animation, with separate `dir_000`, `dir_045`, etc. folders and an animation manifest. Save all folders exports the complete organized collection. Repeated recordings of the same direction are kept in separate `take_###` subfolders rather than overwritten. PNGs remain separate, not concatenated into one giant strip. Unzip on your device to obtain the actual folders. The collection is session-only until exported.
 
 ## Canvas-first workspace
 - Wide single-column layout, compact model and animation controls, collapsible rig/camera/export settings. The 3D preview and atlas can expand independently into full-screen workspace modes. 3D playback and direction controls remain available in expanded mode.

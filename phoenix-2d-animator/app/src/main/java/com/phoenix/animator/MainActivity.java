@@ -7,12 +7,19 @@ import android.os.Bundle;
 import android.util.Base64;
 import android.webkit.*;
 import android.widget.Toast;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.view.View;
 import java.io.*;
 
 public class MainActivity extends Activity {
     private static final String HOME = "https://appassets.androidplatform.net/assets/index.html";
     private static final int PICK = 101, SAVE = 102;
     private WebView web;
+    private ImageView startupArtwork;
+    private FrameLayout root;
     private ValueCallback<Uri[]> picker;
     private File pending;
     private final ExportBridge exporter = new ExportBridge();
@@ -20,7 +27,19 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         web = new WebView(this);
-        setContentView(web);
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Color.rgb(11, 9, 25));
+        web.setBackgroundColor(Color.rgb(11, 9, 25));
+        root.addView(web, new FrameLayout.LayoutParams(-1, -1));
+        try (InputStream in = getAssets().open("branding/splash.jpg")) {
+            startupArtwork = new ImageView(this);
+            startupArtwork.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            startupArtwork.setBackgroundColor(Color.rgb(11, 9, 25));
+            startupArtwork.setImageBitmap(BitmapFactory.decodeStream(in));
+            root.addView(startupArtwork, new FrameLayout.LayoutParams(-1, -1));
+            root.postDelayed(this::dismissStartupArtwork, 6000);
+        } catch (IOException ignored) {}
+        setContentView(root);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -30,6 +49,11 @@ public class MainActivity extends Activity {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         web.addJavascriptInterface(exporter, "PhoenixAndroid");
         web.setWebViewClient(new WebViewClient() {
+            @Override public void onPageFinished(WebView v, String url) {
+                if (HOME.equals(url)) v.postVisualStateCallback(1L, new WebView.VisualStateCallback() {
+                    @Override public void onComplete(long requestId) { dismissStartupArtwork(); }
+                });
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 return !HOME.equals(r.getUrl().toString());
             }
@@ -64,11 +88,18 @@ public class MainActivity extends Activity {
                 i.setType(imageOnly?"image/*":"*/*");
                 i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, !imageOnly && params.getMode()==WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE);
                 try { startActivityForResult(i, PICK); }
-                catch (Exception ex) { picker.onReceiveValue(null); picker=null; toast("File picker unavailable"); }
+                catch (Exception ex) { picker.onReceiveValue(null); picker=null; toast("Не удалось открыть выбор файла"); }
                 return true;
             }
         });
         web.loadUrl(HOME);
+    }
+    private void dismissStartupArtwork() {
+        if (startupArtwork != null) {
+            root.removeView(startupArtwork);
+            startupArtwork.setImageDrawable(null);
+            startupArtwork = null;
+        }
     }
     private WebResourceResponse blocked() {
         return new WebResourceResponse("text/plain","UTF-8",403,"Forbidden",
@@ -91,15 +122,15 @@ public class MainActivity extends Activity {
             final File file;
             synchronized(exporter) { file=pending; pending=null; }
             if(file==null)return;
-            if(result != RESULT_OK || data==null || data.getData()==null) { file.delete(); toast("Save cancelled"); return; }
+            if(result != RESULT_OK || data==null || data.getData()==null) { file.delete(); toast("Сохранение отменено"); return; }
             final Uri uri=data.getData();
             new Thread(() -> {
                 try(InputStream in=new FileInputStream(file); OutputStream out=getContentResolver().openOutputStream(uri,"w")) {
-                    if(out==null)throw new IOException("Unable to open destination");
+                    if(out==null)throw new IOException("Не удалось открыть место сохранения");
                     byte[] buf=new byte[65536]; int n;
                     while((n=in.read(buf))!=-1)out.write(buf,0,n);
-                    toast("Export saved");
-                } catch(Exception ex){toast("Save failed: "+ex.getMessage());}
+                    toast("Экспорт сохранён");
+                } catch(Exception ex){toast("Ошибка сохранения: "+ex.getMessage());}
                 finally{file.delete();}
             }).start();
         }
@@ -110,21 +141,21 @@ public class MainActivity extends Activity {
         private String filename,mime;
         private long written;
         @JavascriptInterface public synchronized void begin(String name,String type) throws IOException {
-            if(pending!=null || stream!=null)throw new IOException("Another export is pending");
+            if(pending!=null || stream!=null)throw new IOException("Другой экспорт ещё не завершён");
             filename=name.replaceAll("[^a-zA-Z0-9._-]","_");
             mime="image/png".equals(type)?"image/png":"application/zip";
             temp=File.createTempFile("phoenix-", ".export", getCacheDir());
             stream=new BufferedOutputStream(new FileOutputStream(temp)); written=0;
         }
         @JavascriptInterface public synchronized void append(String data) throws IOException {
-            if(stream==null)throw new IOException("No export open");
+            if(stream==null)throw new IOException("Нет открытого экспорта");
             byte[] bytes=Base64.decode(data,Base64.DEFAULT);
             written+=bytes.length;
-            if(written>512L*1024*1024)throw new IOException("Export exceeds 512 MB");
+            if(written>512L*1024*1024)throw new IOException("Экспорт превышает 512 МБ");
             stream.write(bytes);
         }
         @JavascriptInterface public synchronized void finish() throws IOException {
-            if(stream==null)throw new IOException("No export open");
+            if(stream==null)throw new IOException("Нет открытого экспорта");
             stream.close(); stream=null; pending=temp; temp=null;
             final String name=filename,type=mime;
             runOnUiThread(() -> {
@@ -132,7 +163,7 @@ public class MainActivity extends Activity {
                 i.addCategory(Intent.CATEGORY_OPENABLE);
                 i.setType(type); i.putExtra(Intent.EXTRA_TITLE,name);
                 try{ startActivityForResult(i,SAVE); }
-                catch(Exception ex){ synchronized(this){if(pending!=null)pending.delete();pending=null;} toast("Save dialog unavailable"); }
+                catch(Exception ex){ synchronized(this){if(pending!=null)pending.delete();pending=null;} toast("Не удалось открыть сохранение"); }
             });
         }
         @JavascriptInterface public synchronized void abort() {

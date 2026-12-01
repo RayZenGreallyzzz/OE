@@ -22,6 +22,10 @@ with Image.open(icon_source) as source:
     canvas = Image.new("RGBA", (512, 512), (11, 9, 25, 255))
     canvas.alpha_composite(art, ((512 - art.width)//2, (512 - art.height)//2))
     canvas.save(icon_target, optimize=True)
+    # Android adaptive icon masks the central 72/108 of the layer.
+    # Extend the artwork edge-to-edge behind that mask rather than inset it.
+    adaptive = ImageOps.fit(art, (768, 768), method=Image.Resampling.LANCZOS)
+    adaptive.save(icon_target.with_name("ic_phoenix_adaptive.png"), optimize=True)
 
 with Image.open(splash_source) as source:
     art = ImageOps.exif_transpose(source).convert("RGB")

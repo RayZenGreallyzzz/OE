@@ -111,16 +111,53 @@ jobs:
           cargo +stable build --release --manifest-path adapters/ffi/Cargo.toml --target aarch64-linux-android
       - name: Link Android JNI bridge
         run: |
-          cmake -S adapters/android/native -B /tmp/oe-bridge -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DOE_RUST_LIB="$PWD/adapters/ffi/target/aarch64-linux-android/release/liboe_ffi.a"
+          cmake -S adapters/android/native -B /tmp/oe-bridge -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON -DOE_RUST_LIB="$PWD/adapters/ffi/target/aarch64-linux-android/release/liboe_ffi.a"
           cmake --build /tmp/oe-bridge
           javac -d /tmp/oe-java adapters/android/java/game/oe/core/RustRuntime.java
       - uses: actions/upload-artifact@v4
         with:
           name: oe-rust-android-arm64
           path: /tmp/oe-bridge/liboe_rust_bridge.so
-      - name: Install Android SDK for standalone smoke APK
+      - name: Locate or install Android SDK for standalone smoke APK
+        shell: bash
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          : "${sdk:?Android SDK root is missing}"
+          test -d "$sdk"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "Android SDK: $sdk"
+          tools="$sdk/build-tools/35.0.0"
+          if [[ -f "$sdk/platforms/android-35/android.jar" && -x "$tools/d8" && -x "$tools/aapt2" && -x "$tools/zipalign" && -x "$tools/apksigner" ]]; then
+            echo "Required SDK packages already installed"
+          else
+            manager="$(command -v sdkmanager || true)"
+            if [[ -z "$manager" && -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]]; then
+              manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+            fi
+            if [[ -z "$manager" ]]; then
+              manager="$(find "$sdk" -type f -name sdkmanager -path '*/bin/sdkmanager' -print -quit)"
+            fi
+            if [[ -z "$manager" ]]; then
+              echo "::error::SDK packages missing and sdkmanager not found under $sdk"
+              ls -la "$sdk" "$sdk/build-tools" "$sdk/platforms" || true
+              exit 1
+            fi
+            "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          test -f "$sdk/platforms/android-35/android.jar"
+          for tool in d8 aapt2 zipalign apksigner; do test -x "$tools/$tool"; done
+      - name: Inspect ARM64 native library
+        shell: bash
+        run: |
+          reader="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          so=/tmp/oe-bridge/liboe_rust_bridge.so
+          "$reader" -h -l -d "$so"
+          "$reader" -h "$so" | grep -q AArch64
+          if "$reader" -d "$so" | grep -q 'libc++_shared.so'; then
+            echo "::error::Standalone APK does not package libc++_shared.so"
+            exit 1
+          fi
+          "$reader" -lW "$so" | awk '$1 == "LOAD" { count++; if ($NF != "0x4000" && $NF != "0x10000" && $NF != "0x200000") bad=1 } END { exit (!count || bad) }'
       - name: Build and verify debug-signed ARM64 smoke APK
         run: bash adapters/android/smoke/build-apk.sh /tmp/oe-bridge/liboe_rust_bridge.so /tmp/oe-smoke-apk
       - uses: actions/upload-artifact@v4

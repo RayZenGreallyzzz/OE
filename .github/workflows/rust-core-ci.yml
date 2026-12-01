@@ -37,6 +37,22 @@ jobs:
           name: benchmark-smoke-${{ matrix.os }}-${{ matrix.rust }}
           path: rust-core/benchmark-smoke.csv
           if-no-files-found: error
+      - name: Mixed priority smoke
+        run: cargo +${{ matrix.rust }} run --release --example priority_benchmark -- --smoke > priority-smoke.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: priority-smoke-${{ matrix.os }}-${{ matrix.rust }}
+          path: rust-core/priority-smoke.csv
+          if-no-files-found: error
+      - name: Full mixed priority benchmark (Linux stable)
+        if: matrix.os == 'ubuntu-latest' && matrix.rust == 'stable'
+        run: cargo +stable run --release --example priority_benchmark > priority-full.csv
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest' && matrix.rust == 'stable'
+        with:
+          name: priority-full-linux-stable
+          path: rust-core/priority-full.csv
+          if-no-files-found: error
       - name: Full reference benchmark (Linux stable)
         if: matrix.os == 'ubuntu-latest' && matrix.rust == 'stable'
         run: cargo +stable run --release --example benchmark > benchmark-full.csv

@@ -18,6 +18,7 @@ pub mod compute;
 pub mod ecs;
 pub mod fixed_step;
 pub mod jobs;
+pub mod resources;
 
 use std::{
     any::{type_name, Any, TypeId},

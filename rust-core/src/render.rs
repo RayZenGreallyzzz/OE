@@ -19,3 +19,16 @@ pub fn extract(world:&World,max_draws:usize,out:&mut Vec<Draw>)->bool {
     }
     false
 }
+
+/// Extract using composed scene transforms. On error the output is cleared.
+pub fn extract_scene(world:&World,graph:&crate::scene::SceneGraph,max_draws:usize,out:&mut Vec<Draw>)
+    ->Result<bool,crate::scene::SceneError>{
+    out.clear();
+    for (entity,_,r) in world.query2::<Transform,Renderable>(){
+        if !r.visible{continue;}
+        if out.len()>=max_draws{return Ok(true);}
+        let model=match graph.world_matrix(world,entity){Ok(m)=>m,Err(e)=>{out.clear();return Err(e);}};
+        out.push(Draw{entity,mesh:r.mesh,material:r.material,model});
+    }
+    Ok(false)
+}

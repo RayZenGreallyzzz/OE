@@ -1,4 +1,4 @@
-# Phoenix 2D Animator — Android beta 0.6
+# Phoenix 2D Animator — Android beta 0.7
 
 English-language 3D-to-2D sprite capture studio. The application is isolated in this directory and does not replace the existing OE project.
 
@@ -17,6 +17,11 @@ English-language 3D-to-2D sprite capture studio. The application is isolated in 
 - Auto Fit (default: all animations, same scale) scans the actual exported poses and 33 evenly spaced phases of each selected clip, including animated mesh vertices. The conservative all-angle envelope protects weapons and limbs from cropping, with a configurable safe margin. Results are cached per clip, frame count and rig mapping for the session.
 - Select **Selected animation** to fill the frame more tightly, or **Manual zoom** for intentional cropping. Dragging the zoom slider or pinching switches to manual. Press **Auto Fit Now** or simply use Play & Capture. The locked ground pivot must sit inside the chosen safe margin. Scale stays fixed within a recording and, in all-animations mode, across captures with unchanged settings. Actual foot contact is not solved by Auto Fit; this is camera framing rather than IK.
 - Very large meshes or animation libraries may take longer to scan; cancel or switch to Selected animation. The renderer does not guarantee unsampled poses are bounded.
+
+## Grounding and sprite style
+- Auto Ground estimates the lowest sole point from the mapped foot bones and applies a bounded vertical offset on grounded animations. It does not solve foot IK and intentionally skips jumps, falls, hits, dodges and deaths. For a rig with unusual feet, disable Auto Ground or adjust bone mapping.
+- Optional 1–3 native render-pixel outlines (dark, black or white) and a soft ground shadow are included in both preview and PNG output. Auto Fit reserves extra room for the outline and shadow. Pixel-art scaling enlarges the outline with the pixels. The shadow is a stylized contact ellipse, not a ray-traced cast shadow.
+- Five additional approximate procedural humanoid presets: Block, Magic Cast, Crouch, Dodge and Heavy Attack. Embedded animations are still supported. Weapon-specific motion and quality depend on the imported rig.
 
 ## Advanced workflow
 1. Open the demo or choose a GLB / glTF and its local BIN and texture assets.

@@ -365,7 +365,10 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - name: Install Linux window and software Vulkan dependencies
         if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y xvfb xauth libx11-dev libxi-dev libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev mesa-vulkan-drivers libvulkan1
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth libx11-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-0 libxkbcommon-x11-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev mesa-vulkan-drivers libvulkan1 xdotool imagemagick
+      - name: Verify approved brand asset
+        if: matrix.os == 'ubuntu-latest'
+        run: echo '19f06cc58b4e705b7fcb0ee447e50aae4f6bedcc532175b8170e921d20abda3d  adapters/studio/assets/inferno-brand.jpg' | sha256sum -c -
       - run: cargo +stable check --manifest-path adapters/studio/Cargo.toml --all-targets
       - if: matrix.os == 'ubuntu-latest'
         run: cargo +stable test --manifest-path adapters/studio/Cargo.toml
@@ -374,7 +377,7 @@ jobs:
         run: cargo +stable build --release --manifest-path adapters/studio/Cargo.toml
       - name: Live Studio smoke (Xvfb)
         if: matrix.os == 'ubuntu-latest'
-        run: timeout 60s xvfb-run -a -s "-screen 0 1600x1000x24" adapters/studio/target/release/oe-studio --smoke
+        run: timeout 60s xvfb-run -a -s "-screen 0 1600x1000x24" bash adapters/studio/capture-smoke.sh
         env:
           WGPU_BACKEND: vulkan
           XDG_RUNTIME_DIR: /tmp
@@ -385,6 +388,12 @@ jobs:
           path: |
             rust-core/adapters/studio/target/release/oe-studio
             rust-core/adapters/studio/Cargo.lock
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: oe-studio-inferno-runtime-screenshot
+          path: rust-core/studio-inferno-runtime.png
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: matrix.os == 'windows-latest'

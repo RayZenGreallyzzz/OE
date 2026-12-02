@@ -1,8 +1,9 @@
 //! INFERNO desktop foundation: real OE physics preview, UI-only workspace state.
 #![forbid(unsafe_code)]
 mod theme;
+mod brand;
 mod state;
-use eframe::egui::{self,Color32,RichText,Vec2,Pos2,Stroke,Shape,Align2,FontId,TextureHandle,TextureOptions};
+use eframe::egui::{self,Color32,RichText,Vec2,Stroke,TextureHandle,TextureOptions};
 use oe_core::{assets::Assets,budget::Budget,camera::Camera,ecs::Entity,math::{Quat,Transform,Vec3,Vec2 as CoreVec2},
     physics::SphereBody,picking::Ray,playground::{self,Playground},render::Draw,software::Frame};
 use state::{Dock,Playback,StudioState,Workspace,WORKSPACES};
@@ -51,12 +52,13 @@ impl Preview{
 }
 struct Studio{
     state:StudioState,preview:Preview,filter:String,logs:Vec<String>,
+    brand:TextureHandle,
     smoke:bool,frames:usize,started:Instant,
 }
 impl Studio{
     fn new(cc:&eframe::CreationContext<'_>,smoke:bool)->Self{
         theme::install(&cc.egui_ctx);
-        Self{state:StudioState::default(),preview:Preview::new(),filter:String::new(),
+        Self{state:StudioState::default(),preview:Preview::new(),filter:String::new(),brand:brand::load(&cc.egui_ctx),
             logs:vec!["OE Core / physics playground ready".into(),"INFERNO UI foundation / experimental".into()],
             smoke,frames:0,started:Instant::now()}
     }
@@ -66,22 +68,8 @@ impl Studio{
         let accent=self.accent();
         egui::TopBottomPanel::top("brand").frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(8.))).show(ctx,|ui|{
             ui.horizontal(|ui|{
-                let (r,_)=ui.allocate_exact_size(Vec2::new(56.,42.),egui::Sense::hover());
-                let p=ui.painter();
-                // Temporary geometric flame insignia; approved dragon art is a later asset pass.
-                for (i,c) in [(0.,FIRE),(7.,AMBER),(14.,RED)]{
-                    let x=r.left()+i;
-                    p.add(Shape::convex_polygon(vec![Pos2::new(x,r.bottom()),Pos2::new(x+18.,r.top()),
-                        Pos2::new(x+29.,r.top()+4.),Pos2::new(x+8.,r.bottom())],c,Stroke::NONE));
-                }
-                ui.label(RichText::new("OE").size(38.).strong().italics().color(FIRE));
-                ui.vertical(|ui|{
-                    ui.horizontal(|ui|{
-                        ui.label(RichText::new("ORVETRA").size(24.).strong().italics());
-                        ui.label(RichText::new("STUDIO").size(24.).strong().italics().color(FIRE));
-                    });
-                    ui.label(RichText::new("UNIVERSAL GAME & AI ENGINE").size(11.).color(MUTED));
-                });
+                let width=(ui.available_width()*0.48).clamp(320.,780.);
+                ui.add(egui::Image::new((self.brand.id(),Vec2::new(width,width*41./390.))));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     ui.label(RichText::new("INFERNO  /  FOUNDATION").color(AMBER).strong());
                     ui.label(RichText::new("RUST CORE").color(GREEN));
@@ -148,6 +136,8 @@ impl Studio{
             ui.checkbox(&mut self.state.inspector,"Inspector");
             ui.checkbox(&mut self.state.bottom,"Bottom dock");
         });
+    }
+    fn hierarchy(&mut self,ctx:&egui::Context){
         if self.state.hierarchy{
             egui::SidePanel::left("hierarchy").resizable(true).default_width(190.).min_width(135.)
                 .frame(theme::frame()).show(ctx,|ui|{
@@ -248,7 +238,7 @@ impl Studio{
                     let scale=(available.x/W as f32).min(available.y/H as f32).max(0.01);
                     let size=Vec2::new(W as f32,H as f32)*scale;
                     let response=ui.add(egui::Image::new((t.id(),size)).sense(egui::Sense::click()));
-                    ui.painter().rect_stroke(response.rect,0.,Stroke::new(1.,self.accent()));
+                    theme::viewport_border(ui,response.rect,self.accent(),self.state.glow);
                     if response.clicked(){
                         if let Some(pos)=response.interact_pointer_pos(){
                             let q=(pos-response.rect.min)/scale;
@@ -271,13 +261,13 @@ impl Studio{
 }
 impl eframe::App for Studio{
     fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
-        if self.smoke&&self.frames==0{self.state.play();}
+        if self.smoke&&self.frames==0{self.state.play();self.started=Instant::now();}
         if let Err(e)=self.preview.update(ctx,self.state.playback){
             self.state.pause();self.preview.dirty=false;self.log(e);
         }
-        self.header(ctx);self.status(ctx);self.bottom(ctx);self.navigation(ctx);self.inspector(ctx);self.center(ctx);
+        self.header(ctx);self.status(ctx);self.navigation(ctx);self.inspector(ctx);self.bottom(ctx);self.hierarchy(ctx);self.center(ctx);
         self.frames+=1;
-        if self.smoke&&self.started.elapsed()>Duration::from_secs(1){
+        if self.smoke&&self.started.elapsed()>Duration::from_secs(6){
             assert!(self.preview.texture.is_some());assert_eq!(self.preview.draws.len(),playground::DRAWS);
             println!("OE Studio smoke passed: {} UI updates, live {} draws",self.frames,self.preview.draws.len());
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

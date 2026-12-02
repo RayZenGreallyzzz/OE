@@ -1,6 +1,7 @@
 //! Native wgpu compute adapter. Synchronous reference implementation.
 #![forbid(unsafe_code)]
 pub mod graphics;
+pub mod surface;
 use oe_core::{budget::{Budget,Reservation},compute::{ComputeBackend,ComputeError,DeviceKind},buffer::FloatBuffer,device_buffer::{BufferBackend,PersistentCompute,MatrixCompute,MatmulShape,TransferError,checked_range,storage_bytes}};
 use std::sync::{mpsc,Mutex,Arc};
 use wgpu::util::DeviceExt;
@@ -28,6 +29,9 @@ impl Gpu {
             power_preference:wgpu::PowerPreference::LowPower,
             compatible_surface:None,force_fallback_adapter:force_fallback,
         }).await.ok_or(ComputeError::Unavailable)?;
+        Self::from_adapter(budget,&adapter).await
+    }
+    async fn from_adapter(budget:Budget,adapter:&wgpu::Adapter)->Result<Self,ComputeError>{
         let info=adapter.get_info();
         let kind=if info.device_type==wgpu::DeviceType::Cpu {DeviceKind::Cpu} else {DeviceKind::Gpu};
         let (device,queue)=adapter.request_device(&wgpu::DeviceDescriptor {

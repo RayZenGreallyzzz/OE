@@ -60,3 +60,20 @@ pub fn title(ui:&mut Ui,label:&str,accent:Color32){
     p.line_segment([r.left_top(),r.left_bottom()],Stroke::new(3.,accent));
     p.text(r.left_center()+Vec2::new(10.,0.),Align2::LEFT_CENTER,label,FontId::proportional(14.),TEXT);
 }
+
+pub fn viewport_border(ui:&Ui,r:Rect,accent:Color32,glow:bool){
+    let p=ui.painter();
+    // Angular brackets from the reference, no blur passes or offscreen effects.
+    let n=18_f32.min(r.width()/4.).min(r.height()/4.);
+    for (x,y,sx,sy) in [(r.left(),r.top(),1.,1.),(r.right(),r.top(),-1.,1.),
+        (r.left(),r.bottom(),1.,-1.),(r.right(),r.bottom(),-1.,-1.)]{
+        let points=vec![Pos2::new(x,y+sy*n),Pos2::new(x,y+sy*5.),
+            Pos2::new(x+sx*5.,y),Pos2::new(x+sx*n,y)];
+        if glow{
+            p.add(Shape::line(points.clone(),Stroke::new(7.,Color32::from_rgba_unmultiplied(accent.r(),accent.g(),accent.b(),28))));
+            p.add(Shape::line(points.clone(),Stroke::new(4.,Color32::from_rgba_unmultiplied(accent.r(),accent.g(),accent.b(),75))));
+        }
+        p.add(Shape::line(points,Stroke::new(2.,accent)));
+    }
+    p.add(Shape::closed_line(cut(r,5.),Stroke::new(1.,accent)));
+}

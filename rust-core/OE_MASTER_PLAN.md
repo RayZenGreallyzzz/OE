@@ -207,3 +207,21 @@ OE Studio — отдельная модульная оболочка над Rust
 Каждое изменение: небольшие коммиты, тесты, документация ограничений; main остаётся стабильной. Новые зависимости фиксируются и проверяются. Непроверенные предположения отмечаются как таковые. Для GPU smoke на software Vulkan не заявлять аппаратное ускорение.
 
 Обновлять этот документ при изменении архитектуры или завершении этапа. Техническое состояние сверять с кодом, CI и тестами устройств, а не с историей чата.
+
+## 9. Платформенный комплект OE Studio — Android-first
+
+Требование пользователя: рабочая среда должна быть доступна непосредственно на мобильном устройстве без обязательного ПК. Общие проекты, ресурсы, Rust Core и INFERNO design system; платформенные хосты и компоновки отдельные. Не обещать один бинарник для всех ОС или равную производительность/полную функциональность на любом железе.
+
+| Платформа | Целевой пакет | Состояние |
+|---|---|---|
+| Android phone/tablet ARM64 | APK, API 26+, Vulkan для первого прототипа | UI-02.2 код/CI, сборка не подтверждена |
+| Windows x64 | EXE/ZIP | UI-02.1 build CI #436 success |
+| Linux x64 | native executable/ZIP | UI-02.1 build/live Xvfb CI #436 success |
+| macOS Intel/Apple Silicon | подписанный app bundle по мере готовности | проверка сборки macOS в очереди |
+| iPhone/iPad | отдельный iOS host, Metal, подпись/distribution | исследование, не реализовано |
+| Web / Chromebook | WebAssembly/WebGPU, совместимый облегчённый профиль | исследование, не реализовано |
+| Windows/Linux ARM64, другие Android ABI | отдельные сборки по потребности | запланировано, не проверено |
+
+UI-02.2: общее приложение в studio/src/lib.rs, thin desktop entry и Android NativeActivity entry, отдельный пакет game.oe.studio, manifest/API26, aapt2/NDK ARM64/16KiB/signature CI. Compact layout при ширине <1100 logical points, touch pages Scene/Objects/Inspect/Assets/AI, крупные нижние кнопки; широкий layout сохраняется. CI #446 (46973118310) queued at inspection. Android lifecycle, system insets, touch, low-memory behavior, installation and orientation need physical QA. GPU UI, preview still bounded CPU raster; no native file picker/project saving, full format registry, iOS or web implementation yet. Android-first next: successful APK, physical launch/resize/resume, landscape/portrait screenshot comparisons, safe mobile file import/export and project persistence. Maintain independent game/AI/headless runtime and existing editor.
+
+UI-02.1 QA: CI #436 (46966329123) Linux/Windows Studio success, macOS queued. Linux brand checksum and 3 tests passed; actual Xvfb screenshot 1536x864, 30538 colors, 13 live draws. Screenshot artifact 15652313757 downloaded, ZIP integrity and PNG verified. Actual screenshot demonstrates basic INFERNO composition but differs substantially from approved concept: low-resolution wordmark, missing detailed icons and ornament, sparse assets/inspector, unlit CPU scene and English-only UI. Do not claim visual parity.

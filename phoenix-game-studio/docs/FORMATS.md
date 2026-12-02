@@ -24,3 +24,6 @@ project.json version=3, world={version:1,width,height,projection,cellMeters,spaw
 
 ## v0.5.1
 ZIP v3 без изменений структуры; лимит карты 512×512, до 256 записей чанков. Внутреннее разреженное представление не является форматом файла; не сериализовать напрямую runtime-фасады. Использовать packChunks/unpackChunks. До v0.5.1 проекты больше 256×256 не поддерживаются. Старые проекты загружаются в sparse runtime.
+
+## v0.5.2 / ZIP v4
+project.json version=4, world.version=2 при наличии микроучастков, иначе world.version=1. В чанке необязательный details:[[cellX,cellY,{vertexIndex:offsetCm,...}],...], единственный владелец по координатам клетки. vertexIndex=j*(n+1)+i, 1<=i,j<n, n=ceil(cellMeters/0.05); offsetCm целое ненулевое, |offsetCm|<=70000. Границы имеют нулевое смещение, максимум 64 клетки. Старые форматы v1–v3 открываются. v4 нужен, чтобы прежние Studio не открывали новые проекты с потерей деталей. Миграция без исходного overwrite.

@@ -777,3 +777,41 @@ CI публикует graphics-benchmark-software-linux CSV. Не измеряе
 ввод/вывод дисплея или физический GPU. Не задан порог ускорения.
 Stage 9 CI #222: Linux stable 80 core tests, 0 ошибок; GPU regression
 ещё выполняется при записи. Stage 10 пока не подтверждён CI.
+
+## Asset Import / PNG (0.6, Stage 11)
+
+Отдельный пакет adapters/import (oe-import, png =0.18.1) сохраняет ядро
+без внешних зависимостей. decode_png(bytes, PngLimits, &Budget) возвращает
+ImportedImage с RGBA8, шириной/высотой и резервом на срок жизни.
+import_png копирует изображение в Assets под заданным TextureId;
+при отказе временные резервы освобождаются. Входной буфер принадлежит
+хосту. PNG envelope проверяет подпись, IHDR, границы chunk, CRC всех
+chunk, IDAT, IEND без хвоста, отвергает APNG. Декодер png проверяет
+формат изображения, EXPAND/STRIP_16 нормализуют RGB/RGBA, grayscale,
+palette/tRNS и 16-bit до 8-bit. Без цветового управления, gamma/sRGB
+конверсии; текст/ICC не декодируются. Alpha сохраняется, но существующий
+GPU renderer пока только opaque. Нет файлового I/O/GLB/JPEG и нет
+автоматического импорта в OERF. По умолчанию input 16 MiB, dimension
+4096, pixels 4 Mi, decoder_bytes 16 MiB; жёсткий предел dimension 16384
+соответствует Assets. Логический Budget резервирует decoder allowance,
+RGBA output и временный decoded buffer; внутренние лимиты png best-effort,
+не гарантия физического RSS. Assets insertion может потребовать второй
+RGBA буфер; для общей отчётности передавать тот же Budget.
+
+```sh
+cargo test --manifest-path rust-core/adapters/import/Cargo.toml
+```
+
+Шесть тестов: RGB/RGBA, grayscale alpha/16-bit, palette transparency,
+обрезка/CRC/хвост/APNG, limits/budget, Assets duplicate/capacity.
+CI проверяет пакет на desktop stable и ARM64 cross-check. MSRV 1.75
+относится к oe-core, не к новому адаптеру. Транзитивные зависимости
+пока не зафиксированы lockfile; CI ещё не подтверждён.
+
+Graphics baseline CI #229 (llvmpipe, 11 пар, 36 cubes): median total
+3692739 ns temporary vs 1601358 ns persistent (2.306x, ~56.6% reduction),
+median prepare 1202077 ns temporary, initial persistent 1702702 ns;
+median frame 2505542 vs 1601174 ns. Retained logical bytes 262768,
+output 198404 bytes. Identical RGBA pairs, all reservations released.
+[CSV](https://github.com/RayZenGreallyzzz/OE/actions/runs/46900022505/artifacts/15612104214).
+Не аппаратный GPU benchmark и не FPS окна.

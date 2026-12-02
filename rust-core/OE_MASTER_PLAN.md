@@ -131,7 +131,9 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 14: import_opaque_primitive — выбранный mesh/primitive, baseColorFactor, embedded PNG через bufferView, непрозрачный упрощённый материал, rollback новых Assets при обычной ошибке; пять новых тестов. Не PBR, sampler и другие каналы не импортируются. CI ещё не подтверждён.
 - [x] Stage 14: CI #274 Linux stable 80 core + 18 importer tests, Windows stable и ARM64/APK успешно; macOS pending.
 - [x] Stage 15: reusable FrameTarget (color/depth, Budget, owner/validity), render_to_target без обязательного readback, read_target отдельно. Совместимый render_prepared сохранён. Embedded GLB+PNG scene smoke и отдельный CI artifact, проверки повторного кадра/бюджета. Новый CI не подтверждён.
-- [ ] Подтвердить Stage 15; затем optional desktop window/surface adapter, surface-compatible device selection, resize/lost handling, физический GPU benchmark и Android surface. Не считать offscreen target оконным выводом.
+- [x] Stage 15: CI #283 native adapters passed both separate and embedded GLB+PNG scenes, reusable targets; Linux/Windows and ARM64/APK success, macOS queued. [Embedded scene artifact](https://github.com/RayZenGreallyzzz/OE/actions/runs/46910049635/artifacts/15622445380).
+- [x] Stage 16: SurfacePresenter, surface-compatible adapter, fullscreen GPU presentation of FrameTarget, FIFO, format handling, resize/suspend/lost/outdated/timeout/OOM paths; separate oe-desktop winit 0.29.15 demo. CI desktop stable build matrix and Linux Xvfb presentation smoke, one surface format unit test. New code not verified; synchronous demo only, no Android surface.
+- [ ] Подтвердить Stage 16, зафиксировать desktop lockfile из CI, проверить оконный вывод на физическом GPU; затем Android surface, lifecycle/input and asynchronous scheduling. Не заявлять FPS без замеров.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 

@@ -28,7 +28,7 @@ jobs:
       - run: cargo +${{ matrix.rust }} test --all-targets
       - name: Optional asset import tests (stable)
         if: matrix.rust == 'stable'
-        run: cargo +stable test --manifest-path adapters/import/Cargo.toml
+        run: cargo +stable test --locked --manifest-path adapters/import/Cargo.toml
       - uses: actions/upload-artifact@v4
         if: matrix.os == 'ubuntu-latest' && matrix.rust == 'stable'
         with:
@@ -87,7 +87,7 @@ jobs:
       - run: rustup target add aarch64-linux-android --toolchain stable
       - run: cargo +stable check --all-targets --target aarch64-linux-android
       - run: cargo +stable check --manifest-path adapters/ffi/Cargo.toml --target aarch64-linux-android
-      - run: cargo +stable check --manifest-path adapters/import/Cargo.toml --target aarch64-linux-android
+      - run: cargo +stable check --locked --manifest-path adapters/import/Cargo.toml --target aarch64-linux-android
   native-adapters:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -114,6 +114,16 @@ jobs:
         with:
           name: gpu-scene-software-linux
           path: rust-core/gpu-scene.ppm
+          if-no-files-found: error
+      - name: Imported scene smoke (software Vulkan)
+        run: cargo +stable run --manifest-path adapters/gpu/Cargo.toml --example import_scene -- --software --output imported-scene
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: /tmp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: imported-scene-software-linux
+          path: rust-core/imported-scene/
           if-no-files-found: error
       - name: Matrix benchmark (software Vulkan)
         run: cargo +stable run --release --manifest-path adapters/gpu/Cargo.toml --example matrix_benchmark -- --software > matrix-benchmark.csv

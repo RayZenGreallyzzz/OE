@@ -33,6 +33,14 @@ impl SphereBody{
     pub fn radius(&self)->f32{self.radius}
     pub fn restitution(&self)->f32{self.restitution}
     pub fn mass(&self)->f32{self.mass}
+    /// Apply an instantaneous impulse in world units (delta velocity = J / mass).
+    /// Invalid or overflowing inputs leave the body unchanged.
+    pub fn apply_impulse(&mut self,impulse:Vec3)->Result<(),PhysicsError>{
+        if !finite(impulse){return Err(PhysicsError::InvalidBody);}
+        let axis=|v:f32,j:f32|(f64::from(v)+f64::from(j)/f64::from(self.mass)) as f32;
+        self.set_velocity(Vec3::new(axis(self.velocity.x,impulse.x),
+            axis(self.velocity.y,impulse.y),axis(self.velocity.z,impulse.z)))
+    }
     pub fn set_velocity(&mut self,v:Vec3)->Result<(),PhysicsError>{
         if !finite(v){return Err(PhysicsError::InvalidBody);}
         self.velocity=v;Ok(())
@@ -517,6 +525,19 @@ mod tests{
         assert!(matches!(step_spatial(&mut w,dt,no_gravity(),SpatialConfig::default(),&budget),Err(PhysicsError::Budget(_))));
         assert_eq!(*w.get::<Transform>(a).unwrap(),before);
         assert_eq!(budget.used(),0);
+    }
+    #[test]
+    fn impulse_respects_mass_and_rejects_overflow(){
+        let mut a=SphereBody::with_mass(0.5,Vec3::ZERO,0.5,1.).unwrap();
+        let mut b=SphereBody::with_mass(0.5,Vec3::ZERO,0.5,2.).unwrap();
+        for body in [&mut a,&mut b]{body.apply_impulse(Vec3::new(4.,2.,0.)).unwrap();}
+        assert_eq!(a.velocity(),Vec3::new(4.,2.,0.));
+        assert_eq!(b.velocity(),Vec3::new(2.,1.,0.));
+        let mut tiny=SphereBody::with_mass(0.5,Vec3::ZERO,0.,f32::MIN_POSITIVE).unwrap();
+        assert!(tiny.apply_impulse(Vec3::new(f32::MAX,0.,0.)).is_err());
+        assert_eq!(tiny.velocity(),Vec3::ZERO);
+        assert!(b.apply_impulse(Vec3::new(f32::NAN,0.,0.)).is_err());
+        assert_eq!(b.velocity(),Vec3::new(2.,1.,0.));
     }
     #[test]
     fn rejects_invalid_body_and_config(){

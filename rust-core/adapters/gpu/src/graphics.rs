@@ -37,7 +37,7 @@ pub struct FrameTarget {
     width:u32,height:u32,
     color:wgpu::Texture,
     _depth:wgpu::Texture,
-    color_view:wgpu::TextureView,
+    pub(super) color_view:wgpu::TextureView,
     depth_view:wgpu::TextureView,
     valid:bool,
     bytes:usize,
@@ -234,7 +234,7 @@ impl Gpu {
             let color = self.device.create_texture(&wgpu::TextureDescriptor {
                 label:Some("oe offscreen color"),size:extent,mip_level_count:1,sample_count:1,
                 dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,
-                usage:T::RENDER_ATTACHMENT|T::COPY_SRC,view_formats:&[],
+                usage:T::RENDER_ATTACHMENT|T::COPY_SRC|T::TEXTURE_BINDING,view_formats:&[],
             });
             let depth = self.device.create_texture(&wgpu::TextureDescriptor {
                 label:Some("oe offscreen depth"),size:extent,mip_level_count:1,sample_count:1,

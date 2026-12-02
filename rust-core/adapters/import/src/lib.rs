@@ -1,5 +1,6 @@
 //! Optional bounded PNG import. Core remains dependency-free.
 #![forbid(unsafe_code)]
+pub mod glb;
 use oe_core::{assets::{Assets,AssetError,TextureId},budget::{Budget,BudgetExceeded,Reservation}};
 use png::{ColorType,BitDepth,Decoder,Transformations};
 use std::io::Cursor;

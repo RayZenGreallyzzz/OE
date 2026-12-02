@@ -3,7 +3,7 @@
 use oe_core::{assets::{Assets,Material,TextureId},budget::Budget,camera::Camera,
     ecs::World,math::{Vec3,Quat,Transform},render::{extract,Renderable,MeshId,MaterialId},
     software::Frame,compute::ComputeBackend};
-use oe_gpu::{Gpu,graphics::RenderLimits};
+use oe_gpu::{Gpu,graphics::{RenderLimits,DRAW_UNIFORM_BYTES}};
 use oe_import::{import_png,PngLimits,glb::{import_glb,import_opaque_primitive,PrimitiveIds,GlbLimits}};
 use std::{io::{Read,Write},path::{Path,PathBuf}};
 
@@ -138,7 +138,7 @@ fn main()->std::io::Result<()>{
     assert_eq!(target.resident_bytes(),(W*H*8) as usize);
     let baseline=budget.used();
     // Only uniform payload space remains: rendering can succeed without readback.
-    let hold=budget.reserve(budget.available()-80).unwrap();
+    let hold=budget.reserve(budget.available()-DRAW_UNIFORM_BYTES).unwrap();
     gpu.render_to_target(&resources,&mut target,&draws,vp,CLEAR,limits).unwrap();
     assert!(target.has_frame());
     assert!(gpu.read_target(&target).is_err());

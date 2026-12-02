@@ -1,8 +1,9 @@
 //! INFERNO visual tokens; custom angular controls, not stock egui buttons.
 use eframe::egui::{self,Color32,Pos2,Rect,Response,Sense,Shape,Stroke,Ui,Vec2,Align2,FontId};
+use crate::icons::{self,Icon};
 pub const BG:Color32=Color32::from_rgb(9,11,16);
-pub const PANEL:Color32=Color32::from_rgb(20,25,35);
-pub const EDGE:Color32=Color32::from_rgb(48,57,71);
+pub const PANEL:Color32=Color32::from_rgb(12,15,22);
+pub const EDGE:Color32=Color32::from_rgb(58,62,75);
 pub const TEXT:Color32=Color32::from_rgb(232,237,245);
 pub const MUTED:Color32=Color32::from_rgb(145,157,175);
 pub const FIRE:Color32=Color32::from_rgb(255,69,0);
@@ -37,8 +38,8 @@ fn cut(r:Rect,c:f32)->Vec<Pos2>{
         Pos2::new(r.max.x,r.max.y-c),Pos2::new(r.max.x-c,r.max.y),
         Pos2::new(r.min.x,r.max.y),Pos2::new(r.min.x,r.min.y+c)]
 }
-pub fn tab(ui:&mut Ui,title:&str,sub:&str,width:f32,active:bool,accent:Color32,glow:bool)->Response{
-    let (r,response)=ui.allocate_exact_size(Vec2::new(width,43.),Sense::click());
+pub fn tab(ui:&mut Ui,title:&str,sub:&str,icon:Icon,width:f32,active:bool,accent:Color32,glow:bool)->Response{
+    let (r,response)=ui.allocate_exact_size(Vec2::new(width,47.),Sense::click());
     let p=ui.painter();
     if active&&glow{
         for (w,a) in [(7.,24),(4.,60)]{
@@ -47,17 +48,25 @@ pub fn tab(ui:&mut Ui,title:&str,sub:&str,width:f32,active:bool,accent:Color32,g
         }
     }
     let edge=if active||response.hovered(){accent}else{EDGE};
-    let fill=if active{Color32::from_rgb(39,25,23)}else{PANEL};
+    let fill=if active{Color32::from_rgb(accent.r()/6,accent.g()/6,accent.b()/6)}else{PANEL};
     p.add(Shape::convex_polygon(cut(r,8.),fill,Stroke::new(if active{2.}else{1.},edge)));
-    p.text(r.center_top()+Vec2::new(0.,13.),Align2::CENTER_CENTER,title,FontId::proportional(14.),TEXT);
-    p.text(r.center_top()+Vec2::new(0.,29.),Align2::CENTER_CENTER,sub,FontId::proportional(10.),if active{accent}else{MUTED});
+    let inner=r.shrink(3.);
+    p.add(Shape::closed_line(cut(inner,6.),Stroke::new(1.,Color32::from_rgb(40,43,54))));
+    p.line_segment([r.left_top()+Vec2::new(9.,1.),r.right_top()-Vec2::new(5.,-1.)],Stroke::new(1.,if active{accent}else{EDGE}));
+    icons::paint(p,Rect::from_center_size(r.left_center()+Vec2::new(20.,0.),Vec2::splat(23.)),icon,accent);
+    let label=r.left_top()+Vec2::new(37.,7.);
+    p.text(label,Align2::LEFT_TOP,title,FontId::proportional(12.),TEXT);
+    p.text(label+Vec2::new(0.,17.),Align2::LEFT_TOP,sub,FontId::proportional(10.),if active{accent}else{MUTED});
+    if active{p.line_segment([r.left_bottom()+Vec2::new(8.,-3.),r.right_bottom()-Vec2::new(12.,3.)],Stroke::new(2.,accent));}
     response
 }
 pub fn title(ui:&mut Ui,label:&str,accent:Color32){
     let (r,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),27.),Sense::hover());
     let p=ui.painter();
     p.add(Shape::convex_polygon(cut(r,6.),BG,Stroke::new(1.,EDGE)));
-    p.line_segment([r.left_top(),r.left_bottom()],Stroke::new(3.,accent));
+    p.line_segment([r.left_top()+Vec2::new(6.,0.),r.left_top()+Vec2::new(r.width().min(80.),0.)],Stroke::new(2.,accent));
+    p.line_segment([r.left_top()+Vec2::new(0.,6.),r.left_bottom()],Stroke::new(2.,accent));
+    p.line_segment([r.right_bottom()-Vec2::new(24.,0.),r.right_bottom()-Vec2::new(6.,0.)],Stroke::new(1.,accent));
     p.text(r.left_center()+Vec2::new(10.,0.),Align2::LEFT_CENTER,label,FontId::proportional(14.),TEXT);
 }
 
@@ -76,4 +85,46 @@ pub fn viewport_border(ui:&Ui,r:Rect,accent:Color32,glow:bool){
         p.add(Shape::line(points,Stroke::new(2.,accent)));
     }
     p.add(Shape::closed_line(cut(r,5.),Stroke::new(1.,accent)));
+}
+
+pub fn row(ui:&mut Ui,label:&str,icon:Icon,active:bool,accent:Color32)->Response{
+    let (r,response)=ui.allocate_exact_size(Vec2::new(ui.available_width().max(1.),29.),Sense::click());
+    let p=ui.painter();
+    if active||response.hovered(){
+        p.add(Shape::convex_polygon(cut(r,5.),Color32::from_rgb(40,25,19),Stroke::new(1.,accent)));
+    }
+    icons::paint(p,Rect::from_center_size(r.left_center()+Vec2::new(13.,0.),Vec2::splat(17.)),icon,accent);
+    p.with_clip_rect(r).text(r.left_center()+Vec2::new(27.,0.),Align2::LEFT_CENTER,label,FontId::proportional(12.),TEXT);
+    response
+}
+pub fn action(ui:&mut Ui,label:&str,icon:Icon,accent:Color32,active:bool,size:Vec2)->Response{
+    let (r,response)=ui.allocate_exact_size(size,Sense::click());
+    let p=ui.painter();
+    let fill=if active||response.hovered(){Color32::from_rgb(accent.r()/7,accent.g()/7,accent.b()/7)}else{PANEL};
+    p.add(Shape::convex_polygon(cut(r,6.),fill,Stroke::new(if active{2.}else{1.},if active||response.hovered(){accent}else{EDGE})));
+    icons::paint(p,Rect::from_center_size(r.center(),Vec2::splat(19.)),icon,accent);
+    response.on_hover_text(label)
+}
+pub fn ornament(ui:&mut Ui,accent:Color32){
+    let (r,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),8.),Sense::hover());
+    if r.width()<16.{return;}
+    let p=ui.painter();
+    let x=r.right()-r.width().min(90.);
+    p.line_segment([r.left_center(),Pos2::new(x,r.center().y)],Stroke::new(1.,EDGE));
+    p.add(Shape::line(vec![Pos2::new(x,r.center().y),Pos2::new(x+6.,r.top()),r.right_top()],Stroke::new(2.,accent)));
+    for n in 0..3{
+        let right=r.right()-n as f32*7.;
+        if right-5.>=x+6.{p.line_segment([Pos2::new(right-5.,r.bottom()),Pos2::new(right,r.top())],Stroke::new(2.,accent));}
+    }
+}
+pub fn asset_card(ui:&mut Ui,label:&str,detail:&str,icon:Icon,accent:Color32,selected:bool)->Response{
+    let (r,response)=ui.allocate_exact_size(Vec2::new(105.,88.),Sense::click());
+    let p=ui.painter();
+    p.add(Shape::convex_polygon(cut(r,6.),BG,Stroke::new(if selected{2.}else{1.},if selected||response.hovered(){accent}else{EDGE})));
+    let preview=Rect::from_min_max(r.min+Vec2::new(5.,5.),Pos2::new(r.right()-5.,r.top()+53.));
+    p.rect_filled(preview,2.,PANEL);
+    icons::paint(p,Rect::from_center_size(preview.center(),Vec2::splat(38.)),icon,accent);
+    p.with_clip_rect(r.shrink(3.)).text(r.center_top()+Vec2::new(0.,61.),Align2::CENTER_CENTER,label,FontId::proportional(11.),TEXT);
+    p.with_clip_rect(r.shrink(3.)).text(r.center_top()+Vec2::new(0.,76.),Align2::CENTER_CENTER,detail,FontId::proportional(9.),MUTED);
+    response.on_hover_text(format!("{label}\n{detail}"))
 }

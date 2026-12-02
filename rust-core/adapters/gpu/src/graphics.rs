@@ -74,7 +74,7 @@ impl Gpu {
             if material.color[3] != 255 {
                 return Err(invalid("opaque renderer does not support material alpha"));
             }
-            let texture_bytes = if let Some(id) = material.texture {
+            let (texture_bytes,texture_staging) = if let Some(id) = material.texture {
                 let texture = assets.texture(id).ok_or_else(||invalid("missing texture"))?;
                 if texture.width() > device_limits.max_texture_dimension_2d
                     || texture.height() > device_limits.max_texture_dimension_2d {
@@ -83,8 +83,11 @@ impl Gpu {
                 if texture.rgba().chunks_exact(4).any(|p|p[3]!=255) {
                     return Err(invalid("opaque renderer does not support texture alpha"));
                 }
-                texture.rgba().len()
-            } else { 4 };
+                let texture_row = mul(texture.width() as usize,4)?;
+                let texture_pitch = mul(add(texture_row,255)? / 256,256)?;
+                let staging = mul(texture_pitch,texture.height() as usize)?;
+                (texture.rgba().len(),staging)
+            } else { (4,256) };
             if !finite(vp * draw.model) { return Err(invalid("invalid MVP")); }
             triangles = add(triangles,mesh.indices().len()/3)?;
             if triangles > limits.max_triangles { return Err(invalid("triangle limit exceeded")); }
@@ -94,7 +97,7 @@ impl Gpu {
             if vb as u64 > device_limits.max_buffer_size || ib as u64 > device_limits.max_buffer_size {
                 return Err(TransferError::DeviceLimit);
             }
-            working = add(working, add(add(add(mul(vb,2)?,ib)?,80)?,mul(texture_bytes,2)?)?)?;
+            working = add(working, add(add(add(mul(vb,2)?,ib)?,80)?,add(texture_bytes,texture_staging)?)?)?;
         }
         let output_reservation = self.budget.reserve(image_bytes).map_err(TransferError::Budget)?;
         let _working = self.budget.reserve(working).map_err(TransferError::Budget)?;

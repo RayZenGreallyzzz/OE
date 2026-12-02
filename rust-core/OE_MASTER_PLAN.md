@@ -133,7 +133,9 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 15: reusable FrameTarget (color/depth, Budget, owner/validity), render_to_target без обязательного readback, read_target отдельно. Совместимый render_prepared сохранён. Embedded GLB+PNG scene smoke и отдельный CI artifact, проверки повторного кадра/бюджета. Новый CI не подтверждён.
 - [x] Stage 15: CI #283 native adapters passed both separate and embedded GLB+PNG scenes, reusable targets; Linux/Windows and ARM64/APK success, macOS queued. [Embedded scene artifact](https://github.com/RayZenGreallyzzz/OE/actions/runs/46910049635/artifacts/15622445380).
 - [x] Stage 16: SurfacePresenter, surface-compatible adapter, fullscreen GPU presentation of FrameTarget, FIFO, format handling, resize/suspend/lost/outdated/timeout/OOM paths; separate oe-desktop winit 0.29.15 demo. CI desktop stable build matrix and Linux Xvfb presentation smoke, one surface format unit test. New code not verified; synchronous demo only, no Android surface.
-- [ ] Подтвердить Stage 16, зафиксировать desktop lockfile из CI, проверить оконный вывод на физическом GPU; затем Android surface, lifecycle/input and asynchronous scheduling. Не заявлять FPS без замеров.
+- [ ] Подтвердить Stage 16 ([CI #300](https://github.com/RayZenGreallyzzz/OE/actions/runs/46917848353)), зафиксировать desktop lockfile, проверить физический GPU.
+- [x] Stage 17: отдельный Android NativeActivity Vulkan adapter, texture cube, SurfacePresenter, Resumed/Suspended lifecycle, focus/resize, 128 MiB logical Budget, logcat. ARM64 API26/target35 отдельный debug APK, CI NDK link/16 KiB ELF/entry symbol/signature validation и lockfile artifact. Новый код не подтверждён, APK ещё не получен.
+- [ ] Подтвердить Stage 17, получить APK, проверить физическое Android устройство (launch, rotate, Home/resume, logcat, Budget), зафиксировать lockfile; затем input/asynchronous scheduling. Не заявлять FPS без замеров.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 

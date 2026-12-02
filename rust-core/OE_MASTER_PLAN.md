@@ -115,7 +115,9 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 6: MatrixCompute CPU/GPU, проверяемые row-major прямоугольные матрицы, WGSL 8x8, цепочка matmul без промежуточного readback, три CPU-теста и GPU smoke. Benchmark CPU/wgpu с отдельным upload/kernel/download/total, CSV CI. Результат Stage 6 ещё не подтверждён.
 - [x] Matrix benchmark CSV #187: CPU 1.587628 ms total median, software wgpu 2.674269 ms, 128x96 × 96x160, 11 замеров; аппаратный GPU не измерен.
 - [x] Stage 7: отдельный offscreen GPU flat renderer (Assets/Draw/Mat4, indexed triangles, RGBA8 + depth, Budget, readback с row padding), render_smoke и PPM artifact в CI. Код не подтверждён тестами.
-- [ ] Подтвердить Stage 7; добавить GPU texture sampling и persistent mesh/material resources, затем поверхность окна/Android и физический GPU benchmark.
+- [ ] Подтвердить Stage 7 ([CI #199](https://github.com/RayZenGreallyzzz/OE/actions/runs/46897242337)): Linux stable и Android APK успешны, Vulkan graphics ещё в очереди на момент проверки.
+- [x] Stage 8: GPU RGBA8 textures, UV, nearest clamp, integer tint, opaque-only; Budget для texture/staging, один core-тест и расширенный render_smoke (6 texel, alpha rejection, textured cube PPM). Новый код не подтверждён CI.
+- [ ] Подтвердить Stage 8; persistent mesh/material/texture resources, затем поверхность окна/Android и физический GPU benchmark.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 

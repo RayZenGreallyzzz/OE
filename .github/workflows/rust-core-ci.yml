@@ -29,6 +29,12 @@ jobs:
       - name: Optional asset import tests (stable)
         if: matrix.rust == 'stable'
         run: cargo +stable test --manifest-path adapters/import/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest' && matrix.rust == 'stable'
+        with:
+          name: import-cargo-lock-linux-stable
+          path: rust-core/adapters/import/Cargo.lock
+          if-no-files-found: error
       - run: cargo +${{ matrix.rust }} run --example hybrid
       - run: cargo +${{ matrix.rust }} run --example simulation
       - run: cargo +${{ matrix.rust }} run --example learn_xor

@@ -106,10 +106,12 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 2: OERF v1 — оболочка ресурсов (StableId, kind, сортированные ссылки, payload, CRC32, лимиты, Budget при encode, borrowed decode), семь тестов. Не семантический декодер или криптографическая защита. CI ещё не подтверждён.
 - [x] Stage 1–2: CI #145 Linux/Windows 1.75/stable, Android ARM64, APK и native adapters успешны; Linux stable 65 тестов, 0 ошибок. macOS на момент проверки в очереди.
 - [x] Stage 3: ResourceManager — ограниченный in-memory каталог OERF, проверка существования зависимостей, неизменяемые пакеты, счётчики зависимых ресурсов, явная выгрузка и Budget; шесть тестов. CI Stage 3 ещё не подтверждён.
-- [ ] Подтвердить CI Stage 3; типизированные форматы payload по потребности, отдельно файловое сохранение, миграции и фоновая загрузка.
-- [ ] Общие интерфейсы CPU/GPU buffers и вычислений, затем графический GPU pipeline и расширение AI kernels.
+- [x] Stage 3: CI #152 полностью success (9 заданий, все desktop Rust 1.75/stable, ARM64, APK, native adapters); Linux stable 71 тест, 0 ошибок. Физический Android не проверен.
+- [ ] Типизированные форматы payload по потребности, отдельно файловое сохранение, миграции и фоновая загрузка.
+- [x] Stage 4: BufferBackend + CpuStorage и persistent GpuBuffer, синхронные частичные f32 transfers, проверка границ/владельца, логический Budget для storage/staging/scratch. Три CPU-теста и расширение software Vulkan smoke; новый CI не подтверждён.
+- [ ] Подтвердить CI Stage 4; persistent SAXPY/другие kernels на существующих буферах, затем графический GPU pipeline и расширение AI kernels.
 
-Версия 0.5 не считается завершённой до проверки на физическом Android и macOS stable; версия пакета пока 0.4.0. Не сливать в main.
+Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 
 ## 7. Дисциплина разработки
 

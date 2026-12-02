@@ -1073,3 +1073,24 @@ Android ARM64 GPU APK and native adapters passed; macOS queued. APK v3
 [artifact 15631131567](https://github.com/RayZenGreallyzzz/OE/actions/runs/46923590828/artifacts/15631131567).
 v2/v3 signatures verified in CI; archive integrity checked on extraction.
 Physical gesture/HUD validation remains pending.
+
+## Physics foundation (0.6, Stage 21)
+
+Dependency-free physics::SphereBody and physics::step integrate ECS
+Transform translations with semi-implicit Euler, gravity and one infinite
+horizontal static plane. Collision radius is in world units independent of
+visual scale. Plane penetration correction and restitution [0,1], low-speed
+bounce suppression (default 0.5 units/s), no friction. Use existing FixedStep
+with e.g. 10 ms and bounded catch-up; step rejects zero or >100 ms. Body
+count limited by caller config (default 1024); temporary pending records
+are reserved in Budget and checked before any ECS mutation. Errors leave
+positions/velocities unchanged. No angular dynamics, mass, sphere/sphere
+collision, broad phase, constraints, CCD, arbitrary colliders or GPU
+physics yet. Fixed-step ordering is deterministic for the same input on
+the same implementation, not a cross-platform bitwise guarantee. Large
+steps may create resting bounce when gravity exceeds the threshold.
+Six unit tests and headless physics_smoke (32 spheres, 800 steps) wired
+into desktop CI. New code not verified by CI; no new dependencies.
+User reported checking Interactive HUD v3; no individual gesture results,
+FPS values or logcat provided. Lighting v4 CI/artifact still unavailable
+at inspection. Physics is independent of the pending GPU checks.

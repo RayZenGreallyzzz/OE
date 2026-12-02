@@ -11,3 +11,5 @@
 /gpu-scene.ppm
 /graphics-benchmark.csv
 /matrix-benchmark.csv
+
+/adapters/android-gpu/build/

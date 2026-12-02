@@ -1165,3 +1165,24 @@ GPU physics_scene smoke uses the same scene and archives initial and
 post-200-step frames, checks actual visible color and changes, collision
 counts and logical budget release. New code/CI/APK not confirmed. Earlier
 Stage 20 initial CI passed; Stage 21–23 runs not available at inspection.
+
+## Physics interaction (0.6, Stage 25)
+
+picking::Ray builds a normalized world-space ray from a centered perspective
+camera and top-left physical pixel coordinates, rejecting invalid/off-axis
+projections. Analytic sphere intersections use f64 intermediates and a
+caller-provided distance bound. Playground::pick selects the nearest sphere
+(up to 100 world units), with visible floor occlusion for cameras above
+its surface; no GPU readback, mesh-exact picking or general collision query.
+SphereBody::apply_impulse applies J/m to velocity only and rejects nonfinite
+or overflowing results without mutation. The demo kick uses an upward
+impulse plus horizontal ray direction, rejecting kicks above speed 8.
+TapTracker distinguishes a short single-contact tap (<=300 ms, travel
+within 1.5% of shorter viewport dimension from the start) from drag/hold;
+cancel on another pointer, focus loss, resize or rejected pointer event.
+Android v6 uses the last successfully presented physics camera; invalidates
+picking if presentation skipped or scene changes. Tap a visible sphere to
+kick it; drag/pinch still controls the camera. HUD tap switches scenes.
+Five new unit tests cover rays, hit/miss, impulse mass and overflow, nearest
+sphere/velocity-only kick, tap vs drag/hold. New code not verified. Stage
+21–24 CI still unavailable at initial inspection, no v5/v6 APK confirmed.

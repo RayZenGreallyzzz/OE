@@ -2,11 +2,13 @@
 //! Synchronous; explicit resident snapshots, no surface or lighting yet.
 use super::{Gpu, transfer_backend};
 use oe_core::{assets::{Assets,Material,TextureId}, budget::Reservation, device_buffer::TransferError,
-    math::Mat4, render::{Draw,MeshId,MaterialId}};
+    math::Mat4, lighting::DirectionalLight, render::{Draw,MeshId,MaterialId}};
 use std::{collections::{HashMap,HashSet},sync::{mpsc,Arc}};
 
 #[derive(Debug, Clone, Copy)]
 pub struct RenderLimits { pub max_draws: usize, pub max_triangles: usize }
+/// Uniform bytes per draw, including model and lighting parameters.
+pub const DRAW_UNIFORM_BYTES:usize=160;
 impl Default for RenderLimits {
     fn default() -> Self { Self { max_draws: 256, max_triangles: 100_000 } }
 }
@@ -254,6 +256,14 @@ impl Gpu {
     /// prior contents valid; backend failures invalidate them.
     pub fn render_to_target(&self,resources:&GraphicsResources,target:&mut FrameTarget,
         draws:&[Draw],vp:Mat4,clear:[u8;4],limits:RenderLimits)->Result<(),TransferError>{
+        self.render_to_target_lit(resources,target,draws,vp,clear,limits,None)
+    }
+
+    /// Optional world-space Lambert lighting using viewer-facing geometric
+    /// triangle normals. No authored/smoothed normals or shadow maps.
+    pub fn render_to_target_lit(&self,resources:&GraphicsResources,target:&mut FrameTarget,
+        draws:&[Draw],vp:Mat4,clear:[u8;4],limits:RenderLimits,light:Option<DirectionalLight>)
+        ->Result<(),TransferError>{
         if !Arc::ptr_eq(&self.owner,&resources.owner)||!Arc::ptr_eq(&self.owner,&target.owner){
             return Err(TransferError::ForeignBuffer);
         }
@@ -262,11 +272,15 @@ impl Gpu {
         for draw in draws{
             let mesh=resources.meshes.get(&draw.mesh).ok_or_else(||invalid("mesh absent from snapshot"))?;
             if !resources.materials.contains_key(&draw.material){return Err(invalid("material absent from snapshot"));}
-            if !finite(vp*draw.model){return Err(invalid("invalid MVP"));}
+            if !finite(vp*draw.model)||!finite(draw.model){return Err(invalid("invalid MVP or model"));}
+            if light.is_some() && [draw.model.cols[0][3],draw.model.cols[1][3],
+                draw.model.cols[2][3],draw.model.cols[3][3]] != [0.,0.,0.,1.]{
+                return Err(invalid("lighting requires an affine model"));
+            }
             triangles=add(triangles,mesh.indices as usize/3)?;
             if triangles>limits.max_triangles{return Err(invalid("triangle limit exceeded"));}
         }
-        let _working=self.budget.reserve(mul(draws.len(),80)?).map_err(TransferError::Budget)?;
+        let _working=self.budget.reserve(mul(draws.len(),DRAW_UNIFORM_BYTES)?).map_err(TransferError::Budget)?;
         target.valid=false;
         self.transfer_scope(||{
             use wgpu::BufferUsages as B;
@@ -278,9 +292,14 @@ impl Gpu {
                 let mesh=resources.meshes.get(&draw.mesh).expect("preflight mesh");
                 let material=resources.materials.get(&draw.material).expect("preflight material");
                 let texture=resources.textures.get(&material.texture).expect("snapshot texture");
-                let mut params=[0.0f32;20];
+                let mut params=[0.0f32;40];
                 for (i,v) in (vp*draw.model).cols.iter().flatten().enumerate() {params[i]=*v;}
                 for (i,v) in material.color.iter().enumerate() {params[16+i]=*v as f32/255.0;}
+                for (i,v) in draw.model.cols.iter().flatten().enumerate(){params[20+i]=*v;}
+                if let Some(light)=light{
+                    let d=light.toward_light();
+                    params[36..40].copy_from_slice(&[d.x,d.y,d.z,light.ambient()]);
+                }else{params[39]=1.0;}
                 let uniform=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label:Some("oe draw uniform"),contents:bytemuck::cast_slice(&params),usage:B::UNIFORM,
                 });

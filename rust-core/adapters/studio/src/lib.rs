@@ -6,35 +6,42 @@ mod state;
 use eframe::egui::{self,Color32,RichText,Vec2,TextureHandle,TextureOptions};
 use oe_core::{assets::Assets,budget::Budget,camera::Camera,ecs::Entity,math::{Quat,Transform,Vec3,Vec2 as CoreVec2},
     physics::SphereBody,picking::Ray,playground::{self,Playground},render::Draw,software::Frame};
-use state::{Dock,Playback,StudioState,Workspace,WORKSPACES,compact_layout};
+use state::{Dock,Playback,StudioState,Workspace,WORKSPACES,compact_layout,layout_for,Layout,Profile,preview_active};
 use theme::*;
 use std::time::{Duration,Instant};
 
-const W:u32=384;
-const H:u32=216;
-const PERIOD:Duration=Duration::from_millis(67);
+
 struct Preview{
     scene:Playground,assets:Assets,budget:Budget,frame:Frame,draws:Vec<Draw>,
     camera:Camera,texture:Option<TextureHandle>,selected:Option<Entity>,
-    last:Instant,dirty:bool,work_ms:f64,
+    last:Instant,dirty:bool,work_ms:f64,profile:Profile,
 }
 impl Preview{
-    fn new()->Self{
+    fn new(profile:Profile)->Self{
+        let (w,h)=profile.dimensions();
         let budget=Budget::new(8*1024*1024);
         let mut assets=Assets::new(budget.clone(),6);
         playground::add_assets(&mut assets).expect("playground assets");
         let rotation=Quat::from_axis_angle(Vec3::new(1.,0.,0.),-0.36).unwrap();
         let position=Vec3::new(0.,1.5,0.)+rotation.rotate(Vec3::new(0.,0.,8.));
-        let camera=Camera::perspective(position,rotation,0.9,W as f32/H as f32,0.1,100.).unwrap();
-        Self{scene:Playground::new().unwrap(),assets,frame:Frame::new(W,H,&budget).unwrap(),budget,
-            draws:Vec::with_capacity(playground::DRAWS),camera,texture:None,selected:None,
-            last:Instant::now(),dirty:true,work_ms:0.}
+        let camera=Camera::perspective(position,rotation,0.9,w as f32/h as f32,0.1,100.).unwrap();
+        let scene=Playground::new().unwrap();let mut draws=Vec::with_capacity(playground::DRAWS);scene.extract(&mut draws);
+        Self{scene,assets,frame:Frame::new(w,h,&budget).unwrap(),budget,
+            draws,camera,texture:None,selected:None,
+            last:Instant::now(),dirty:true,work_ms:0.,profile}
     }
-    fn reset(&mut self){self.scene.restart();self.reset_clock();self.dirty=true;}
+    fn reset(&mut self){self.scene.restart();self.scene.extract(&mut self.draws);self.reset_clock();self.dirty=true;}
     fn reset_clock(&mut self){self.scene.reset_clock();self.last=Instant::now();}
+    fn set_profile(&mut self,profile:Profile)->Result<(),String>{
+        if self.profile==profile{return Ok(());}
+        let (w,h)=profile.dimensions();
+        let frame=Frame::new(w,h,&self.budget).map_err(|e|format!("{e:?}"))?;
+        self.frame=frame;self.profile=profile;self.texture=None;self.dirty=true;self.reset_clock();Ok(())
+    }
     fn update(&mut self,ctx:&egui::Context,playback:Playback)->Result<(),String>{
         let elapsed=self.last.elapsed();
-        if !self.dirty&&(playback!=Playback::Playing||elapsed<PERIOD){return Ok(());}
+        if !self.dirty&&(playback!=Playback::Playing||elapsed<self.profile.period()){return Ok(());}
+        let elapsed=if elapsed>Duration::from_millis(250){self.scene.reset_clock();Duration::ZERO}else{elapsed};
         self.last=Instant::now();
         if playback==Playback::Playing{
             self.scene.advance(elapsed,&self.budget).map_err(|e|format!("{e:?}"))?;
@@ -43,7 +50,7 @@ impl Preview{
         self.frame.clear([15,20,31,255]);
         self.frame.draw(&self.assets,&self.draws,self.camera.view_projection(),6000)
             .map_err(|e|format!("{e:?}"))?;
-        let image=egui::ColorImage::from_rgba_unmultiplied([W as usize,H as usize],self.frame.rgba());
+        let image=egui::ColorImage::from_rgba_unmultiplied([self.frame.width() as usize,self.frame.height() as usize],self.frame.rgba());
         if let Some(t)=&mut self.texture{t.set(image,TextureOptions::LINEAR);}
         else{self.texture=Some(ctx.load_texture("oe-physics-preview",image,TextureOptions::LINEAR));}
         self.work_ms=self.last.elapsed().as_secs_f64()*1000.;
@@ -56,12 +63,13 @@ struct Studio{
     state:StudioState,preview:Preview,filter:String,logs:Vec<String>,
     brand:TextureHandle,
     mobile_page:MobilePage,
+    preview_was_active:bool,
     smoke:bool,frames:usize,started:Instant,
 }
 impl Studio{
-    fn new(cc:&eframe::CreationContext<'_>,smoke:bool)->Self{
+    fn new(cc:&eframe::CreationContext<'_>,smoke:bool,profile:Profile)->Self{
         theme::install(&cc.egui_ctx);
-        Self{state:StudioState::default(),preview:Preview::new(),filter:String::new(),brand:brand::load(&cc.egui_ctx),mobile_page:MobilePage::Scene,
+        Self{state:StudioState::default(),preview:Preview::new(profile),filter:String::new(),brand:brand::load(&cc.egui_ctx),mobile_page:MobilePage::Scene,preview_was_active:false,
             logs:vec!["OE Core / physics playground ready".into(),"INFERNO UI foundation / experimental".into()],
             smoke,frames:0,started:Instant::now()}
     }
@@ -103,7 +111,15 @@ impl Studio{
                     ui.checkbox(&mut self.state.assistant,"AI assistant");
                     if ui.button("Reset layout").clicked(){self.state.reset_layout();}
                 });
-                ui.menu_button("Settings",|ui|{ui.checkbox(&mut self.state.glow,"Neon glow");});
+                ui.menu_button("Settings",|ui|{
+                    ui.checkbox(&mut self.state.glow,"Neon glow");
+                    ui.label("Preview quality");
+                    for (profile,label) in [(Profile::Eco,"ECO / A523"),(Profile::Balanced,"Balanced")]{
+                        if ui.selectable_label(self.preview.profile==profile,label).clicked(){
+                            if let Err(e)=self.preview.set_profile(profile){self.log(e);}
+                        }
+                    }
+                });
                 ui.separator();
                 let size=if compact{[62.,40.]}else{[62.,26.]};
                 if ui.add_sized(size,egui::Button::new(RichText::new("▶ PLAY").color(GREEN))).clicked(){self.state.play();self.preview.reset_clock();}
@@ -124,7 +140,7 @@ impl Studio{
         egui::TopBottomPanel::bottom("status").frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(7.))).show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{
                 ui.label(RichText::new("● CORE READY").color(GREEN).strong());ui.separator();
-                ui.label(format!("Preview {:.2} ms",self.preview.work_ms));ui.separator();
+                ui.label(format!("{:?} | {:.2} ms",self.preview.profile,self.preview.work_ms));ui.separator();
                 ui.label(format!("Logical RAM {:.2} MiB",self.preview.budget.used() as f64/1048576.));ui.separator();
                 if !compact{
                     ui.label(format!("Draws {}",self.preview.draws.len()));ui.separator();
@@ -149,9 +165,9 @@ impl Studio{
             ui.checkbox(&mut self.state.bottom,"Bottom dock");
         });
     }
-    fn hierarchy(&mut self,ctx:&egui::Context){
+    fn hierarchy(&mut self,ctx:&egui::Context,tablet:bool){
         if self.state.hierarchy{
-            egui::SidePanel::left("hierarchy").resizable(true).default_width(190.).min_width(135.)
+            egui::SidePanel::left("hierarchy").resizable(true).default_width(if tablet{145.}else{190.}).min_width(125.)
                 .frame(theme::frame()).show(ctx,|ui|{
                 theme::title(ui,"SCENE HIERARCHY",self.accent());
                 ui.text_edit_singleline(&mut self.filter);
@@ -169,9 +185,9 @@ impl Studio{
             });
         }
     }
-    fn inspector(&mut self,ctx:&egui::Context){
+    fn inspector(&mut self,ctx:&egui::Context,tablet:bool){
         if !self.state.inspector{return;}
-        egui::SidePanel::right("inspector").resizable(true).default_width(245.).min_width(180.)
+        egui::SidePanel::right("inspector").resizable(true).default_width(if tablet{180.}else{245.}).min_width(150.)
             .frame(theme::frame()).show(ctx,|ui|{
                 theme::title(ui,"INSPECTOR",self.accent());
                 let Some(e)=self.preview.selected else{ui.label("Select a scene object");return;};
@@ -196,10 +212,10 @@ impl Studio{
                 ui.label(RichText::new("Read-only foundation").color(MUTED));
             });
     }
-    fn bottom(&mut self,ctx:&egui::Context){
+    fn bottom(&mut self,ctx:&egui::Context,tablet:bool){
         if !self.state.bottom{return;}
         let accent=self.accent();
-        egui::TopBottomPanel::bottom("dock").resizable(true).default_height(174.).min_height(90.)
+        egui::TopBottomPanel::bottom("dock").resizable(true).default_height(if tablet{120.}else{174.}).min_height(90.)
             .frame(theme::frame()).show(ctx,|ui|{
                 ui.horizontal_wrapped(|ui|{
                     for (d,name) in [(Dock::Assets,"RESOURCES"),(Dock::Console,"CONSOLE"),(Dock::Tasks,"TASKS"),
@@ -208,7 +224,7 @@ impl Studio{
                     }
                 });
                 ui.separator();
-                if self.state.assistant{
+                if self.state.assistant&&!tablet{
                     egui::SidePanel::right("assistant_dock").resizable(false).exact_width(218.).frame(theme::frame())
                         .show_inside(ui,|ui|{
                             theme::title(ui,"AI ASSISTANT",VIOLET);
@@ -296,14 +312,15 @@ impl Studio{
                 });
                 if let Some(t)=&self.preview.texture{
                     let available=ui.available_size();
-                    let scale=(available.x/W as f32).min(available.y/H as f32).max(0.01);
-                    let size=Vec2::new(W as f32,H as f32)*scale;
+                    let (w,h)=(self.preview.frame.width() as f32,self.preview.frame.height() as f32);
+                    let scale=(available.x/w).min(available.y/h).max(0.01);
+                    let size=Vec2::new(w,h)*scale;
                     let response=ui.add(egui::Image::new((t.id(),size)).sense(egui::Sense::click()));
                     theme::viewport_border(ui,response.rect,self.accent(),self.state.glow);
                     if response.clicked(){
                         if let Some(pos)=response.interact_pointer_pos(){
                             let q=(pos-response.rect.min)/scale;
-                            if let Some(ray)=Ray::from_screen(self.preview.camera,CoreVec2::new(q.x,q.y),CoreVec2::new(W as f32,H as f32)){
+                            if let Some(ray)=Ray::from_screen(self.preview.camera,CoreVec2::new(q.x,q.y),CoreVec2::new(w,h)){
                                 self.preview.selected=self.preview.scene.pick(ray);
                             }
                         }
@@ -323,21 +340,32 @@ impl Studio{
 impl eframe::App for Studio{
     fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
         if self.smoke&&self.frames==0{self.state.play();self.started=Instant::now();}
-        if let Err(e)=self.preview.update(ctx,self.state.playback){
-            self.state.pause();self.preview.dirty=false;self.log(e);
-        }
-        self.header(ctx);self.status(ctx);
+        self.header(ctx);
         let screen=ctx.screen_rect();
-        let compact=compact_layout(screen.width(),screen.height());
+        let layout=layout_for(screen.width(),screen.height());
+        let compact=layout==Layout::Compact;
+        let tablet=layout==Layout::Tablet;
+        let active=preview_active(self.state.workspace,!compact||self.mobile_page==MobilePage::Scene,ctx.input(|i|i.focused)||self.smoke);
+        if active{
+            if !self.preview_was_active{self.preview.reset_clock();}
+            if let Err(e)=self.preview.update(ctx,self.state.playback){
+                self.state.pause();self.preview.dirty=false;self.log(e);
+            }
+        }else{self.preview.reset_clock();}
+        self.preview_was_active=active;
+        self.status(ctx);
         if compact{self.mobile(ctx);}else{
-            self.navigation(ctx);self.inspector(ctx);self.bottom(ctx);self.hierarchy(ctx);self.center(ctx);
+            if !tablet{self.navigation(ctx);}
+            self.inspector(ctx,tablet);self.bottom(ctx,tablet);self.hierarchy(ctx,tablet);self.center(ctx);
         }
+        let visible_now=preview_active(self.state.workspace,!compact||self.mobile_page==MobilePage::Scene,ctx.input(|i|i.focused)||self.smoke);
+        if visible_now!=active{ctx.request_repaint();}
         self.frames+=1;
         if self.smoke&&self.started.elapsed()>Duration::from_secs(6){
             assert!(self.preview.texture.is_some());assert_eq!(self.preview.draws.len(),playground::DRAWS);
-            println!("OE Studio smoke passed: {} UI updates, live {} draws, layout={}",self.frames,self.preview.draws.len(),if compact{"compact"}else{"wide"});
+            println!("OE Studio smoke passed: {} UI updates, live {} draws, layout={}",self.frames,self.preview.draws.len(),match layout{Layout::Compact=>"compact",Layout::Tablet=>"tablet",Layout::Wide=>"wide"});
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }else if self.state.playback==Playback::Playing||self.smoke{ctx.request_repaint_after(PERIOD);}
+        }else if (visible_now&&self.state.playback==Playback::Playing)||self.smoke{ctx.request_repaint_after(self.preview.profile.period());}
     }
 }
 #[cfg(not(target_os="android"))]
@@ -345,12 +373,14 @@ pub fn run_desktop()->eframe::Result<()>{
     let args:Vec<_>=std::env::args().collect();
     let portrait=args.iter().any(|a|a=="--smoke-portrait");
     let landscape=args.iter().any(|a|a=="--smoke-landscape");
-    let smoke=portrait||landscape||args.iter().any(|a|a=="--smoke");
-    let size=if portrait{[390.,844.]}else if landscape{[844.,390.]}else{[1536.,864.]};
+    let tablet=args.iter().any(|a|a=="--smoke-tablet");
+    let smoke=portrait||landscape||tablet||args.iter().any(|a|a=="--smoke");
+    let profile=if args.iter().any(|a|a=="--eco")||tablet{Profile::Eco}else{Profile::for_host()};
+    let size=if portrait{[390.,844.]}else if landscape{[844.,390.]}else if tablet{[960.,600.]}else{[1536.,864.]};
     let options=eframe::NativeOptions{renderer:eframe::Renderer::Wgpu,
         viewport:egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([320.,320.]),
         ..Default::default()};
-    eframe::run_native("OE Orvetra Studio — INFERNO",options,Box::new(move|cc|Box::new(Studio::new(cc,smoke))))
+    eframe::run_native("OE Orvetra Studio — INFERNO",options,Box::new(move|cc|Box::new(Studio::new(cc,smoke,profile))))
 }
 #[cfg(target_os="android")]
 #[allow(unsafe_code)]
@@ -362,7 +392,7 @@ fn android_main(app:winit::platform::android::activity::AndroidApp){
         // eframe 0.27.2 exposes the builder hook, not NativeOptions.android_app.
         event_loop_builder:Some(Box::new(move|builder|{builder.with_android_app(app);})),
         run_and_return:false,..Default::default()};
-    if let Err(e)=eframe::run_native("OE Orvetra Studio — INFERNO",options,Box::new(|cc|Box::new(Studio::new(cc,false)))){
+    if let Err(e)=eframe::run_native("OE Orvetra Studio — INFERNO",options,Box::new(|cc|Box::new(Studio::new(cc,false,Profile::for_host())))){
         log::error!("Studio startup failed: {e}");
     }
 }

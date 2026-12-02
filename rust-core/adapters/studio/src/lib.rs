@@ -3,6 +3,8 @@
 mod theme;
 mod icons;
 mod thumbnails;
+mod metrics;
+use metrics::PreviewMetrics;
 use icons::Icon;
 mod brand;
 mod state;
@@ -25,7 +27,7 @@ fn workspace_name(lang:Language,w:Workspace)->&'static str{
 struct Preview{
     scene:Playground,assets:Assets,budget:Budget,frame:Frame,draws:Vec<Draw>,
     camera:Camera,texture:Option<TextureHandle>,selected:Option<Entity>,
-    last:Instant,dirty:bool,work_ms:f64,profile:Profile,
+    last:Instant,dirty:bool,work_ms:f64,profile:Profile,metrics:PreviewMetrics,
 }
 impl Preview{
     fn new(profile:Profile)->Self{
@@ -39,7 +41,7 @@ impl Preview{
         let scene=Playground::new().unwrap();let mut draws=Vec::with_capacity(playground::DRAWS);scene.extract(&mut draws);
         Self{scene,assets,frame:Frame::new(w,h,&budget).unwrap(),budget,
             draws,camera,texture:None,selected:None,
-            last:Instant::now(),dirty:true,work_ms:0.,profile}
+            last:Instant::now(),dirty:true,work_ms:0.,profile,metrics:PreviewMetrics::default()}
     }
     fn reset(&mut self){self.scene.restart();self.scene.extract(&mut self.draws);self.reset_clock();self.dirty=true;}
     fn reset_clock(&mut self){self.scene.reset_clock();self.last=Instant::now();}
@@ -47,7 +49,7 @@ impl Preview{
         if self.profile==profile{return Ok(());}
         let (w,h)=profile.dimensions();
         let frame=Frame::new(w,h,&self.budget).map_err(|e|format!("{e:?}"))?;
-        self.frame=frame;self.profile=profile;self.texture=None;self.dirty=true;self.reset_clock();Ok(())
+        self.frame=frame;self.profile=profile;self.metrics=PreviewMetrics::default();self.texture=None;self.dirty=true;self.reset_clock();Ok(())
     }
     fn update(&mut self,ctx:&egui::Context,playback:Playback)->Result<(),String>{
         let elapsed=self.last.elapsed();
@@ -64,7 +66,8 @@ impl Preview{
         let image=egui::ColorImage::from_rgba_unmultiplied([self.frame.width() as usize,self.frame.height() as usize],self.frame.rgba());
         if let Some(t)=&mut self.texture{t.set(image,TextureOptions::LINEAR);}
         else{self.texture=Some(ctx.load_texture("oe-physics-preview",image,TextureOptions::LINEAR));}
-        self.work_ms=self.last.elapsed().as_secs_f64()*1000.;
+        let work=self.last.elapsed();
+        self.work_ms=work.as_secs_f64()*1000.;self.metrics.record(work);
         self.dirty=false;Ok(())
     }
 }
@@ -171,6 +174,7 @@ impl Studio{
             ui.horizontal_wrapped(|ui|{
                 ui.label(RichText::new(lang.text("● CORE READY")).color(GREEN).strong());ui.separator();
                 ui.label(format!("{} | {:.2} {}",match self.preview.profile{Profile::Eco=>"ECO",Profile::Balanced=>lang.text("Balanced")},self.preview.work_ms,lang.text("ms")));ui.separator();
+                if !compact{theme::sparkline(ui,&self.preview.metrics,AMBER,70.,20.);}
                 ui.label(format!("{} {:.2} {}",lang.text("Logical RAM"),self.preview.budget.used() as f64/1048576.,lang.text("MiB")));ui.separator();
                 if !compact{
                     ui.label(format!("{} {}",lang.text("Draws"),self.preview.draws.len()));ui.separator();
@@ -372,6 +376,27 @@ impl Studio{
                         }
                     }
                 }
+            }else if self.state.workspace==Workspace::Profiler{
+                egui::ScrollArea::vertical().show(ui,|ui|{
+                    let stats=self.preview.metrics.summary();
+                    theme::title(ui,lang.text("Preview performance"),AMBER);
+                    if stats.count>0{
+                        ui.horizontal_wrapped(|ui|{
+                            ui.label(format!("{} {:.2} {}",lang.text("Average"),stats.mean_ms,lang.text("ms")));
+                            ui.label(format!("{} {:.2} {}",lang.text("Peak"),stats.max_ms,lang.text("ms")));
+                            ui.label(format!("{} {}",lang.text("Preview updates"),stats.updates));
+                        });
+                        theme::sparkline(ui,&self.preview.metrics,AMBER,ui.available_width().max(1.),90.);
+                        ui.label(lang.text("Last 64 preview updates; CPU work, not GPU or display FPS."));
+                    }else{ui.label(lang.text("No preview measurements yet."));}
+                    ui.separator();
+                    theme::title(ui,lang.text("Resource budget"),CYAN);
+                    let used=self.preview.budget.used();let limit=self.preview.budget.limit();
+                    ui.add(egui::ProgressBar::new(used as f32/limit.max(1) as f32).text(format!("{:.2} / {:.2} {}",used as f64/1048576.,limit as f64/1048576.,lang.text("MiB"))));
+                    ui.label(lang.text("Logical core memory only; excludes OS and GPU allocations."));
+                    ui.label(lang.text("GPU / VRAM / OS CPU: not sampled"));
+                    if ui.button(lang.text("Return to live physics scene")).clicked(){self.state.workspace=Workspace::Game;}
+                });
             }else{
                 ui.vertical_centered(|ui|{
                     ui.add_space(40.);
@@ -408,7 +433,7 @@ impl eframe::App for Studio{
         if visible_now!=active{ctx.request_repaint();}
         self.frames+=1;
         if self.smoke&&self.started.elapsed()>Duration::from_secs(6){
-            assert!(self.preview.texture.is_some());assert!(self.asset_thumbnails.is_some());assert_eq!(self.preview.draws.len(),playground::DRAWS);
+            assert!(self.preview.texture.is_some());assert!(self.asset_thumbnails.is_some());assert!(self.preview.metrics.summary().count>0);assert_eq!(self.preview.draws.len(),playground::DRAWS);
             println!("OE Studio smoke passed: {} UI updates, live {} draws, layout={} locale={}",self.frames,self.preview.draws.len(),match layout{Layout::Compact=>"compact",Layout::Tablet=>"tablet",Layout::Wide=>"wide"},self.language.code());
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }else if (visible_now&&self.state.playback==Playback::Playing)||self.smoke{ctx.request_repaint_after(self.preview.profile.period());}

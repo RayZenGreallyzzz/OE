@@ -16,6 +16,9 @@ impl Mesh{
 }
 pub struct Texture {width:u32,height:u32,rgba:Vec<u8>,_reservation:Reservation}
 impl Texture{
+    pub fn width(&self)->u32{self.width}
+    pub fn height(&self)->u32{self.height}
+    pub fn rgba(&self)->&[u8]{&self.rgba}
     pub fn sample(&self,uv:Vec2)->[u8;4]{
         let x=(uv.x.clamp(0.,1.)*(self.width-1) as f32).round() as usize;
         let y=(uv.y.clamp(0.,1.)*(self.height-1) as f32).round() as usize;
@@ -95,4 +98,24 @@ pub fn cube()->([Vertex;24],[u32;36]){
     });
     let indices=std::array::from_fn(|i|((i/6)*4+[0,1,2,0,2,3][i%6]) as u32);
     (vertices,indices)
+}
+
+
+#[cfg(test)]
+mod texture_view_tests {
+    use super::*;
+    #[test]
+    fn immutable_texture_view_matches_sample_and_budget() {
+        let budget=Budget::new(24);
+        let mut assets=Assets::new(budget.clone(),1);
+        let bytes=[1,2,3,255,4,5,6,255,7,8,9,255,10,11,12,255,13,14,15,255,16,17,18,255];
+        assets.add_texture(TextureId(1),3,2,&bytes).unwrap();
+        let t=assets.texture(TextureId(1)).unwrap();
+        assert_eq!((t.width(),t.height()),(3,2));
+        assert_eq!(t.rgba(),&bytes);
+        assert_eq!(t.sample(Vec2::new(0.5,1.0)),[13,14,15,255]);
+        assert_eq!(budget.used(),24);
+        drop(assets);
+        assert_eq!(budget.used(),0);
+    }
 }

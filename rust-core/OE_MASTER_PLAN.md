@@ -111,9 +111,11 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 4: BufferBackend + CpuStorage и persistent GpuBuffer, синхронные частичные f32 transfers, проверка границ/владельца, логический Budget для storage/staging/scratch. Три CPU-теста и расширение software Vulkan smoke; новый CI не подтверждён.
 - [x] Stage 4: CI #163 success, все 9 заданий, Linux stable 74 теста и 2 FFI теста; persistent transfers проверены через llvmpipe, не физический GPU.
 - [x] Stage 5: PersistentCompute + CPU/GPU SAXPY на существующих f32 buffers, четыре последовательных dispatch без промежуточного readback, общий тест паритета, два CPU-теста, GPU smoke. Синхронные команды; CI нового кода ещё не подтверждён.
-- [ ] Подтвердить CI Stage 5 ([run #172](https://github.com/RayZenGreallyzzz/OE/actions/runs/46894526827)); ранее Stage 4 подтверждён.
+- [x] Stage 5–6: Linux/Windows 1.75/stable, ARM64/JNI и native adapters CI #187 успешны; persistent SAXPY/matmul проверены на llvmpipe, 79 тестов core и 2 FFI. macOS в очереди.
 - [x] Stage 6: MatrixCompute CPU/GPU, проверяемые row-major прямоугольные матрицы, WGSL 8x8, цепочка matmul без промежуточного readback, три CPU-теста и GPU smoke. Benchmark CPU/wgpu с отдельным upload/kernel/download/total, CSV CI. Результат Stage 6 ещё не подтверждён.
-- [ ] Подтвердить CI Stage 6, прочитать реальные CSV; затем GPU graphics pipeline. Не обещать аппаратное ускорение без измерений.
+- [x] Matrix benchmark CSV #187: CPU 1.587628 ms total median, software wgpu 2.674269 ms, 128x96 × 96x160, 11 замеров; аппаратный GPU не измерен.
+- [x] Stage 7: отдельный offscreen GPU flat renderer (Assets/Draw/Mat4, indexed triangles, RGBA8 + depth, Budget, readback с row padding), render_smoke и PPM artifact в CI. Код не подтверждён тестами.
+- [ ] Подтвердить Stage 7; добавить GPU texture sampling и persistent mesh/material resources, затем поверхность окна/Android и физический GPU benchmark.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 

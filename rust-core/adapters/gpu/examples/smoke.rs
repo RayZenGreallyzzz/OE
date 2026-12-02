@@ -1,10 +1,32 @@
-use oe_core::{budget::Budget,compute::ComputeBackend};
+use oe_core::{budget::Budget,compute::ComputeBackend,device_buffer::{BufferBackend,TransferError,verify_transfers}};
 use oe_gpu::Gpu;
 fn main() {
     let fallback=std::env::args().any(|a|a=="--software");
-    let gpu=Gpu::new(Budget::new(1024*1024),fallback).expect("compute adapter required");
+    let budget=Budget::new(1024*1024);
+    let gpu=Gpu::new(budget.clone(),fallback).expect("compute adapter required");
     let x=vec![3.0;129];let mut y=vec![1.0;129];
     gpu.saxpy(2.0,&x,&mut y).expect("dispatch");
     assert!(y.iter().all(|&v| (v-7.0).abs()<1e-5));
+    assert_eq!(budget.used(),0);
+    verify_transfers(&gpu).expect("persistent buffer parity");
+    assert_eq!(budget.used(),0);
+    let mut data=gpu.allocate(4).expect("persistent allocation");
+    assert_eq!(budget.used(),16);
+    assert!(matches!(gpu.allocate(0),Err(TransferError::EmptyBuffer)));
+    assert!(matches!(gpu.allocate(usize::MAX),Err(TransferError::SizeOverflow)));
+    let hold=budget.reserve(budget.available()).unwrap();
+    assert!(matches!(gpu.upload(&mut data,0,&[1.0]),Err(TransferError::Budget(_))));
+    let mut out=[99.0];
+    assert!(matches!(gpu.download(&data,0,&mut out),Err(TransferError::Budget(_))));
+    assert_eq!(out,[99.0]);
+    drop(hold);
+    gpu.download(&data,0,&mut out).unwrap();
+    assert_eq!(out,[0.0]);
+    let other=Gpu::new(Budget::new(1024*1024),fallback).expect("second adapter");
+    assert_eq!(other.upload(&mut data,0,&[1.0]),Err(TransferError::ForeignBuffer));
+    assert_eq!(other.download(&data,0,&mut out),Err(TransferError::ForeignBuffer));
+    drop(data);
+    assert_eq!(budget.used(),0);
+    println!("Persistent buffer transfers, foreign handles and budget checks passed.");
     println!("adapter: {} ({:?}), verified {} values",gpu.name(),gpu.kind(),y.len());
 }

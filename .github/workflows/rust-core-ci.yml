@@ -378,7 +378,7 @@ jobs:
       - name: Live Studio smoke (Xvfb)
         if: matrix.os == 'ubuntu-latest'
         run: |
-          for mode in wide portrait landscape; do
+          for mode in wide portrait landscape tablet; do
             timeout 60s xvfb-run -a -s "-screen 0 1600x1000x24" bash adapters/studio/capture-smoke.sh "$mode"
           done
         env:
@@ -400,6 +400,7 @@ jobs:
             rust-core/studio-inferno-runtime.png
             rust-core/studio-inferno-portrait.png
             rust-core/studio-inferno-landscape.png
+            rust-core/studio-inferno-tablet.png
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: matrix.os == 'windows-latest'

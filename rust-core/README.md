@@ -696,3 +696,23 @@ software Vulkan успешно; macOS pending при фиксации. Матр�
 96x160, 11 repeats: CPU median total 1.587628 ms; llvmpipe 2.674269 ms.
 Это software backend, не сравнение физических CPU/GPU.
 [CSV artifact](https://github.com/RayZenGreallyzzz/OE/actions/runs/46895148179/artifacts/15612150940).
+
+## GPU Texture & Material Engine (0.6, Stage 8)
+
+Offscreen renderer now supports opaque RGBA8 textures from Assets, position
++ UV vertex attributes, perspective-correct interpolation, clamped nearest
+texel lookup with the same coordinate convention as CPU Texture::sample
+(round(uv*(size-1)), top-left origin), and integer material tint (channel
+product / 255, truncated). A white 1x1 texture represents flat materials.
+No sRGB conversion, mipmaps, filtering modes, blending or alpha testing.
+Nonopaque material/texture alpha is rejected before allocation. Texture
+sizes checked against device limits; logical Budget includes texture bytes
+and conservative 256-byte aligned upload staging per draw. Actual driver
+allocations may differ. Textures and meshes still created for each draw;
+no persistent graphics cache, window or Android GPU surface.
+
+One core test covers immutable Texture getters; render_smoke adds asymmetric
+3x2 texture, six exact pixel checks (orientation, nearest lookup, tint),
+alpha rejection, budget release and textured cube PPM output. Existing
+flat-color/depth checks retained. CI Stage 7 still pending at time of edit;
+Stage 8 not yet verified. CPU/GPU floating-point edge coverage can differ.

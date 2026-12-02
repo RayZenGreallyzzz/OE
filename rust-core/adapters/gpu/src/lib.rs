@@ -1,6 +1,6 @@
 //! Native wgpu compute adapter. Synchronous reference implementation.
 #![forbid(unsafe_code)]
-use oe_core::{budget::{Budget,Reservation},compute::{ComputeBackend,ComputeError,DeviceKind},buffer::FloatBuffer,device_buffer::{BufferBackend,PersistentCompute,TransferError,checked_range,storage_bytes}};
+use oe_core::{budget::{Budget,Reservation},compute::{ComputeBackend,ComputeError,DeviceKind},buffer::FloatBuffer,device_buffer::{BufferBackend,PersistentCompute,MatrixCompute,MatmulShape,TransferError,checked_range,storage_bytes}};
 use std::sync::{mpsc,Mutex,Arc};
 use wgpu::util::DeviceExt;
 
@@ -8,6 +8,7 @@ pub struct Gpu {
     device:wgpu::Device,
     queue:wgpu::Queue,
     pipeline:wgpu::ComputePipeline,
+    matrix_pipeline:wgpu::ComputePipeline,
     budget:Budget,
     gate:Mutex<()>,
     owner:Arc<()>,
@@ -39,8 +40,14 @@ impl Gpu {
         let pipeline=device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label:Some("oe saxpy"),layout:None,module:&shader,entry_point:"main",
         });
+        let matrix_shader=device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label:Some("oe matmul"),source:wgpu::ShaderSource::Wgsl(include_str!("matmul.wgsl").into()),
+        });
+        let matrix_pipeline=device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label:Some("oe matmul"),layout:None,module:&matrix_shader,entry_point:"main",
+        });
         if let Some(e)=device.pop_error_scope().await {return Err(backend(e));}
-        Ok(Self{device,queue,pipeline,budget,gate:Mutex::new(()),owner:Arc::new(()),name:info.name,kind})
+        Ok(Self{device,queue,pipeline,matrix_pipeline,budget,gate:Mutex::new(()),owner:Arc::new(()),name:info.name,kind})
     }
     fn execute(&self,alpha:f32,x:&[f32],y:&[f32],bytes:u64,groups:u32)->Result<Vec<f32>,ComputeError> {
         use wgpu::BufferUsages as U;
@@ -291,6 +298,72 @@ impl PersistentCompute for Gpu {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, &bind, &[]);
                 pass.dispatch_workgroups(groups, 1, 1);
+            }
+            self.queue.submit(Some(enc.finish()));
+            self.device.poll(wgpu::Maintain::Wait);
+            Ok(())
+        })
+    }
+}
+
+
+impl MatrixCompute for Gpu {
+    fn matmul_buffer(&self, shape: MatmulShape, a: &GpuBuffer, b: &GpuBuffer, c: &mut GpuBuffer)
+        -> Result<(), TransferError>
+    {
+        self.check_owner(a)?;
+        self.check_owner(b)?;
+        self.check_owner(c)?;
+        shape.validate([a.len, b.len, c.len])?;
+        let m = u32::try_from(shape.m).map_err(|_| TransferError::DeviceLimit)?;
+        let k = u32::try_from(shape.k).map_err(|_| TransferError::DeviceLimit)?;
+        let n = u32::try_from(shape.n).map_err(|_| TransferError::DeviceLimit)?;
+        let gx = n.div_ceil(8);
+        let gy = m.div_ceil(8);
+        let limits = self.device.limits();
+        for len in [a.len,b.len,c.len] {
+            // Shader uses u32 linear indices. Reject products before dispatch.
+            u32::try_from(len).map_err(|_| TransferError::DeviceLimit)?;
+            let bytes = u64::try_from(storage_bytes(len)?).map_err(|_| TransferError::SizeOverflow)?;
+            if bytes > limits.max_buffer_size || bytes > u64::from(limits.max_storage_buffer_binding_size) {
+                return Err(TransferError::DeviceLimit);
+            }
+        }
+        if gx > limits.max_compute_workgroups_per_dimension
+            || gy > limits.max_compute_workgroups_per_dimension
+            || limits.max_storage_buffers_per_shader_stage < 3
+            || limits.max_compute_invocations_per_workgroup < 64
+            || limits.max_compute_workgroup_size_x < 8
+            || limits.max_compute_workgroup_size_y < 8
+        {
+            return Err(TransferError::DeviceLimit);
+        }
+        let _params_budget = self.budget.reserve(16).map_err(TransferError::Budget)?;
+        self.transfer_scope(|| {
+            let params = [m,k,n,0];
+            let pb = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("oe matmul shape"), contents: bytemuck::cast_slice(&params),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("oe matmul bindings"), layout: &self.matrix_pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding:0, resource:a.raw.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding:1, resource:b.raw.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding:2, resource:c.raw.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding:3, resource:pb.as_entire_binding() },
+                ],
+            });
+            let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("oe matmul commands"),
+            });
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label:Some("oe matmul"), timestamp_writes:None,
+                });
+                pass.set_pipeline(&self.matrix_pipeline);
+                pass.set_bind_group(0,&bind,&[]);
+                pass.dispatch_workgroups(gx,gy,1);
             }
             self.queue.submit(Some(enc.finish()));
             self.device.poll(wgpu::Maintain::Wait);

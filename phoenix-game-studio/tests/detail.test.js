@@ -1,0 +1,17 @@
+'use strict';
+require('../app/src/main/assets/engine.js');
+const assert=require('node:assert/strict'),E=PhoenixEngine;
+const m=E.makeSparseMap(512,512,'iso',5);assert.equal(E.detailN(m),100);
+const g=new Map(),a=E.detailDab(m,32.5,32.5,.01,500,'raise',0,0,g);
+assert(a.length>0);assert.equal(E.heightAt(m,32.5,32.5),500);assert.equal(E.detailDab(m,32.5,32.5,.01,500,'raise',0,0,g).length,0);
+assert.equal(E.heightAt(m,32,32.5),0);assert.equal(E.heightAt(m,33,32.5),0);
+assert.equal(E.coarseHeight(m,32.5,32.5),0);assert(E.slope(m,32.5,32.5)>.8);
+E.apply(m,a,true);assert.equal(E.heightAt(m,32.5,32.5),0);E.apply(m,a,false);assert.equal(E.heightAt(m,32.5,32.5),500);
+const packed=E.packChunks(m);assert.equal(packed.world.version,2);const r=E.unpackChunks(packed.world,packed.records,true);assert.equal(E.heightAt(r,32.5,32.5),500);
+assert.equal(E.chunkBounds(m,E.chunkLayout(m).find(c=>c.id==='1_1')).max,500);
+const grown=E.expandMap(E.unpackChunks(packed.world,packed.records),512,512);assert.equal(E.heightAt(grown,32.5,32.5),500);
+const cam={x:0,y:0,zoom:20},pt=E.surfaceScreen(m,cam,32.5,32.5),q=E.pickSurface(m,cam,pt.x,pt.y);assert(Math.abs(q.x-32.5)<1e-6&&Math.abs(q.y-32.5)<1e-6);
+const b=E.detailDab(m,32.5,32.5,.01,500,'erase',0,0,new Map());assert(b.length>0);assert.equal(E.heightAt(m,32.5,32.5),0);
+const bad=JSON.parse(JSON.stringify(packed));bad.records.find(c=>c.details).details[0][2][0]=100;assert.throws(()=>E.unpackChunks(bad.world,bad.records,true));
+const boundary=E.makeMap(24,24,'iso',5);E.detailDab(boundary,5,5.5,.05,200,'raise',0,0,new Map());assert.equal(E.heightAt(boundary,5,5.5),0);assert(E.heightAt(boundary,4.99,5.5)>0);assert(E.heightAt(boundary,5.01,5.5)>0);
+console.log('Detail tests passed: 5 cm lattice, fixed shared edges, picking, slope, undo, erase, persistence, bounds and validation');

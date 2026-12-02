@@ -6,8 +6,8 @@ android {
         applicationId 'com.phoenix.studio'
         minSdk 26
         targetSdk 34
-        versionCode 6
-        versionName '0.5.1'
+        versionCode 7
+        versionName '0.5.2'
         manifestPlaceholders = [phoenixIcon: file('src/main/res/mipmap-anydpi-v26/ic_phoenix_launcher.xml').exists() ? '@mipmap/ic_phoenix_launcher' : '@drawable/ic_phoenix']
     }
     compileOptions {

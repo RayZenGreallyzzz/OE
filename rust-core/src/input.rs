@@ -77,6 +77,40 @@ impl OrbitInput{
     }
 }
 
+/// Single-contact short tap recognizer. Caller cancels when another pointer
+/// starts, focus changes or viewport resizes. Coordinates are physical pixels.
+#[derive(Default)]
+pub struct TapTracker{
+    candidate:Option<(u64,Vec2,f32,Duration)>,
+}
+impl TapTracker{
+    pub fn cancel(&mut self){self.candidate=None;}
+    pub fn start(&mut self,id:u64,p:Vec2,viewport:Vec2,at:Duration){
+        self.cancel();
+        if [p.x,p.y,viewport.x,viewport.y].iter().all(|x|x.is_finite())
+            &&viewport.x>0.&&viewport.y>0.&&p.x>=0.&&p.y>=0.
+            &&p.x<viewport.x&&p.y<viewport.y{
+            self.candidate=Some((id,p,viewport.x.min(viewport.y)*0.015,at));
+        }
+    }
+    pub fn moved(&mut self,id:u64,p:Vec2){
+        if let Some((active,start,tolerance,_))=self.candidate{
+            if active==id{
+                let distance=(p.x-start.x).hypot(p.y-start.y);
+                if !distance.is_finite()||distance>tolerance{self.cancel();}
+            }
+        }
+    }
+    pub fn finish(&mut self,id:u64,p:Vec2,at:Duration)->Option<Vec2>{
+        self.moved(id,p);
+        let (active,_,_,started)=self.candidate?;
+        if active!=id{return None;}
+        self.cancel();
+        let elapsed=at.checked_sub(started)?;
+        (elapsed<=Duration::from_millis(300)).then_some(p)
+    }
+}
+
 /// Constant-memory rolling telemetry of successful presentation submissions.
 /// Not display refresh rate, GPU timestamps or latency to actual scanout.
 #[derive(Debug,Clone,Copy,PartialEq)]
@@ -154,6 +188,25 @@ mod tests{
         let mut a=OrbitInput::default();let mut b=OrbitInput::default();
         a.advance(Duration::from_secs(30));b.advance(Duration::from_millis(100));
         assert_eq!(a.rotation(),b.rotation());
+    }
+    #[test]
+    fn tap_not_drag_or_hold(){
+        let mut t=TapTracker::default();
+        let at=Duration::from_millis(10);
+        let end=Duration::from_millis(150);
+        t.start(1,p(20.,30.),VIEW,at);
+        assert_eq!(t.finish(1,p(21.,30.),end),Some(p(21.,30.)));
+        assert_eq!(t.finish(1,p(21.,30.),end),None);
+        t.start(1,p(20.,30.),VIEW,at);
+        t.moved(1,p(40.,30.));
+        assert_eq!(t.finish(1,p(20.,30.),end),None);
+        t.start(1,p(20.,30.),VIEW,at);
+        assert_eq!(t.finish(1,p(20.,30.),Duration::from_secs(1)),None);
+        t.start(1,p(20.,30.),VIEW,at);t.cancel();
+        assert_eq!(t.finish(1,p(20.,30.),end),None);
+        t.start(1,p(20.,30.),VIEW,at);
+        assert_eq!(t.finish(2,p(20.,30.),end),None);
+        assert_eq!(t.finish(1,p(20.,30.),end),Some(p(20.,30.)));
     }
     #[test]
     fn meter_counts_only_successes(){

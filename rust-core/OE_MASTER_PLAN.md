@@ -159,7 +159,8 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 26: bounded digital Actions mapping device-scoped controls to action IDs, many-to-many bindings, held/pressed/released edges, release_device/all, Budget, four core tests; Desktop Space/P pause and R reset, repeat/focus handling. No analog/controller/agent authorization integration yet. New CI pending.
 - [x] Stage 25–26 build QA: [CI #394](https://github.com/RayZenGreallyzzz/OE/actions/runs/46950430894), 11 successful jobs, two macOS core jobs queued; Linux stable 116 core + 18 importer tests, Android GPU/native adapters/desktop builds passed. [APK v6](https://github.com/RayZenGreallyzzz/OE/actions/runs/46950430894/artifacts/15643780885), 8323522 bytes SHA-256 9f07ff4dde79bbb6f9b19b359b7cf85ec87910cfafc73d610b857cc7b7c6d0bf; archive/APK integrity and ELF AArch64 verified; CI v2/v3 signatures verified. Physical v6 pending.
 - [x] Stage 27: bounded host-polled TaskRuntime over ResourceController, monotonic local IDs, priority/deadline/cancel, scan and delivery caps, retained output Budget, no join on group drop, six unit tests and eight-job generational ECS completion smoke. New CI pending. No async GPU or Future executor; controller shutdown still blocking.
-- [ ] Confirm Stage 27, physical v6 interactions and remaining macOS checks; then physics friction/constraints, animation, audio, navigation and AI roadmap.
+- [x] Stage 27 QA: CI #407 (46955393052), Linux stable 122 core + 18 importer tests; six task runtime tests passed, smoke 8 completions/7 applied/1 stale rejected/27 host polls, budget released. Ten jobs successful, three macOS jobs queued at inspection.
+- [ ] Confirm remaining macOS checks and physical v6 interactions; Stage 28 physics friction/constraints remains next core milestone, parallel OE Studio foundation.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 
@@ -190,7 +191,9 @@ OE Studio — отдельная модульная оболочка над Rust
 - Матрица совместимости по версии формата, конкретным возможностям, платформе и тестовым образцам. Для AI отдельно проверять архитектуру, операторы, квантование, токенизатор, требования памяти и inference backend. Для игровых ресурсов отдельно проверять материалы, skinning, animation, координаты, единицы, цветовые пространства и корректность экспорта.
 
 Порядок работ (параллельное направление, не замена Stage 28+):
-- [ ] OE Studio Foundation: минимальная оболочка, диагностика, отдельные профили Game/AI/Hybrid.
+- [x] UI-01/UI-02 foundation: separate oe-studio Rust adapter, eframe 0.27.2/wgpu, angular INFERNO theme, approved concept identified by SHA-256 in [Studio README](adapters/studio/README.md). Native desktop panels, workspace switching, live bounded CPU physics preview, selection/read-only inspector, play/pause/stop, honest logical budget telemetry, two UI state tests; Linux/Windows/macOS CI check and Linux smoke configured. New CI pending. Exact dragon/logo artwork, decorative frame, asset thumbnails, localized text and pixel-level visual comparison pending.
+- [ ] UI-03/UI-04: approved concept asset pass and actual screenshot comparison, movable/dockable panels, GPU viewport integration without readback, asynchronous scheduling, Android/tablet adaptive layout.
+- [ ] UI-05+: project browser, editable inspector, resource registry, real monitoring, assistant backend and permissions.
 - [ ] Universal Format Registry: интерфейсы, capability matrix, подключение текущих ограниченных GLB/PNG декодеров, тесты отказа и лимитов.
 - [ ] Game asset packs: glTF расширения, OBJ, основные растровые форматы, аудио и анимация по мере готовности подсистем; GPU textures и более сложные адаптеры позже.
 - [ ] AI asset packs: безопасные метаданные/веса SafeTensors и GGUF, tokenizer/data, документы, затем ONNX и модельные backends; чтение не равно выполнению модели.

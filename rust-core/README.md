@@ -716,3 +716,37 @@ One core test covers immutable Texture getters; render_smoke adds asymmetric
 alpha rejection, budget release and textured cube PPM output. Existing
 flat-color/depth checks retained. CI Stage 7 still pending at time of edit;
 Stage 8 not yet verified. CPU/GPU floating-point edge coverage can differ.
+
+## Persistent Graphics Resources (0.6, Stage 9)
+
+Gpu::prepare_graphics(assets, draws, limits) builds an immutable owning
+GraphicsResources snapshot: one vertex/index pair per distinct mesh ID,
+one texture per distinct TextureId (and shared white fallback if needed),
+material metadata and a retained graphics pipeline. IDs are scoped to this
+snapshot; assets can be changed or dropped after preparation. Rebuild the
+snapshot explicitly to reflect changes. No automatic invalidation or eviction.
+Preparation checks draw/triangle count, references, alpha, device limits
+and budget. Reservations cover resident vertex/index/RGBA bytes; temporary
+vertex packing and aligned texture upload are separately reserved and released.
+Map/pipeline/driver overhead is not counted. Resource counts and resident_bytes
+are available for diagnostics. render_prepared checks owner, dimensions,
+references, transforms, draw/triangle limits and per-frame budget. Transforms
+and draw order may change; all mesh/material IDs must already be present.
+Per-frame uniforms, bind groups, render targets, staging and host readback
+are still created. render_offscreen remains a compatibility convenience that
+prepares a temporary snapshot. All work synchronous; use a worker thread.
+
+```rust,ignore
+let resources = gpu.prepare_graphics(&assets, &draws, limits)?;
+let image = gpu.render_prepared(&resources, &draws, vp, 129, 97, [18,24,36,255], limits)?;
+// Reuse resources for subsequent frames, with updated Draw transforms.
+```
+
+Stage 8 CI #213: Linux/Windows 1.75/stable, ARM64, APK and native adapters
+passed; Linux stable 80 core tests; textured smoke passed on llvmpipe.
+[Real textured PPM artifact](https://github.com/RayZenGreallyzzz/OE/actions/runs/46897856111/artifacts/15615016681).
+Stage 9 extends render_smoke with two materials sharing one texture and mesh,
+three repeated frames after dropping CPU assets, transform changes, invalid
+IDs, foreign GPU rejection and budget accounting. New CI is unverified.
+No measured FPS gain or hardware GPU validation yet. No GPU surface or GLB/PNG
+import yet. Resident snapshots are not yet connected to the OERF manager.

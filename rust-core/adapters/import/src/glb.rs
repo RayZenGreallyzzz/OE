@@ -1,0 +1,300 @@
+//! Restricted GLB 2.0 geometry importer, not a general glTF scene loader.
+use oe_core::{assets::{Assets,AssetError,Vertex},budget::{Budget,BudgetExceeded,Reservation},
+    math::{Vec2,Vec3},render::MeshId};
+use serde_json::Value;
+
+#[derive(Debug,Clone,Copy)]
+pub struct GlbLimits {
+    pub max_input_bytes:usize,
+    pub max_json_bytes:usize,
+    pub max_vertices:usize,
+    pub max_indices:usize,
+    /// Logical allowance for JSON parser and metadata, not a hard RSS cap.
+    pub json_allowance:usize,
+}
+impl Default for GlbLimits {
+    fn default()->Self {Self{max_input_bytes:64*1024*1024,max_json_bytes:1024*1024,
+        max_vertices:1_000_000,max_indices:3_000_000,json_allowance:16*1024*1024}}
+}
+#[derive(Debug)]
+pub enum GlbError {
+    Invalid, Unsupported, Limit, Overflow, Allocation, Json(serde_json::Error),
+    Budget(BudgetExceeded), Asset(AssetError),
+}
+pub struct ImportedMesh {
+    vertices:Vec<Vertex>,indices:Vec<u32>,_reservation:Reservation,
+}
+impl ImportedMesh {
+    pub fn vertices(&self)->&[Vertex]{&self.vertices}
+    pub fn indices(&self)->&[u32]{&self.indices}
+}
+fn add(a:usize,b:usize)->Result<usize,GlbError>{a.checked_add(b).ok_or(GlbError::Overflow)}
+fn mul(a:usize,b:usize)->Result<usize,GlbError>{a.checked_mul(b).ok_or(GlbError::Overflow)}
+fn le32(b:&[u8])->u32{u32::from_le_bytes(b.try_into().expect("four bytes"))}
+fn number(v:&Value)->Result<usize,GlbError>{
+    usize::try_from(v.as_u64().ok_or(GlbError::Invalid)?).map_err(|_|GlbError::Overflow)
+}
+fn field(v:&Value,key:&str)->Result<usize,GlbError>{
+    number(v.get(key).ok_or(GlbError::Invalid)?)
+}
+fn optional(v:&Value,key:&str,default:usize)->Result<usize,GlbError>{
+    match v.get(key){Some(x)=>number(x),None=>Ok(default)}
+}
+fn entry<'a>(root:&'a Value,key:&str,index:usize)->Result<&'a Value,GlbError>{
+    root.get(key).and_then(Value::as_array).and_then(|a|a.get(index))
+        .filter(|v|v.is_object()).ok_or(GlbError::Invalid)
+}
+fn no_extensions(v:&Value)->Result<(),GlbError>{
+    if v.get("extensions").is_some(){return Err(GlbError::Unsupported);}
+    Ok(())
+}
+fn chunk(bytes:&[u8],at:usize,kind:&[u8;4])->Result<(&[u8],usize),GlbError>{
+    let header=add(at,8)?;
+    if header>bytes.len(){return Err(GlbError::Invalid);}
+    let len=le32(&bytes[at..at+4]) as usize;
+    if len%4!=0||&bytes[at+4..header]!=kind{return Err(GlbError::Invalid);}
+    let end=add(header,len)?;
+    if end>bytes.len(){return Err(GlbError::Invalid);}
+    Ok((&bytes[header..end],end))
+}
+fn envelope(bytes:&[u8],limits:GlbLimits)->Result<(&[u8],&[u8]),GlbError>{
+    if bytes.len()>limits.max_input_bytes{return Err(GlbError::Limit);}
+    if bytes.len()<12||&bytes[..4]!=b"glTF"||le32(&bytes[4..8])!=2
+        ||le32(&bytes[8..12]) as usize!=bytes.len(){return Err(GlbError::Invalid);}
+    let (json,at)=chunk(bytes,12,b"JSON")?;
+    if json.len()>limits.max_json_bytes{return Err(GlbError::Limit);}
+    let (bin,end)=chunk(bytes,at,b"BIN\0")?;
+    if end!=bytes.len(){return Err(GlbError::Unsupported);}
+    Ok((json,bin))
+}
+
+struct Access<'a>{bytes:&'a [u8],count:usize,stride:usize,element:usize,component:usize}
+impl Access<'_>{
+    fn item(&self,i:usize)->&[u8]{
+        let start=i*self.stride;
+        &self.bytes[start..start+self.element]
+    }
+}
+/// Validate selected accessor and buffer view, including interleaved vertex data.
+fn accessor<'a>(root:&Value,bin:&'a [u8],id:usize,kind:&str,vertex:bool)
+    ->Result<Access<'a>,GlbError>
+{
+    let a=entry(root,"accessors",id)?;
+    no_extensions(a)?;
+    if a.get("sparse").is_some(){return Err(GlbError::Unsupported);}
+    if let Some(normalized)=a.get("normalized"){
+        if normalized.as_bool()!=Some(false){return Err(GlbError::Unsupported);}
+    }
+    if a.get("type").and_then(Value::as_str)!=Some(kind){return Err(GlbError::Unsupported);}
+    let component=field(a,"componentType")?;
+    let (width,lanes)=match (kind,component){
+        ("VEC3",5126)=>(4,3),("VEC2",5126)=>(4,2),
+        ("SCALAR",5121)=>(1,1),("SCALAR",5123)=>(2,1),("SCALAR",5125)=>(4,1),
+        _=>return Err(GlbError::Unsupported),
+    };
+    let element=width*lanes;
+    let view=entry(root,"bufferViews",field(a,"bufferView")?)?;
+    no_extensions(view)?;
+    if field(view,"buffer")?!=0{return Err(GlbError::Unsupported);}
+    let start=optional(view,"byteOffset",0)?;
+    let len=field(view,"byteLength")?;
+    let end=add(start,len)?;
+    if end>bin.len(){return Err(GlbError::Invalid);}
+    let offset=optional(a,"byteOffset",0)?;
+    let stride=optional(view,"byteStride",element)?;
+    if view.get("byteStride").is_some() &&
+        (!vertex||stride<4||stride>252||stride%4!=0){return Err(GlbError::Unsupported);}
+    if stride<element||stride%width!=0||offset%width!=0
+        ||add(start,offset)?%width!=0{return Err(GlbError::Invalid);}
+    if vertex&&(offset%4!=0||add(start,offset)?%4!=0){return Err(GlbError::Invalid);}
+    let count=field(a,"count")?;
+    if count==0{return Err(GlbError::Invalid);}
+    let used=add(mul(count-1,stride)?,element)?;
+    if add(offset,used)?>len{return Err(GlbError::Invalid);}
+    let first=add(start,offset)?;
+    Ok(Access{bytes:&bin[first..add(first,used)?],count,stride,element,component})
+}
+fn floats<const N:usize>(item:&[u8])->Result<[f32;N],GlbError>{
+    let out=std::array::from_fn(|i|f32::from_le_bytes(item[i*4..i*4+4].try_into().unwrap()));
+    if !out.iter().all(|v|v.is_finite()){return Err(GlbError::Invalid);}
+    Ok(out)
+}
+/// Import one explicitly selected mesh primitive in local coordinates.
+/// TRIANGLES, float POSITION and optional float TEXCOORD_0, u8/u16/u32
+/// indices (or generated sequential indices). No node transforms, material
+/// loading, animation, sparse accessors, compression or external buffers.
+/// Only the selected geometry is validated, not the entire glTF document.
+pub fn decode_glb(bytes:&[u8],mesh:usize,primitive:usize,limits:GlbLimits,budget:&Budget)
+    ->Result<ImportedMesh,GlbError>
+{
+    let (json,bin)=envelope(bytes,limits)?;
+    let _json=budget.reserve(limits.json_allowance).map_err(GlbError::Budget)?;
+    let root:Value=serde_json::from_slice(json).map_err(GlbError::Json)?;
+    if !root.is_object()||root.get("asset").and_then(|a|a.get("version"))
+        .and_then(Value::as_str)!=Some("2.0"){return Err(GlbError::Invalid);}
+    if let Some(required)=root.get("extensionsRequired"){
+        if !required.as_array().is_some_and(|a|a.is_empty()){return Err(GlbError::Unsupported);}
+    }
+    let buffers=root.get("buffers").and_then(Value::as_array).ok_or(GlbError::Invalid)?;
+    if buffers.len()!=1||buffers[0].get("uri").is_some(){return Err(GlbError::Unsupported);}
+    let declared=field(&buffers[0],"byteLength")?;
+    if declared>bin.len()||bin.len()-declared>3{return Err(GlbError::Invalid);}
+    if bin[declared..].iter().any(|&x|x!=0){return Err(GlbError::Invalid);}
+    let bin=&bin[..declared];
+    let m=entry(&root,"meshes",mesh)?;
+    no_extensions(m)?;
+    let p=entry(m,"primitives",primitive)?;
+    no_extensions(p)?;
+    if optional(p,"mode",4)?!=4||p.get("targets").is_some(){return Err(GlbError::Unsupported);}
+    let attrs=p.get("attributes").filter(|v|v.is_object()).ok_or(GlbError::Invalid)?;
+    let pos=accessor(&root,bin,field(attrs,"POSITION")?,"VEC3",true)?;
+    let uv=match attrs.get("TEXCOORD_0"){
+        Some(a)=>Some(accessor(&root,bin,number(a)?,"VEC2",true)?),None=>None,
+    };
+    if uv.as_ref().is_some_and(|a|a.count!=pos.count){return Err(GlbError::Invalid);}
+    let idx=match p.get("indices"){
+        Some(a)=>Some(accessor(&root,bin,number(a)?,"SCALAR",false)?),None=>None,
+    };
+    let count=idx.as_ref().map_or(pos.count,|a|a.count);
+    if pos.count>limits.max_vertices||count>limits.max_indices{return Err(GlbError::Limit);}
+    if count%3!=0||u32::try_from(pos.count).is_err(){return Err(GlbError::Invalid);}
+    let size=add(mul(pos.count,std::mem::size_of::<Vertex>())?,mul(count,4)?)?;
+    let reservation=budget.reserve(size).map_err(GlbError::Budget)?;
+    let mut vertices=Vec::new();
+    vertices.try_reserve_exact(pos.count).map_err(|_|GlbError::Allocation)?;
+    let mut indices=Vec::new();
+    indices.try_reserve_exact(count).map_err(|_|GlbError::Allocation)?;
+    for i in 0..pos.count{
+        let [x,y,z]=floats::<3>(pos.item(i))?;
+        let [u,v]=match &uv{Some(a)=>floats::<2>(a.item(i))?,None=>[0.,0.]};
+        vertices.push(Vertex{position:Vec3::new(x,y,z),uv:Vec2::new(u,v)});
+    }
+    for i in 0..count{
+        let index=match &idx{
+            Some(a)=>match a.component{
+                5121=>u32::from(a.item(i)[0]),
+                5123=>u32::from(u16::from_le_bytes(a.item(i).try_into().unwrap())),
+                5125=>le32(a.item(i)),_=>unreachable!(),
+            },
+            None=>i as u32,
+        };
+        if index as usize>=pos.count{return Err(GlbError::Invalid);}
+        indices.push(index);
+    }
+    Ok(ImportedMesh{vertices,indices,_reservation:reservation})
+}
+pub fn import_glb(assets:&mut Assets,id:MeshId,bytes:&[u8],mesh:usize,primitive:usize,
+    limits:GlbLimits,budget:&Budget)->Result<(),GlbError>
+{
+    let imported=decode_glb(bytes,mesh,primitive,limits,budget)?;
+    assets.add_mesh(id,imported.vertices(),imported.indices()).map_err(GlbError::Asset)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use serde_json::json;
+    fn fixture()->(Value,Vec<u8>){
+        let mut bin=Vec::new();
+        for v in [[-0.5f32,-0.5,0.,0.,1.],[0.5,-0.5,0.,1.,1.],[0.,0.5,0.,0.5,0.]]{
+            for x in v{bin.extend_from_slice(&x.to_le_bytes());}
+        }
+        for i in [0u16,1,2]{bin.extend_from_slice(&i.to_le_bytes());}
+        let j=json!({"asset":{"version":"2.0"},"buffers":[{"byteLength":66}],
+            "bufferViews":[{"buffer":0,"byteLength":60,"byteStride":20},
+                {"buffer":0,"byteOffset":60,"byteLength":6}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",
+                "min":[-0.5,-0.5,0],"max":[0.5,0.5,0]},
+                {"bufferView":0,"byteOffset":12,"componentType":5126,"count":3,"type":"VEC2"},
+                {"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2}]}]});
+        (j,bin)
+    }
+    fn pack(j:&Value,bin:&[u8])->Vec<u8>{
+        let mut json=serde_json::to_vec(j).unwrap();
+        while json.len()%4!=0{json.push(b' ');}
+        let mut bin=bin.to_vec();while bin.len()%4!=0{bin.push(0);}
+        let total=12+8+json.len()+8+bin.len();
+        let mut out=b"glTF".to_vec();
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"JSON");out.extend_from_slice(&json);
+        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"BIN\0");out.extend_from_slice(&bin);
+        out
+    }
+    fn limits()->GlbLimits{GlbLimits{json_allowance:1024*1024,..GlbLimits::default()}}
+    fn budget()->Budget{Budget::new(2*1024*1024)}
+    #[test]
+    fn interleaved_geometry_and_budget(){
+        let (j,bin)=fixture();let b=budget();
+        let mesh=decode_glb(&pack(&j,&bin),0,0,limits(),&b).unwrap();
+        assert_eq!(mesh.indices(),&[0,1,2]);
+        assert_eq!(mesh.vertices()[2].position,Vec3::new(0.,0.5,0.));
+        assert_eq!(mesh.vertices()[2].uv,Vec2::new(0.5,0.));
+        assert_eq!(b.used(),3*std::mem::size_of::<Vertex>()+12);
+        drop(mesh);assert_eq!(b.used(),0);
+    }
+    #[test]
+    fn nonindexed_and_optional_uv(){
+        let (mut j,bin)=fixture();let b=budget();
+        let p=j["meshes"][0]["primitives"][0].as_object_mut().unwrap();
+        p.remove("indices");p.get_mut("attributes").unwrap().as_object_mut().unwrap().remove("TEXCOORD_0");
+        let m=decode_glb(&pack(&j,&bin),0,0,limits(),&b).unwrap();
+        assert_eq!(m.indices(),&[0,1,2]);
+        assert!(m.vertices().iter().all(|v|v.uv==Vec2::new(0.,0.)));
+    }
+    #[test]
+    fn unsigned_index_formats(){
+        let (j,bin)=fixture();let b=budget();
+        for (component,data) in [(5121,vec![0,1,2]),(5125,vec![0,0,0,0,1,0,0,0,2,0,0,0])]{
+            let mut j=j.clone();let mut bin=bin[..60].to_vec();
+            j["accessors"][2]["componentType"]=json!(component);
+            j["bufferViews"][1]["byteLength"]=json!(data.len());
+            bin.extend_from_slice(&data);j["buffers"][0]["byteLength"]=json!(bin.len());
+            assert_eq!(decode_glb(&pack(&j,&bin),0,0,limits(),&b).unwrap().indices(),&[0,1,2]);
+        }
+        assert_eq!(b.used(),0);
+    }
+    #[test]
+    fn rejects_bad_framing_indices_floats_and_ranges(){
+        let (j,bin)=fixture();let b=budget();let bytes=pack(&j,&bin);
+        for n in 0..bytes.len(){assert!(decode_glb(&bytes[..n],0,0,limits(),&b).is_err());}
+        let mut bad=bin.clone();bad[64]=3;
+        assert!(decode_glb(&pack(&j,&bad),0,0,limits(),&b).is_err());
+        let mut bad=bin.clone();bad[..4].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(decode_glb(&pack(&j,&bad),0,0,limits(),&b).is_err());
+        let mut j=j;j["accessors"][0]["count"]=json!(4);
+        assert!(decode_glb(&pack(&j,&bin),0,0,limits(),&b).is_err());
+        assert_eq!(b.used(),0);
+    }
+    #[test]
+    fn limits_and_unsupported_modes(){
+        let (j,bin)=fixture();let b=budget();let bytes=pack(&j,&bin);
+        for l in [GlbLimits{max_json_bytes:1,..limits()},GlbLimits{max_vertices:2,..limits()},
+            GlbLimits{max_indices:2,..limits()},GlbLimits{max_input_bytes:1,..limits()}]{
+            assert!(matches!(decode_glb(&bytes,0,0,l,&b),Err(GlbError::Limit)));
+        }
+        let small=Budget::new(limits().json_allowance);
+        assert!(matches!(decode_glb(&bytes,0,0,limits(),&small),Err(GlbError::Budget(_))));
+        assert_eq!(small.used(),0);
+        let mut bad=j.clone();bad["meshes"][0]["primitives"][0]["mode"]=json!(5);
+        assert!(matches!(decode_glb(&pack(&bad,&bin),0,0,limits(),&b),Err(GlbError::Unsupported)));
+        let mut bad=j.clone();bad["accessors"][0]["sparse"]=json!({});
+        assert!(matches!(decode_glb(&pack(&bad,&bin),0,0,limits(),&b),Err(GlbError::Unsupported)));
+        assert_eq!(b.used(),0);
+    }
+    #[test]
+    fn assets_insertion_and_duplicate(){
+        let (j,bin)=fixture();let b=budget();let bytes=pack(&j,&bin);
+        let mut assets=Assets::new(b.clone(),1);
+        import_glb(&mut assets,MeshId(1),&bytes,0,0,limits(),&b).unwrap();
+        assert_eq!(assets.mesh(MeshId(1)).unwrap().indices(),&[0,1,2]);
+        let before=b.used();
+        assert!(matches!(import_glb(&mut assets,MeshId(1),&bytes,0,0,limits(),&b),
+            Err(GlbError::Asset(AssetError::Duplicate))));
+        assert_eq!(b.used(),before);
+        drop(assets);assert_eq!(b.used(),0);
+    }
+}

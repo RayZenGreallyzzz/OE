@@ -115,9 +115,11 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 6: MatrixCompute CPU/GPU, проверяемые row-major прямоугольные матрицы, WGSL 8x8, цепочка matmul без промежуточного readback, три CPU-теста и GPU smoke. Benchmark CPU/wgpu с отдельным upload/kernel/download/total, CSV CI. Результат Stage 6 ещё не подтверждён.
 - [x] Matrix benchmark CSV #187: CPU 1.587628 ms total median, software wgpu 2.674269 ms, 128x96 × 96x160, 11 замеров; аппаратный GPU не измерен.
 - [x] Stage 7: отдельный offscreen GPU flat renderer (Assets/Draw/Mat4, indexed triangles, RGBA8 + depth, Budget, readback с row padding), render_smoke и PPM artifact в CI. Код не подтверждён тестами.
-- [ ] Подтвердить Stage 7 ([CI #199](https://github.com/RayZenGreallyzzz/OE/actions/runs/46897242337)): Linux stable и Android APK успешны, Vulkan graphics ещё в очереди на момент проверки.
+- [x] Stage 7: CI #199 native adapters подтверждает offscreen graphics/depth/readback; Linux/Windows и ARM64/APK успешны.
 - [x] Stage 8: GPU RGBA8 textures, UV, nearest clamp, integer tint, opaque-only; Budget для texture/staging, один core-тест и расширенный render_smoke (6 texel, alpha rejection, textured cube PPM). Новый код не подтверждён CI.
-- [ ] Подтвердить Stage 8; persistent mesh/material/texture resources, затем поверхность окна/Android и физический GPU benchmark.
+- [x] Stage 8: CI #213 Linux/Windows 1.75/stable, ARM64/APK, native adapters успешны, Linux stable 80 core tests, Vulkan texture smoke успешно; macOS в очереди. [PPM artifact](https://github.com/RayZenGreallyzzz/OE/actions/runs/46897856111/artifacts/15615016681).
+- [x] Stage 9: GraphicsResources — явный неизменяемый снимок mesh/material/texture, дедупликация, retained pipeline, Budget, повторные кадры без повторного upload ресурсов. Расширен render_smoke; новый CI не подтверждён.
+- [ ] Подтвердить Stage 9; benchmark временного и постоянного графического набора, затем GLB/PNG import, поверхность окна/Android и физический GPU benchmark. Синхронный offscreen readback пока сохраняется.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 

@@ -1,6 +1,6 @@
 //! Bounded fixed-step translational physics foundation.
-//! Dynamic spheres against one infinite horizontal static plane.
-//! No rotation, friction, sphere/sphere contacts or continuous collision detection.
+//! Dynamic spheres against a horizontal static plane, optionally each other.
+//! No angular dynamics, friction or continuous collision detection.
 use crate::{budget::{Budget,BudgetExceeded},ecs::{Entity,World},math::{Transform,Vec3}};
 use std::time::Duration;
 
@@ -9,25 +9,30 @@ pub struct SphereBody {
     velocity:Vec3,
     radius:f32,
     restitution:f32,
+    mass:f32,
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum PhysicsError {
     InvalidBody,InvalidConfig,InvalidStep,MissingTransform(Entity),
-    NonFinite(Entity),Capacity,Overflow,Allocation,Budget(BudgetExceeded),
+    NonFinite(Entity),Capacity,PairLimit,Overflow,Allocation,Budget(BudgetExceeded),
 }
 fn finite(v:Vec3)->bool{[v.x,v.y,v.z].iter().all(|x|x.is_finite())}
 impl SphereBody{
     /// Radius in world units, independent of visual Transform.scale.
     pub fn new(radius:f32,velocity:Vec3,restitution:f32)->Result<Self,PhysicsError>{
-        if !radius.is_finite()||radius<=0.||!finite(velocity)
+        Self::with_mass(radius,velocity,restitution,1.)
+    }
+    pub fn with_mass(radius:f32,velocity:Vec3,restitution:f32,mass:f32)->Result<Self,PhysicsError>{
+        if !mass.is_finite()||mass<=0.||!radius.is_finite()||radius<=0.||!finite(velocity)
             ||!restitution.is_finite()||!(0.0..=1.0).contains(&restitution){
             return Err(PhysicsError::InvalidBody);
         }
-        Ok(Self{velocity,radius,restitution})
+        Ok(Self{velocity,radius,restitution,mass})
     }
     pub fn velocity(&self)->Vec3{self.velocity}
     pub fn radius(&self)->f32{self.radius}
     pub fn restitution(&self)->f32{self.restitution}
+    pub fn mass(&self)->f32{self.mass}
     pub fn set_velocity(&mut self,v:Vec3)->Result<(),PhysicsError>{
         if !finite(v){return Err(PhysicsError::InvalidBody);}
         self.velocity=v;Ok(())
@@ -50,13 +55,89 @@ pub struct PhysicsReport{
     pub bodies:usize,
     pub floor_contacts:usize,
 }
-struct Pending{entity:Entity,translation:Vec3,velocity:Vec3}
-/// One step, typically 1/60 second. Semi-implicit Euler, discrete plane
-/// penetration correction and restitution. All results are checked before
-/// changing any ECS component, so an ordinary error leaves the world intact.
-/// Budget accounts for temporary pending records, not ECS allocator overhead.
+/// Bounded all-pairs solver. Each iteration tests every unordered pair.
+/// max_pair_checks covers all iterations, including non-overlapping pairs.
+#[derive(Debug,Clone,Copy)]
+pub struct CollisionConfig{
+    pub iterations:u32,
+    pub max_pair_checks:usize,
+}
+impl Default for CollisionConfig{
+    fn default()->Self{Self{iterations:4,max_pair_checks:32_768}}
+}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct CollisionReport{
+    pub physics:PhysicsReport,
+    pub pair_checks:usize,
+    /// Contact visits, not unique pairs (may repeat across iterations).
+    pub sphere_contacts:usize,
+}
+struct Pending{
+    entity:Entity,translation:Vec3,velocity:Vec3,
+    body:SphereBody,floor_contact:bool,
+}
+fn floor_contact(p:&mut Pending,config:PhysicsConfig)->Result<(),PhysicsError>{
+    let floor=config.floor_y+p.body.radius;
+    if !finite(p.translation)||!finite(p.velocity)||!floor.is_finite(){
+        return Err(PhysicsError::NonFinite(p.entity));
+    }
+    if p.translation.y<=floor{
+        p.floor_contact=true;
+        p.translation.y=floor;
+        if p.velocity.y<0.{
+            p.velocity.y=if -p.velocity.y<=config.bounce_threshold{0.}
+                else{-p.velocity.y*p.body.restitution};
+        }
+    }
+    Ok(())
+}
+fn pair_contact(a:&mut Pending,b:&mut Pending,threshold:f32)->Result<bool,PhysicsError>{
+    // f64 intermediates keep squared distances, relative velocities and
+    // mass ratios finite even for extreme finite f32 inputs.
+    let xyz=|v:Vec3|[f64::from(v.x),f64::from(v.y),f64::from(v.z)];
+    let ap=xyz(a.translation);let bp=xyz(b.translation);
+    let delta:[f64;3]=std::array::from_fn(|i|bp[i]-ap[i]);
+    let r=f64::from(a.body.radius)+f64::from(b.body.radius);
+    // Cheap axis rejection before computing the exact sphere distance.
+    if delta.iter().any(|x|x.abs()>r){return Ok(false);}
+    let distance=delta[0].hypot(delta[1]).hypot(delta[2]);
+    if distance>r{return Ok(false);}
+    let n=if distance>0.{delta.map(|x|x/distance)}else{[1.,0.,0.]};
+    let av=xyz(a.velocity);let bv=xyz(b.velocity);
+    let relative:f64=(0..3).map(|i|(bv[i]-av[i])*n[i]).sum();
+    let ma=f64::from(a.body.mass);let mb=f64::from(b.body.mass);
+    let wa=mb/(ma+mb);let wb=ma/(ma+mb);
+    let penetration=r-distance;
+    let restitution=if -relative<=f64::from(threshold){0.}
+        else{f64::from(a.body.restitution.min(b.body.restitution))};
+    // No impulse for already separating bodies, even if overlapping.
+    let impulse=if relative<0.{-(1.+restitution)*relative}else{0.};
+    let to_vec=|v:[f64;3]|Vec3::new(v[0] as f32,v[1] as f32,v[2] as f32);
+    let pa=to_vec(std::array::from_fn(|i|ap[i]-n[i]*penetration*wa));
+    let pb=to_vec(std::array::from_fn(|i|bp[i]+n[i]*penetration*wb));
+    let va=to_vec(std::array::from_fn(|i|av[i]-n[i]*impulse*wa));
+    let vb=to_vec(std::array::from_fn(|i|bv[i]+n[i]*impulse*wb));
+    if !finite(pa)||!finite(va){return Err(PhysicsError::NonFinite(a.entity));}
+    if !finite(pb)||!finite(vb){return Err(PhysicsError::NonFinite(b.entity));}
+    a.translation=pa;a.velocity=va;b.translation=pb;b.velocity=vb;
+    Ok(true)
+}
+/// Original independent-sphere step, preserving the floor-only API.
 pub fn step(world:&mut World,dt:Duration,config:PhysicsConfig,budget:&Budget)
     ->Result<PhysicsReport,PhysicsError>{
+    Ok(step_impl(world,dt,config,None,budget)?.physics)
+}
+/// Integrate and solve sphere/plane and sphere/sphere contacts. Positive
+/// masses only; pair restitution is the lesser of the two coefficients.
+/// Deterministic slot order, discrete sequential position/velocity correction.
+/// All pair checks are budgeted up front; errors never partially update ECS.
+/// This is a small-scene reference solver, not a spatial broad phase.
+pub fn step_collisions(world:&mut World,dt:Duration,config:PhysicsConfig,
+    collisions:CollisionConfig,budget:&Budget)->Result<CollisionReport,PhysicsError>{
+    step_impl(world,dt,config,Some(collisions),budget)
+}
+fn step_impl(world:&mut World,dt:Duration,config:PhysicsConfig,collisions:Option<CollisionConfig>,budget:&Budget)
+    ->Result<CollisionReport,PhysicsError>{
     if !finite(config.gravity)||!config.floor_y.is_finite()
         ||!config.bounce_threshold.is_finite()||config.bounce_threshold<0.{
         return Err(PhysicsError::InvalidConfig);
@@ -65,34 +146,46 @@ pub fn step(world:&mut World,dt:Duration,config:PhysicsConfig,budget:&Budget)
     let dt=dt.as_secs_f32();
     let count=world.query::<SphereBody>().count();
     if count>config.max_bodies{return Err(PhysicsError::Capacity);}
+    let pair_checks=if let Some(c)=collisions{
+        if !(1..=8).contains(&c.iterations){return Err(PhysicsError::InvalidConfig);}
+        let n=count.checked_mul(count.saturating_sub(1)).ok_or(PhysicsError::Overflow)?/2;
+        let checks=n.checked_mul(c.iterations as usize).ok_or(PhysicsError::Overflow)?;
+        if checks>c.max_pair_checks{return Err(PhysicsError::PairLimit);}
+        checks
+    }else{0};
     let bytes=count.checked_mul(std::mem::size_of::<Pending>()).ok_or(PhysicsError::Overflow)?;
     let _reservation=budget.reserve(bytes).map_err(PhysicsError::Budget)?;
     let mut pending=Vec::new();
     pending.try_reserve_exact(count).map_err(|_|PhysicsError::Allocation)?;
-    let mut contacts=0;
     for (entity,body) in world.query::<SphereBody>(){
         let transform=world.get::<Transform>(entity).ok_or(PhysicsError::MissingTransform(entity))?;
-        let mut velocity=body.velocity+config.gravity*dt;
-        let mut translation=transform.translation+velocity*dt;
-        let floor=config.floor_y+body.radius;
-        if !finite(translation)||!finite(velocity)||!floor.is_finite(){
-            return Err(PhysicsError::NonFinite(entity));
-        }
-        if translation.y<=floor{
-            contacts+=1;
-            translation.y=floor;
-            if velocity.y<0.{
-                velocity.y=if -velocity.y<=config.bounce_threshold{0.}
-                    else{-velocity.y*body.restitution};
-            }
-        }
-        pending.push(Pending{entity,translation,velocity});
+        let velocity=body.velocity+config.gravity*dt;
+        let translation=transform.translation+velocity*dt;
+        let mut p=Pending{entity,translation,velocity,body:*body,floor_contact:false};
+        floor_contact(&mut p,config)?;
+        pending.push(p);
     }
+    let mut sphere_contacts=0;
+    if let Some(c)=collisions{
+        for _ in 0..c.iterations{
+            for i in 0..pending.len(){
+                let (left,right)=pending.split_at_mut(i+1);
+                let a=&mut left[i];
+                for b in right{
+                    if pair_contact(a,b,config.bounce_threshold)?{sphere_contacts+=1;}
+                }
+            }
+            // Pair correction can move a sphere into the ground. Reapply
+            // the plane constraint after every pass, including the last.
+            for p in &mut pending{floor_contact(p,config)?;}
+        }
+    }
+    let floor_contacts=pending.iter().filter(|p|p.floor_contact).count();
     for p in pending{
         world.get_mut::<Transform>(p.entity).expect("preflight transform").translation=p.translation;
         world.get_mut::<SphereBody>(p.entity).expect("preflight body").velocity=p.velocity;
     }
-    Ok(PhysicsReport{bodies:count,floor_contacts:contacts})
+    Ok(CollisionReport{physics:PhysicsReport{bodies:count,floor_contacts},pair_checks,sphere_contacts})
 }
 
 #[cfg(test)]

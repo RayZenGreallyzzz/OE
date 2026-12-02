@@ -1094,3 +1094,27 @@ into desktop CI. New code not verified by CI; no new dependencies.
 User reported checking Interactive HUD v3; no individual gesture results,
 FPS values or logcat provided. Lighting v4 CI/artifact still unavailable
 at inspection. Physics is independent of the pending GPU checks.
+
+## Collision engine (0.6, Stage 22)
+
+SphereBody::with_mass adds positive finite mass; existing new defaults to
+1.0. physics::step remains floor-only. step_collisions optionally performs
+1..8 sequential solver passes after integration, in deterministic ECS slot
+order, with a caller-set max_pair_checks (default 32768 across four passes).
+The bound n*(n-1)/2*iterations is checked before allocation or mutation.
+Each pair uses cheap axis rejection then exact sphere distance, f64
+intermediates, inverse-mass-weighted separation and normal impulse;
+restitution is min of the two bodies, suppressed below bounce_threshold.
+Separating bodies receive no impulse; coincident centers use +X normal.
+Floor constraint reapplied after each pass. All proposed states checked
+before ECS commit. Report counts pair checks, contact visits (not unique
+pairs) and distinct floor-contact bodies. Scratch records use Budget.
+No spatial broad phase yet: O(n^2 * iterations), intended for small scenes.
+No friction, angular response, static sphere bodies, CCD or guaranteed
+stack convergence. Discrete stepping can tunnel at high velocity; numerical
+results not promised bitwise identical across architectures.
+Six additional unit tests, including elastic momentum/energy, overlap,
+coincident centers, pair limit and old API; physics_smoke now also checks
+eight independent unequal-mass pairs (16 spheres, 240 checks). CI pending.
+Stage 20–21 runs were still absent at inspection; no new APK or measured
+physics performance available. Core remains dependency-free.

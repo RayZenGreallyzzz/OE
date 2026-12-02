@@ -2,6 +2,7 @@
 #![deny(unsafe_code)]
 mod theme;
 mod icons;
+mod thumbnails;
 use icons::Icon;
 mod brand;
 mod state;
@@ -73,6 +74,7 @@ struct Studio{
     state:StudioState,preview:Preview,filter:String,logs:Vec<String>,
     brand:TextureHandle,
     asset_selected:usize,
+    asset_thumbnails:Option<[TextureHandle;3]>,
     mobile_page:MobilePage,
     preview_was_active:bool,
     language:Language,language_path:Option<PathBuf>,
@@ -81,7 +83,9 @@ struct Studio{
 impl Studio{
     fn new(cc:&eframe::CreationContext<'_>,smoke:bool,profile:Profile,language:Language,language_path:Option<PathBuf>)->Self{
         theme::install(&cc.egui_ctx);
-        Self{state:StudioState::default(),preview:Preview::new(profile),filter:String::new(),brand:brand::load(&cc.egui_ctx),asset_selected:0,mobile_page:MobilePage::Scene,preview_was_active:false,language,language_path,
+        let preview=Preview::new(profile);
+        let asset_thumbnails=thumbnails::load(&cc.egui_ctx,&preview.assets,preview.draws[0],&preview.budget).ok();
+        Self{state:StudioState::default(),preview,asset_thumbnails,filter:String::new(),brand:brand::load(&cc.egui_ctx),asset_selected:0,mobile_page:MobilePage::Scene,preview_was_active:false,language,language_path,
             logs:vec!["OE Core / physics playground ready".into(),"INFERNO UI foundation / experimental".into()],
             smoke,frames:0,started:Instant::now()}
     }
@@ -220,7 +224,7 @@ impl Studio{
         egui::SidePanel::right("inspector").resizable(true).default_width(if tablet{180.}else{245.}).min_width(150.)
             .frame(theme::frame()).show(ctx,|ui|{
                 theme::title(ui,lang.text("INSPECTOR"),self.accent());
-                let Some(e)=self.preview.selected else{ui.label(lang.text("Select a scene object"));return;};
+                let Some(e)=self.preview.selected else{ui.label(lang.text("Select a scene object"));theme::metal_trim(ui,FIRE);return;};
                 ui.label(RichText::new(format!("{e:?}")).color(CYAN));
                 if let Some(t)=self.preview.scene.world().get::<Transform>(e){
                     ui.separator();ui.strong(lang.text("Transform"));
@@ -241,6 +245,7 @@ impl Studio{
                 }
                 ui.label(RichText::new(lang.text("Read-only foundation")).color(MUTED));
                 theme::ornament(ui,FIRE);
+                theme::metal_trim(ui,FIRE);
             });
     }
     fn bottom(&mut self,ctx:&egui::Context,tablet:bool){
@@ -260,7 +265,11 @@ impl Studio{
                     egui::SidePanel::right("assistant_dock").resizable(false).exact_width(218.).frame(theme::frame())
                         .show_inside(ui,|ui|{
                             theme::title(ui,lang.text("AI ASSISTANT"),VIOLET);
-                            ui.label(lang.text("Local assistant backend not connected."));
+                            ui.horizontal(|ui|{
+                                let (r,_)=ui.allocate_exact_size(Vec2::splat(34.),egui::Sense::hover());
+                                icons::paint(ui.painter(),r,Icon::Brain,VIOLET);
+                                ui.label(lang.text("Local assistant backend not connected."));
+                            });
                             ui.label(RichText::new(lang.text("Model / tools / memory — planned")).color(MUTED));
                         });
                 }
@@ -271,7 +280,8 @@ impl Studio{
                             for (i,(label,detail,icon)) in [(lang.text("Sphere mesh"),lang.text("Procedural / 440 tris"),Icon::Box),
                                 (lang.text("Floor mesh"),lang.text("Procedural / 12 tris"),Icon::Layers),
                                 (lang.text("Materials"),lang.text("4 resident colors"),Icon::Layers)].into_iter().enumerate(){
-                                if theme::asset_card(ui,label,detail,icon,accent,self.asset_selected==i).clicked(){self.asset_selected=i;}
+                                let texture=self.asset_thumbnails.as_ref().map(|t|t[i].id());
+                                if theme::asset_card(ui,label,detail,icon,texture,accent,self.asset_selected==i).clicked(){self.asset_selected=i;}
                             }
                         });
                         ui.label(lang.text("Importer baseline: PNG / limited GLB (registry pending)"));
@@ -348,8 +358,11 @@ impl Studio{
                     let (w,h)=(self.preview.frame.width() as f32,self.preview.frame.height() as f32);
                     let scale=(available.x/w).min(available.y/h).max(0.01);
                     let size=Vec2::new(w,h)*scale;
-                    let response=ui.add(egui::Image::new((t.id(),size)).sense(egui::Sense::click()));
-                    theme::viewport_border(ui,response.rect,self.accent(),self.state.glow);
+                    let (area,_)=ui.allocate_exact_size(available.max(Vec2::splat(1.)),egui::Sense::hover());
+                    let rect=egui::Rect::from_center_size(area.center(),size);
+                    let response=ui.interact(rect,ui.make_persistent_id("scene_viewport"),egui::Sense::click());
+                    ui.painter().image(t.id(),rect,egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),Color32::WHITE);
+                    theme::viewport_border(ui,rect,self.accent(),self.state.glow);
                     if response.clicked(){
                         if let Some(pos)=response.interact_pointer_pos(){
                             let q=(pos-response.rect.min)/scale;
@@ -395,7 +408,7 @@ impl eframe::App for Studio{
         if visible_now!=active{ctx.request_repaint();}
         self.frames+=1;
         if self.smoke&&self.started.elapsed()>Duration::from_secs(6){
-            assert!(self.preview.texture.is_some());assert_eq!(self.preview.draws.len(),playground::DRAWS);
+            assert!(self.preview.texture.is_some());assert!(self.asset_thumbnails.is_some());assert_eq!(self.preview.draws.len(),playground::DRAWS);
             println!("OE Studio smoke passed: {} UI updates, live {} draws, layout={} locale={}",self.frames,self.preview.draws.len(),match layout{Layout::Compact=>"compact",Layout::Tablet=>"tablet",Layout::Wide=>"wide"},self.language.code());
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }else if (visible_now&&self.state.playback==Playback::Playing)||self.smoke{ctx.request_repaint_after(self.preview.profile.period());}

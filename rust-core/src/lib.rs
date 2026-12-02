@@ -29,6 +29,7 @@ pub mod lighting;
 pub mod physics;
 pub mod playground;
 pub mod picking;
+pub mod actions;
 
 use std::{
     any::{type_name, Any, TypeId},

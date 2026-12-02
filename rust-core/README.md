@@ -840,3 +840,29 @@ Seven GLB tests include GLB+PNG CPU render. PNG CI #238 passed six tests,
 Linux/Windows and ARM64 checks; macOS pending. New GLB code not yet verified.
 CI publishes resolved importer Cargo.lock for review and subsequent pinning;
 transitive versions not locked in repository yet.
+
+## Imported GPU scene (0.6, Stage 13)
+
+```sh
+cargo run --manifest-path rust-core/adapters/gpu/Cargo.toml --example import_scene -- --software --output imported-scene
+```
+
+Deterministic diagnostic fixture: model.glb (8 interleaved vertices,
+36 u16 indices, 12 triangles, local-coordinate rectangular prism) and
+texture.png (2x2 opaque RGBA, asymmetric colors). Example generates these
+files, then reads them with byte limits and uses the actual oe-import
+APIs, Assets, ECS extraction, CPU Frame and resident GPU snapshot. Output
+directory is for generated diagnostics; files of the same name overwritten.
+CPU/GPU front views verify four interior texture quadrants and clear pixel;
+no claim of exact edge rasterization parity. CPU assets dropped before GPU
+render; second frame changes transform, checks visible geometry, all four
+colors and memory release. Artifacts: model.glb, texture.png, cpu-front.ppm,
+gpu-front.ppm, gpu-rotated.ppm. This is a generated test model, not a
+Blender-exported production asset. No full scene/node/material import,
+interactive window, or physical GPU verification. oe-import is a dev
+dependency of oe-gpu only; its own Cargo.lock from CI #252 committed and
+--locked used for standalone tests/ARM64 checks. Cargo resolves GPU example
+transitive dependencies under GPU package separately; core remains std-only.
+Stage 12 CI #252: 80 core + 13 importer tests passed, Linux/Windows,
+ARM64/APK and native adapters successful; macOS queued at review.
+Stage 13 code not yet verified in CI.

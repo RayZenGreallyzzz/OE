@@ -123,7 +123,9 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 10: graphics_benchmark — 36 анимированных кубов, 11 парных замеров temporary/persistent, 2 прогрева, чередование порядка, точное сравнение RGBA, отдельные prepare/frame/total и логические резервы, CSV artifact. Новый CI ещё не подтверждён; не FPS окна и не измерение VRAM.
 - [x] Stage 10 baseline: [CSV #229](https://github.com/RayZenGreallyzzz/OE/actions/runs/46900022505/artifacts/15612104214), temporary/persistent median total 3.692739/1.601358 ms (2.306x), resident 262768 bytes. Software Vulkan, не физический GPU.
 - [x] Stage 11: отдельный oe-import, PNG 0.18.1, bounded static PNG->RGBA8, Assets integration, chunk CRC/limits/APNG rejection, шесть тестов, desktop stable и ARM64 check в CI. Новый CI не подтверждён.
-- [ ] Подтвердить PNG adapter; зафиксировать транзитивные зависимости после CI, затем ограниченный GLB import и end-to-end render импортированных ресурсов, поверхность окна/Android и физический GPU benchmark.
+- [x] Stage 11: CI #238 Linux/Windows, ARM64/APK и native adapters успешны; 80 core + 6 PNG tests Linux stable, macOS в очереди.
+- [x] Stage 12: ограниченный GLB 2.0 geometry importer (selected TRIANGLES primitive, float POSITION/UV, u8/u16/u32 или sequential indices, checked ranges, Budget, Assets). Семь новых тестов, включая GLB+PNG CPU render. CI публикует resolved Cargo.lock для последующей фиксации. Новый код ещё не подтверждён.
+- [ ] Подтвердить Stage 12; зафиксировать полученный Cargo.lock, проверить импортированную модель на GPU, затем расширение материалов/сцен, окно/Android и физический GPU benchmark.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 

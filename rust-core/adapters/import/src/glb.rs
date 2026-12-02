@@ -48,7 +48,7 @@ fn no_extensions(v:&Value)->Result<(),GlbError>{
     if v.get("extensions").is_some(){return Err(GlbError::Unsupported);}
     Ok(())
 }
-fn chunk(bytes:&[u8],at:usize,kind:&[u8;4])->Result<(&[u8],usize),GlbError>{
+fn chunk<'a>(bytes:&'a [u8],at:usize,kind:&[u8;4])->Result<(&'a [u8],usize),GlbError>{
     let header=add(at,8)?;
     if header>bytes.len(){return Err(GlbError::Invalid);}
     let len=le32(&bytes[at..at+4]) as usize;
@@ -178,7 +178,9 @@ pub fn decode_glb(bytes:&[u8],mesh:usize,primitive:usize,limits:GlbLimits,budget
             },
             None=>i as u32,
         };
-        if index as usize>=pos.count{return Err(GlbError::Invalid);}
+        if index as usize>=pos.count || idx.as_ref().is_some_and(|a| match a.component {
+            5121=>index==u8::MAX as u32,5123=>index==u16::MAX as u32,5125=>index==u32::MAX,_=>false,
+        }) {return Err(GlbError::Invalid);}
         indices.push(index);
     }
     Ok(ImportedMesh{vertices,indices,_reservation:reservation})

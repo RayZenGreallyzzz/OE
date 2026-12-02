@@ -37,6 +37,7 @@ jobs:
           if-no-files-found: error
       - run: cargo +${{ matrix.rust }} run --example hybrid
       - run: cargo +${{ matrix.rust }} run --example simulation
+      - run: cargo +${{ matrix.rust }} run --example physics_smoke
       - run: cargo +${{ matrix.rust }} run --example learn_xor
       - run: cargo +${{ matrix.rust }} run --example render_scene -- scene.ppm
       - name: Release benchmark smoke

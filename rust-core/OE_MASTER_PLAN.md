@@ -109,7 +109,9 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 3: CI #152 полностью success (9 заданий, все desktop Rust 1.75/stable, ARM64, APK, native adapters); Linux stable 71 тест, 0 ошибок. Физический Android не проверен.
 - [ ] Типизированные форматы payload по потребности, отдельно файловое сохранение, миграции и фоновая загрузка.
 - [x] Stage 4: BufferBackend + CpuStorage и persistent GpuBuffer, синхронные частичные f32 transfers, проверка границ/владельца, логический Budget для storage/staging/scratch. Три CPU-теста и расширение software Vulkan smoke; новый CI не подтверждён.
-- [ ] Подтвердить CI Stage 4; persistent SAXPY/другие kernels на существующих буферах, затем графический GPU pipeline и расширение AI kernels.
+- [x] Stage 4: CI #163 success, все 9 заданий, Linux stable 74 теста и 2 FFI теста; persistent transfers проверены через llvmpipe, не физический GPU.
+- [x] Stage 5: PersistentCompute + CPU/GPU SAXPY на существующих f32 buffers, четыре последовательных dispatch без промежуточного readback, общий тест паритета, два CPU-теста, GPU smoke. Синхронные команды; CI нового кода ещё не подтверждён.
+- [ ] Подтвердить CI Stage 5; добавить persistent matmul и benchmark CPU/GPU backend на сопоставимых данных, затем графический GPU pipeline. Не обещать ускорение без замеров.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 

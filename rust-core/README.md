@@ -815,3 +815,28 @@ median frame 2505542 vs 1601174 ns. Retained logical bytes 262768,
 output 198404 bytes. Identical RGBA pairs, all reservations released.
 [CSV](https://github.com/RayZenGreallyzzz/OE/actions/runs/46900022505/artifacts/15612104214).
 Не аппаратный GPU benchmark и не FPS окна.
+
+## GLB geometry import (0.6, Stage 12)
+
+Optional oe-import::glb (serde_json =1.0.145) reads one explicitly selected
+mesh/primitive from GLB 2.0 bytes, JSON + embedded BIN only. TRIANGLES,
+POSITION float32 VEC3, optional TEXCOORD_0 float32 VEC2, packed or strided
+vertex views, unsigned 8/16/32-bit indices or generated sequential indices.
+Output is local-coordinate Vertex/u32 arrays; import_glb inserts them under
+caller-supplied MeshId into Assets. No axis conversion, UV flip or node
+transforms. Absent UV becomes zero. Selected geometry only: materials,
+images, normals, skinning, animation and other attributes are not imported.
+External buffers, sparse/normalized accessors, required extensions,
+selected mesh/primitive/accessor/view extensions and morph targets rejected.
+Not a full glTF validator; standalone .gltf not supported.
+
+Defaults: input 64 MiB, JSON 1 MiB, 1M vertices, 3M indices, logical JSON
+allowance 16 MiB. Checked chunk sizes, declared buffer length, alignment,
+stride, accessor ranges, finite floats, index range and triangle count.
+Budget covers logical JSON allowance and output arrays; JSON parsing itself
+is not hard memory-capped. Host input and allocator overhead excluded.
+Assets insertion copies mesh; use common Budget for consistent accounting.
+Seven GLB tests include GLB+PNG CPU render. PNG CI #238 passed six tests,
+Linux/Windows and ARM64 checks; macOS pending. New GLB code not yet verified.
+CI publishes resolved importer Cargo.lock for review and subsequent pinning;
+transitive versions not locked in repository yet.

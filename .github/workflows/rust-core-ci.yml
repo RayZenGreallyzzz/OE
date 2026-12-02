@@ -95,6 +95,16 @@ jobs:
         env:
           WGPU_BACKEND: vulkan
           XDG_RUNTIME_DIR: /tmp
+      - name: Matrix benchmark (software Vulkan)
+        run: cargo +stable run --release --manifest-path adapters/gpu/Cargo.toml --example matrix_benchmark -- --software > matrix-benchmark.csv
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: /tmp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: matrix-benchmark-software-linux
+          path: rust-core/matrix-benchmark.csv
+          if-no-files-found: error
   android-bridge:
     runs-on: ubuntu-latest
     timeout-minutes: 30

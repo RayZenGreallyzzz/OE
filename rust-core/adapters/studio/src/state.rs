@@ -27,7 +27,29 @@ impl StudioState{
 }
 /// Logical points, not physical pixels. Short landscape screens also use
 /// the touch-page layout to avoid consuming the viewport with docks.
-pub fn compact_layout(width:f32,height:f32)->bool{width<1100.||height<560.}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum Layout{Compact,Tablet,Wide}
+pub fn layout_for(width:f32,height:f32)->Layout{
+    if width>=1100.&&height>=700.{Layout::Wide}
+    else if width>=800.&&height>=560.&&width>=height{Layout::Tablet}
+    else{Layout::Compact}
+}
+pub fn compact_layout(width:f32,height:f32)->bool{layout_for(width,height)==Layout::Compact}
+
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum Profile{Eco,Balanced}
+impl Profile{
+    pub fn dimensions(self)->(u32,u32){match self{Self::Eco=>(256,144),Self::Balanced=>(384,216)}}
+    pub fn period(self)->std::time::Duration{
+        std::time::Duration::from_millis(match self{Self::Eco=>80,Self::Balanced=>50})
+    }
+    pub fn for_host()->Self{if cfg!(target_os="android"){Self::Eco}else{Self::Balanced}}
+}
+/// The diagnostic simulation is paused when its viewport is hidden or
+/// the app loses focus. This is not a general gameplay scheduler.
+pub fn preview_active(workspace:Workspace,visible:bool,focused:bool)->bool{
+    visible&&focused&&matches!(workspace,Workspace::Game|Workspace::Hybrid)
+}
 
 #[cfg(test)]
 mod tests{
@@ -38,6 +60,20 @@ mod tests{
         }
         assert!(!compact_layout(1536.,864.));
         assert!(!compact_layout(1280.,800.));
+    }
+    #[test]fn tablet_layout_and_eco_limits(){
+        assert_eq!(layout_for(960.,600.),Layout::Tablet);
+        assert_eq!(layout_for(1280.,800.),Layout::Wide);
+        assert_eq!(layout_for(800.,1280.),Layout::Compact);
+        assert_eq!(layout_for(1200.,450.),Layout::Compact);
+        let (w,h)=Profile::Eco.dimensions();
+        assert_eq!((w,h),(256,144));
+        assert_eq!(Profile::Eco.period().as_millis(),80);
+        assert!(Profile::Eco.period()>Profile::Balanced.period());
+        assert!(preview_active(Workspace::Game,true,true));
+        assert!(!preview_active(Workspace::Game,false,true));
+        assert!(!preview_active(Workspace::Game,true,false));
+        assert!(!preview_active(Workspace::Ai,true,true));
     }
     #[test]fn playback_transitions(){
         let mut s=StudioState::default();s.pause();assert_eq!(s.playback,Playback::Stopped);

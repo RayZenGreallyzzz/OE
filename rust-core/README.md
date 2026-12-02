@@ -1024,3 +1024,22 @@ animation versus renderer issue not determined. No device model, logcat,
 Home/resume or measured FPS evidence yet. Linux Xvfb CI #318 confirmed four
 presented frames, resize and suspension; Windows desktop build passed.
 Stage 18 source is new and pending CI/device verification.
+
+## GPU diagnostics HUD (0.6, Stage 19)
+
+Optional HudText encodes two rows of at most sixteen 4x6 glyphs in a
+144-byte uniform. No font dependency. SurfacePresenter::present_with_hud
+composites the dark panel and diagnostic glyphs during the existing GPU
+fullscreen presentation pass; the scene FrameTarget and readback remain
+unchanged. The old present API uses a disabled HUD. Both paths reserve
+144 transient logical bytes. Android v3 displays FPS (successful present
+cadence, not display scanout) and MS (mean synchronous frame work), using
+the previous completed measurement interval; placeholders until a report
+and after resize/focus reset. The desktop diagnostic presents placeholders
+to exercise the shader in its Xvfb smoke. Two HUD encoding tests. No native
+UI controls, font system or lighting implementation yet. The overlay uses
+physical pixels with scale clamped 1..4 and may clip on tiny windows.
+Stage 18 CI not registered at the latest initial inspection; Stage 19
+new shader, APK and device verification pending. Do not infer performance
+from requested redraw interval. Existing Android v1 remains the only
+physically confirmed GPU demo so far.

@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod graphics;
 pub mod surface;
+pub mod hud;
 use oe_core::{budget::{Budget,Reservation},compute::{ComputeBackend,ComputeError,DeviceKind},buffer::FloatBuffer,device_buffer::{BufferBackend,PersistentCompute,MatrixCompute,MatmulShape,TransferError,checked_range,storage_bytes}};
 use std::sync::{mpsc,Mutex,Arc};
 use wgpu::util::DeviceExt;

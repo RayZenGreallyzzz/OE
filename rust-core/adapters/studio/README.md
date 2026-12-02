@@ -103,3 +103,39 @@ New layout breakpoint test and Xvfb wide/portrait/landscape captures;
 desktop smoke commands --smoke-portrait and --smoke-landscape render
 the shared compact interface at 390x844 and 844x390 logical points.
 These are not Android runtime captures. New CI pending.
+
+## UI-02.4 — ECO / A523 tablet reference
+
+First Android Studio APK verified in CI #451 (46978306141), artifact
+15660235160. game.oe.studio versionCode 1, 0.1-inferno-preview, ARM64,
+API26+, target35, Vulkan required. ZIP archive and APK integrity checked,
+ELF AArch64 verified, CI signatures v2/v3 true. Extracted 12681661 bytes,
+SHA-256 b883dad73e1947a47c531aa4b6c178ed934184caa12f105bb427237efa84a5a0.
+Linux/Windows Studio passed, macOS queued. On-device launch pending.
+
+User-confirmed reference device: 12-inch Android 15 tablet, Allwinner
+A523, 4 GB RAM, 128 GB storage. Exact GPU driver, display resolution,
+available RAM and thermal limits not measured. Use ECO by default on Android,
+Balanced on desktop; Settings permits switching. ECO diagnostic CPU viewport
+256x144, 80 ms update interval (nominal 12.5 updates/s); Balanced 384x216,
+50 ms (nominal 20 updates/s). Same 16:9 camera/picking coordinates, native
+UI resolution and brand assets. ECO reduces preview pixel count by 55.6%;
+not a measured speedup or UI FPS cap. Profile change replaces Frame and
+texture, resets fixed-step accumulator. Logical preview Budget remains 8 MiB,
+not total process RAM. No claim of 128 MiB total limit, real thermal control,
+GPU viewport or worker pool integration yet.
+
+Preview simulation/render and periodic repaint stop while the diagnostic
+viewport is hidden, a non-scene workspace is selected, or focus is lost.
+Reentry resets time; gaps >250 ms discard accumulated elapsed time. Playback
+state is retained. This is diagnostic behavior, not general game scheduling.
+Tablet layout at >=800x560 logical points in landscape (wide at >=1100x700),
+no redundant navigation sidebar, narrower hierarchy/inspector and shorter
+bottom dock; compact pages for phones and smaller portrait screens. User
+controls remain available; pixel density matters more than screen diagonal.
+Xvfb tablet 960x600 ECO smoke added alongside wide/portrait/landscape,
+plus profile/layout/visibility test. Android APK versionCode 2
+0.1-inferno-eco. New CI and physical A523 testing pending. No visual parity
+with approved concept yet. Next: device launch/rotation/focus feedback,
+measured CPU/RAM/frame times, better tablet artwork/layout, then GPU viewport
+and file/project workflow. Core/old editor/main untouched.

@@ -1,10 +1,10 @@
 //! Synchronous persistent f32 storage shared by CPU and optional GPU adapters.
-//! Indices and lengths are in elements. No rendering or device-to-device kernels yet.
+//! Indices and lengths are in elements. Persistent SAXPY is supported; no rendering yet.
 use crate::{budget::{Budget, BudgetExceeded}, buffer::{BufferError, FloatBuffer}, compute::{Cpu, DeviceKind}};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransferError {
-    EmptyBuffer, SizeOverflow, OutOfBounds, ForeignBuffer, DeviceLimit,
+    EmptyBuffer, SizeOverflow, OutOfBounds, ForeignBuffer, DeviceLimit, LengthMismatch,
     Budget(BudgetExceeded), Host(BufferError), Backend(String),
 }
 
@@ -33,6 +33,16 @@ pub trait BufferBackend {
     fn upload(&self, buffer: &mut Self::Buffer, offset: usize, values: &[f32])
         -> Result<(), TransferError>;
     fn download(&self, buffer: &Self::Buffer, offset: usize, output: &mut [f32])
+        -> Result<(), TransferError>;
+}
+
+/// Compute operations on existing owning buffers. No implicit host transfer.
+/// Synchronous completion; use a worker thread. Inputs and output must have
+/// identical lengths. Rust borrowing prevents aliasing x and y.
+pub trait PersistentCompute: BufferBackend {
+    /// y[i] += alpha * x[i]. Validation failure before dispatch leaves y unchanged.
+    /// Backend/device failure after dispatch has no rollback guarantee.
+    fn saxpy_buffer(&self, alpha: f32, x: &Self::Buffer, y: &mut Self::Buffer)
         -> Result<(), TransferError>;
 }
 
@@ -67,6 +77,47 @@ impl BufferBackend for CpuStorage {
         output.copy_from_slice(&buffer.as_slice()[range]);
         Ok(())
     }
+}
+
+impl PersistentCompute for CpuStorage {
+    fn saxpy_buffer(&self, alpha: f32, x: &FloatBuffer, y: &mut FloatBuffer)
+        -> Result<(), TransferError>
+    {
+        if x.len() != y.len() { return Err(TransferError::LengthMismatch); }
+        for (&a, b) in x.as_slice().iter().zip(y.as_mut_slice()) { *b += alpha * a; }
+        Ok(())
+    }
+}
+
+/// Cross-backend correctness check: odd length, repeated dispatches, signed
+/// inputs, unchanged source and explicit mismatched-length rejection.
+pub fn verify_persistent_compute<B: PersistentCompute>(backend: &B) -> Result<(), TransferError> {
+    const N: usize = 129;
+    let mut x = backend.allocate(N)?;
+    let mut y = backend.allocate(N)?;
+    let short = backend.allocate(1)?;
+    let input: [f32; N] = std::array::from_fn(|i| (i % 17) as f32 - 8.0);
+    let initial: [f32; N] = std::array::from_fn(|i| (i % 5) as f32 * 0.25);
+    let mut expected = initial;
+    backend.upload(&mut x, 0, &input)?;
+    backend.upload(&mut y, 0, &initial)?;
+    for alpha in [2.0, -0.5, 0.0, 1.25] {
+        backend.saxpy_buffer(alpha, &x, &mut y)?;
+        for (&a, b) in input.iter().zip(expected.iter_mut()) { *b += alpha * a; }
+    }
+    if backend.saxpy_buffer(1.0, &short, &mut y) != Err(TransferError::LengthMismatch) {
+        return Err(TransferError::Backend("mismatched kernel length accepted".into()));
+    }
+    let mut actual = [0.0; N];
+    backend.download(&y, 0, &mut actual)?;
+    if actual != expected {
+        return Err(TransferError::Backend("persistent SAXPY result mismatch".into()));
+    }
+    backend.download(&x, 0, &mut actual)?;
+    if actual != input {
+        return Err(TransferError::Backend("persistent SAXPY modified source".into()));
+    }
+    Ok(())
 }
 
 /// Shared smoke protocol for any backend. No timing or hardware claims.
@@ -109,6 +160,24 @@ pub fn verify_transfers<B: BufferBackend>(backend: &B) -> Result<(), TransferErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn persistent_compute_protocol_and_raii() {
+        let budget = Budget::new(4096);
+        verify_persistent_compute(&CpuStorage::new(budget.clone())).unwrap();
+        assert_eq!(budget.used(), 0);
+    }
+    #[test]
+    fn cpu_kernel_requires_no_additional_payload_budget() {
+        let budget = Budget::new(16);
+        let cpu = CpuStorage::new(budget.clone());
+        let mut x = cpu.allocate(2).unwrap();
+        let mut y = cpu.allocate(2).unwrap();
+        cpu.upload(&mut x, 0, &[2.0, -3.0]).unwrap();
+        cpu.saxpy_buffer(2.0, &x, &mut y).unwrap();
+        cpu.saxpy_buffer(-0.5, &x, &mut y).unwrap();
+        assert_eq!(y.as_slice(), &[3.0, -4.5]);
+        assert_eq!(budget.used(), 16);
+    }
     #[test]
     fn shared_protocol_and_raii() {
         let budget = Budget::new(128);

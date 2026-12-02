@@ -1043,3 +1043,33 @@ Stage 18 CI not registered at the latest initial inspection; Stage 19
 new shader, APK and device verification pending. Do not infer performance
 from requested redraw interval. Existing Android v1 remains the only
 physically confirmed GPU demo so far.
+
+## Directional lighting (0.6, Stage 20)
+
+Core lighting::DirectionalLight validates and normalizes a world-space
+toward-light vector and ambient brightness in [0,1]. brightness provides
+a CPU scalar reference for ambient+(1-ambient)*max(dot(N,L),0), not an
+integration into the CPU rasterizer. GPU render_to_target_lit accepts
+Option<DirectionalLight>; the existing render_to_target/render_prepared
+and render_offscreen paths stay unlit. Shader derives a viewer-facing
+geometric normal per triangle from world-position derivatives (two-sided
+flat shading, no authored vertex normals), with ambient fallback for
+degenerate derivatives. Lit models must be finite affine transforms.
+Nonuniform scale is handled by deriving the normal after transformation.
+Applies brightness directly to encoded RGB after existing texture tint;
+not physically linear shading, PBR, shadows, point lights or normal maps.
+Per-draw uniform now 160 bytes in both paths (80 previously); import smoke
+budget test uses DRAW_UNIFORM_BYTES. Mesh/texture resident sizes unchanged.
+Two new core tests and GPU smoke exact front/back quad brightness, lit
+textured cube darkening and budget release. CI archives unlit and lit PPM.
+Android v4 uses directional lighting on the rotating interactive cube.
+Stage 20 has not yet been verified by CI/device.
+
+Stage 18–19 build QA: CI #337 Linux stable 85 core + 18 importer tests,
+Linux Xvfb four presented frames/resize/suspension, Windows desktop build,
+Android ARM64 GPU APK and native adapters passed; macOS queued. APK v3
+0.6-interactive-hud, 8221122 bytes, SHA-256
+74bbe32a20f19861578e1ddc66e5d065d2e50b6c4147a20e6876dfd800358c21,
+[artifact 15631131567](https://github.com/RayZenGreallyzzz/OE/actions/runs/46923590828/artifacts/15631131567).
+v2/v3 signatures verified in CI; archive integrity checked on extraction.
+Physical gesture/HUD validation remains pending.

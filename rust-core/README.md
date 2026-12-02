@@ -634,3 +634,33 @@ unchanged source, mismatch rejection and budget release. Two CPU tests
 and extended software Vulkan smoke added. Stage 4 CI #163 passed all nine
 jobs, 74 core tests and 2 FFI tests; Stage 5 is independently unverified.
 No hardware speedup measurement, graphics pipeline or GPU tensor matmul yet.
+
+## Matrix Compute (0.6, Stage 6)
+
+MatrixCompute — отдельное расширение BufferBackend: matmul_buffer(shape,
+A, B, C), где MatmulShape {m,k,n} задаёт A[m,k] × B[k,n] = C[m,n].
+Непрерывные row-major f32; все размеры положительны, длины точные.
+C перезаписывается, A/B сохраняются. Проверяются переполнения размеров,
+владельцы GPU-буферов, device limits и 16-byte uniform budget.
+CPU reference и WGSL kernel (8x8 workgroup, один invocation на элемент C)
+работают на постоянных буферах; результат можно передать следующему
+kernel без промежуточной передачи на CPU. Синхронное выполнение, без
+tiling/shared-memory оптимизаций, SIMD, batching или аппаратных замеров.
+Не менять соглашение существующего column-major Mat4: этот API использует
+отдельное row-major представление.
+
+Три CPU-теста и расширенный software Vulkan smoke: 9x7 × 7x11,
+последующая 9x11 × 11x7, проверка точных малых целочисленных значений,
+неизменности входов, размеров и бюджета. Для произвольных f32 возможны
+различия округления. На ошибке после dispatch rollback не гарантируется.
+
+```sh
+cargo run --release --manifest-path rust-core/adapters/gpu/Cargo.toml --example matrix_benchmark -- --software
+```
+
+Benchmark: 128x96 × 96x160, один прогрев, 11 повторов, median wall-clock
+upload, kernel (включая submit/wait), download и total отдельно; выделение
+основных буферов и сравнение результата вне замера. --smoke: 9x7 × 7x11,
+3 повтора. CI сохраняет matrix-benchmark-software-linux CSV. Сравнение CPU
+reference и программного wgpu не является сравнением физических CPU/GPU.
+Новый Stage 6 CI ещё не подтверждён.

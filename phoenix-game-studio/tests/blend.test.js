@@ -13,4 +13,5 @@ const erase=E.blendDab(m,5,5,3,0,1,0,new Map(),true);assert(Object.keys(m.blend)
 const legacy=E.makeMap();legacy.version=1;delete legacy.blend;E.validate(legacy);assert.equal(legacy.version,2);assert.deepEqual(legacy.blend,{});
 for(let i=0;i<1000;i++){const a=E.combineWeights([0,255],[i%20,255],i/999),b=E.combineWeights(a,[19,255],.33);assert.equal(b.filter((_,j)=>j%2===1).reduce((a,b)=>a+b,0),255)}
 const micro=E.makeMap(24,24,'iso',.05);assert(E.blendDab(micro,1.5,1.5,1,2,1,0,new Map()).length>0);assert.equal(E.blendDab(micro,1,1,.01,2,1,0,new Map()).length,0);
+const boundary=E.makeMap();boundary.terrain[1]=2;assert.deepEqual(E.blendSample(boundary,.99,.5),[0,255]);assert.deepEqual(E.blendSample(boundary,1.01,.5),[2,255]);assert.equal(E.blendDab(boundary,10,10,2,0,1,0,new Map()).length,0);
 const bad=E.makeMap();bad.blend[0]=[0,254];assert.throws(()=>E.validate(bad));console.log('Blend tests passed: migration, normalization, gesture, undo/redo, edge invalidation, erase, collision independence, round-trip, micro brush');

@@ -53,13 +53,18 @@ pub fn tab(ui:&mut Ui,title:&str,sub:&str,icon:Icon,width:f32,active:bool,accent
     let inner=r.shrink(3.);
     p.add(Shape::closed_line(cut(inner,6.),Stroke::new(1.,Color32::from_rgb(40,43,54))));
     p.line_segment([r.left_top()+Vec2::new(9.,1.),r.right_top()-Vec2::new(5.,-1.)],Stroke::new(1.,if active{accent}else{EDGE}));
-    icons::paint(p,Rect::from_center_size(r.left_center()+Vec2::new(20.,0.),Vec2::splat(23.)),icon,accent);
-    let label=r.left_top()+Vec2::new(37.,7.);
     let text_painter=p.with_clip_rect(r.shrink(3.));
-    text_painter.text(label,Align2::LEFT_TOP,title,FontId::proportional(12.),TEXT);
-    text_painter.text(label+Vec2::new(0.,17.),Align2::LEFT_TOP,sub,FontId::proportional(10.),if active{accent}else{MUTED});
+    if width<125.{
+        icons::paint(p,Rect::from_center_size(r.center_top()+Vec2::new(0.,14.),Vec2::splat(20.)),icon,accent);
+        text_painter.text(r.center_bottom()-Vec2::new(0.,10.),Align2::CENTER_CENTER,title,FontId::proportional(10.5),TEXT);
+    }else{
+        icons::paint(p,Rect::from_center_size(r.left_center()+Vec2::new(20.,0.),Vec2::splat(23.)),icon,accent);
+        let label=r.left_top()+Vec2::new(37.,7.);
+        text_painter.text(label,Align2::LEFT_TOP,title,FontId::proportional(12.),TEXT);
+        text_painter.text(label+Vec2::new(0.,17.),Align2::LEFT_TOP,sub,FontId::proportional(10.),if active{accent}else{MUTED});
+    }
     if active{p.line_segment([r.left_bottom()+Vec2::new(8.,-3.),r.right_bottom()-Vec2::new(12.,3.)],Stroke::new(2.,accent));}
-    response.on_hover_text(title)
+    response.on_hover_text(format!("{title} / {sub}"))
 }
 pub fn title(ui:&mut Ui,label:&str,accent:Color32){
     let (r,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),27.),Sense::hover());
@@ -118,18 +123,19 @@ pub fn ornament(ui:&mut Ui,accent:Color32){
         if right-5.>=x+6.{p.line_segment([Pos2::new(right-5.,r.bottom()),Pos2::new(right,r.top())],Stroke::new(2.,accent));}
     }
 }
-pub fn asset_card(ui:&mut Ui,label:&str,detail:&str,icon:Icon,texture:Option<egui::TextureId>,accent:Color32,selected:bool)->Response{
-    let (r,response)=ui.allocate_exact_size(Vec2::new(105.,88.),Sense::click());
+pub fn asset_card(ui:&mut Ui,label:&str,detail:&str,icon:Icon,texture:Option<egui::TextureId>,accent:Color32,selected:bool,compact:bool)->Response{
+    let height=if compact{64.}else{88.};
+    let (r,response)=ui.allocate_exact_size(Vec2::new(105.,height),Sense::click());
     let p=ui.painter();
     p.add(Shape::convex_polygon(cut(r,6.),BG,Stroke::new(if selected{2.}else{1.},if selected||response.hovered(){accent}else{EDGE})));
-    let preview=Rect::from_min_max(r.min+Vec2::new(5.,5.),Pos2::new(r.right()-5.,r.top()+53.));
+    let preview=Rect::from_min_max(r.min+Vec2::new(5.,5.),Pos2::new(r.right()-5.,r.top()+if compact{39.}else{53.}));
     p.rect_filled(preview,2.,PANEL);
     if let Some(id)=texture{
         let image=Rect::from_center_size(preview.center(),Vec2::new(preview.height()*1.5,preview.height()));
         p.image(id,image,Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.)),Color32::WHITE);
-    }else{icons::paint(p,Rect::from_center_size(preview.center(),Vec2::splat(38.)),icon,accent);}
-    p.with_clip_rect(r.shrink(3.)).text(r.center_top()+Vec2::new(0.,61.),Align2::CENTER_CENTER,label,FontId::proportional(11.),TEXT);
-    p.with_clip_rect(r.shrink(3.)).text(r.center_top()+Vec2::new(0.,76.),Align2::CENTER_CENTER,detail,FontId::proportional(9.),MUTED);
+    }else{icons::paint(p,Rect::from_center_size(preview.center(),Vec2::splat(if compact{28.}else{38.})),icon,accent);}
+    p.with_clip_rect(r.shrink(3.)).text(r.center_top()+Vec2::new(0.,if compact{46.}else{61.}),Align2::CENTER_CENTER,label,FontId::proportional(11.),TEXT);
+    p.with_clip_rect(r.shrink(3.)).text(r.center_top()+Vec2::new(0.,if compact{57.}else{76.}),Align2::CENTER_CENTER,detail,FontId::proportional(9.),MUTED);
     response.on_hover_text(format!("{label}\n{detail}"))
 }
 

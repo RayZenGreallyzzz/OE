@@ -600,3 +600,37 @@ Vulkan software smoke (включая бюджет и чужие GPU handles).
 Пока нет persistent-buffer kernels, GPU render pipeline, index/byte
 buffers, асинхронных transfers или автоматической миграции CPU/GPU.
 Прежний SAXPY ещё использует временные буферы. Новый CI не подтверждён.
+
+## Persistent Compute (0.6, Stage 5)
+
+PersistentCompute extends BufferBackend with saxpy_buffer(alpha, x, y):
+y[i] += alpha * x[i] on equally sized existing f32 buffers. CPU operates
+on FloatBuffer directly; GPU reuses the existing WGSL SAXPY pipeline and
+binds the existing storage buffers. No intermediate host upload or readback
+is needed between calls. Each GPU call still creates a 16-byte uniform,
+bind group and command encoder, submits work and waits for completion.
+This is synchronous compute, not a command graph or asynchronous batching.
+The logical budget accounts for the uniform while dispatch is in flight;
+driver overhead is excluded. Foreign GPU handles, unequal lengths,
+device limits and insufficient budget are rejected before dispatch.
+Device failures after dispatch do not guarantee rollback. Floating-point
+results may differ across hardware for non-exact inputs.
+
+```rust
+use oe_core::{budget::Budget, device_buffer::{BufferBackend, CpuStorage, PersistentCompute}};
+let storage = CpuStorage::new(Budget::new(4096));
+let mut x = storage.allocate(4).unwrap();
+let mut y = storage.allocate(4).unwrap();
+storage.upload(&mut x, 0, &[1.0, 2.0, 3.0, 4.0]).unwrap();
+storage.saxpy_buffer(2.0, &x, &mut y).unwrap();
+storage.saxpy_buffer(-0.5, &x, &mut y).unwrap();
+let mut result = [0.0; 4];
+storage.download(&y, 0, &mut result).unwrap();
+assert_eq!(result, [1.5, 3.0, 4.5, 6.0]);
+```
+
+Shared correctness protocol checks 129 elements, four consecutive dispatches,
+unchanged source, mismatch rejection and budget release. Two CPU tests
+and extended software Vulkan smoke added. Stage 4 CI #163 passed all nine
+jobs, 74 core tests and 2 FFI tests; Stage 5 is independently unverified.
+No hardware speedup measurement, graphics pipeline or GPU tensor matmul yet.

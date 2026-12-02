@@ -1,0 +1,17 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.phoenix.studio'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.phoenix.studio'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0'
+        manifestPlaceholders = [phoenixIcon: file('src/main/res/mipmap-anydpi-v26/ic_phoenix_launcher.xml').exists() ? '@mipmap/ic_phoenix_launcher' : '@drawable/ic_phoenix']
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

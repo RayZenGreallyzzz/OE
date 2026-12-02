@@ -664,3 +664,35 @@ upload, kernel (включая submit/wait), download и total отдельно;
 3 повтора. CI сохраняет matrix-benchmark-software-linux CSV. Сравнение CPU
 reference и программного wgpu не является сравнением физических CPU/GPU.
 Новый Stage 6 CI ещё не подтверждён.
+
+## GPU Graphics Pipeline (0.6, Stage 7)
+
+`oe_gpu::Gpu::render_offscreen` принимает Assets, извлечённый список Draw,
+view-projection Mat4, размер и цвет фона. Отдельный graphics.rs и WGSL
+flat_render.wgsl реализуют indexed triangle list, column-major MVP,
+RGBA8Unorm color attachment, Depth32Float, depth compare Less, без culling.
+Результат — RenderedImage с плотно упакованным RGBA и резервом Budget.
+Валидация до dispatch: размеры 1..min(4096,device limit), предел числа
+Draw/треугольников, наличие mesh/material, конечная MVP, размеры буферов,
+бюджет. Текстурированные и полупрозрачные материалы явно отклоняются.
+Бюджет учитывает запрошенные байты color/depth/readback (с 256-byte pitch),
+выходной массив, vertex/index/uniform и временную упаковку позиций;
+не учитывает служебные структуры и память драйвера. Синхронный readback
+удаляет padding строк. Pipeline и mesh buffers создаются на кадр;
+это reference renderer, не готовый realtime renderer. Нет swapchain,
+текстур, света, PBR, теней, blending, persistent mesh cache, Android GPU
+integration. Вызов вне UI. Прежний software renderer не меняется.
+
+```sh
+cargo run --manifest-path rust-core/adapters/gpu/Cargo.toml --example render_smoke -- --software gpu-scene.ppm
+```
+
+CI проверяет цвет центрального пикселя перекрывающихся quad в обоих
+порядках Draw, фон, odd-width 129x97, лимиты/бюджет и видимую геометрию
+куба. PPM публикуется как gpu-scene-software-linux. Новый код не проверен.
+
+Stage 6 CI #187: 79 core tests, 2 FFI tests, Linux/Windows и ARM64/JNI,
+software Vulkan успешно; macOS pending при фиксации. Матрицы 128x96 ×
+96x160, 11 repeats: CPU median total 1.587628 ms; llvmpipe 2.674269 ms.
+Это software backend, не сравнение физических CPU/GPU.
+[CSV artifact](https://github.com/RayZenGreallyzzz/OE/actions/runs/46895148179/artifacts/15612150940).

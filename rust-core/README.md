@@ -1145,3 +1145,23 @@ APK v4 artifact 15636021155 extracted (8225218 bytes, SHA-256
 archive and APK ZIP integrity checked. Actual 129x97 unlit/lit PPMs from
 artifact 15636935063 extracted and decoded. Physical v4 lighting check,
 Stage 20 QA extension and Stage 21–23 CI remain pending.
+
+## Physics playground (0.6, Stage 24)
+
+Shared playground::Playground builds 12 spheres with three colors, varying
+radii/masses, and a visual floor. UV sphere mesh is fixed at 273 vertices,
+440 triangles; all spheres share one resident mesh. The world uses the
+spatial solver, 10 ms steps, at most eight steps per frame and four solver
+passes (264 sweep/narrow checks each per step). Every 700 successful steps
+restarts the demo; the physical ground is infinite, visual floor finite.
+No side walls or user forces. Scene state is independent of the renderer.
+Android v5 starts in physics mode, drag orbits camera, pinch changes camera
+distance; tap FPS panel to switch to the existing lit cube and back.
+Switch/focus/resize resets gesture and fixed-step accumulator; scene
+recreated after suspension. Physics pauses while cube mode is active.
+Logcat prints physics work/contact counts and existing FPS/work metrics.
+The three core tests check sphere mesh, simulation/restart and catch-up.
+GPU physics_scene smoke uses the same scene and archives initial and
+post-200-step frames, checks actual visible color and changes, collision
+counts and logical budget release. New code/CI/APK not confirmed. Earlier
+Stage 20 initial CI passed; Stage 21–23 runs not available at inspection.

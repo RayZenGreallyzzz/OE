@@ -142,7 +142,9 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 18: core OrbitInput (2 bounded contacts, drag quaternion, pinch distance clamp, idle rotation, cancel/reset), FrameMeter (successful present cadence and mean/max synchronous work), 5 tests. Android v2 touch integration, focus/resize cancellation, logcat telemetry. New CI/device verification pending; no HUD, no asynchronous render scheduling.
 - [ ] Confirm Stage 18 gesture tests and Android touch interaction; initial CI lookup returned no registered runs.
 - [x] Stage 19: bounded HudText bitmap glyphs (144-byte uniform), GPU surface-only overlay, optional present_with_hud, Android v3 FPS/mean work ms display, desktop smoke exercises overlay, two encoding tests. No new dependencies. CI/device verification pending.
-- [ ] Confirm Stage 18–19, obtain interactive HUD APK, verify gestures and displayed metrics on device; then directional lighting, general input actions and asynchronous scheduling.
+- [x] Stage 18–19 build QA: [CI #337](https://github.com/RayZenGreallyzzz/OE/actions/runs/46923590828), Linux stable 85 core + 18 importer tests, native adapters, Linux Xvfb presentation, Windows desktop build, Android ARM64 GPU APK success, macOS queued. [Interactive HUD APK v3](https://github.com/RayZenGreallyzzz/OE/actions/runs/46923590828/artifacts/15631131567), 8221122 bytes, SHA-256 74bbe32a20f19861578e1ddc66e5d065d2e50b6c4147a20e6876dfd800358c21. Device gesture/HUD test pending.
+- [x] Stage 20: validated DirectionalLight, GPU optional ambient+Lambert diffuse with viewer-facing world-space geometric normals, 160-byte draw uniform, unlit compatibility path, Android v4 lighting, two core tests and lit GPU scene regression/artifact. CPU scalar reference only, no CPU raster integration/PBR/shadows. New CI unverified.
+- [ ] Confirm Stage 20, compare lit/unlit artifact and get v4 APK; test gestures/HUD/lighting on Android; then general input actions and asynchronous scheduling.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 

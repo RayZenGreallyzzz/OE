@@ -1,9 +1,9 @@
 //! Reference offscreen GPU renderer: indexed opaque textured meshes and depth.
-//! Synchronous, no surface, lighting, residency or presentation yet.
+//! Synchronous; explicit resident snapshots, no surface or lighting yet.
 use super::{Gpu, transfer_backend};
-use oe_core::{assets::Assets, budget::Reservation, device_buffer::TransferError,
-    math::Mat4, render::Draw};
-use std::sync::mpsc;
+use oe_core::{assets::{Assets,Material,TextureId}, budget::Reservation, device_buffer::TransferError,
+    math::Mat4, render::{Draw,MeshId,MaterialId}};
+use std::{collections::{HashMap,HashSet},sync::{mpsc,Arc}};
 
 #[derive(Debug, Clone, Copy)]
 pub struct RenderLimits { pub max_draws: usize, pub max_triangles: usize }
@@ -30,96 +30,101 @@ fn mul(a: usize, b: usize) -> Result<usize, TransferError> {
 }
 fn finite(m: Mat4) -> bool { m.cols.iter().flatten().all(|v| v.is_finite()) }
 
-struct Prepared {
+struct ResidentMesh {
     vertex: wgpu::Buffer,
     index: wgpu::Buffer,
-    _uniform: wgpu::Buffer,
-    _texture: wgpu::Texture,
-    _texture_view: wgpu::TextureView,
-    bind: wgpu::BindGroup,
     indices: u32,
+}
+struct ResidentTexture {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+/// Immutable, explicitly uploaded snapshot of the resources used by a draw list.
+/// Host must rebuild it to observe asset changes. IDs are local to this snapshot.
+/// Dropping it releases its logical budget; no automatic eviction.
+pub struct GraphicsResources {
+    owner: Arc<()>,
+    pipeline: wgpu::RenderPipeline,
+    meshes: HashMap<MeshId,ResidentMesh>,
+    materials: HashMap<MaterialId,Material>,
+    textures: HashMap<Option<TextureId>,ResidentTexture>,
+    bytes: usize,
+    _reservation: Reservation,
+}
+impl GraphicsResources {
+    pub fn mesh_count(&self) -> usize { self.meshes.len() }
+    pub fn material_count(&self) -> usize { self.materials.len() }
+    /// Includes a shared white texture for untextured materials, if used.
+    pub fn texture_count(&self) -> usize { self.textures.len() }
+    pub fn resident_bytes(&self) -> usize { self.bytes }
+}
+
+struct Prepared<'a> {
+    mesh: &'a ResidentMesh,
+    _uniform: wgpu::Buffer,
+    bind: wgpu::BindGroup,
 }
 
 impl Gpu {
-    /// Draw the existing engine's extracted Draw list, using column-major MVP.
-    /// Supports opaque RGBA8 textures, nearest texel lookup and material tint.
-    /// Rejects nonopaque material/texture alpha; no blending or alpha test.
-    /// Budget covers logical color/depth/staging/returned bytes and per-draw
-    /// vertex/index/uniform/texture payloads plus vertex packing and texture
-    /// upload staging payload. Driver overhead excluded.
-    pub fn render_offscreen(&self, assets: &Assets, draws: &[Draw], vp: Mat4,
-        width: u32, height: u32, clear: [u8;4], limits: RenderLimits)
-        -> Result<RenderedImage, TransferError>
+    /// Upload each distinct mesh and texture once, retaining the pipeline.
+    /// The selected materials and assets are immutable snapshots, independent
+    /// of subsequent host Assets changes. All logical checks precede upload.
+    pub fn prepare_graphics(&self, assets: &Assets, draws: &[Draw], limits: RenderLimits)
+        -> Result<GraphicsResources, TransferError>
     {
+        if draws.len() > limits.max_draws { return Err(invalid("draw limit exceeded")); }
         let device_limits = self.device.limits();
-        let dim_limit = device_limits.max_texture_dimension_2d.min(4096);
-        if width == 0 || height == 0 || width > dim_limit || height > dim_limit {
-            return Err(TransferError::DeviceLimit);
-        }
-        if draws.len() > limits.max_draws || !finite(vp) {
-            return Err(invalid("draw limit or invalid camera matrix"));
-        }
-        let row = mul(width as usize,4)?;
-        let pitch = mul(add(row,255)? / 256,256)?;
-        let image_bytes = mul(row,height as usize)?;
-        let staging_bytes = mul(pitch,height as usize)?;
-        if staging_bytes as u64 > device_limits.max_buffer_size {
-            return Err(TransferError::DeviceLimit);
-        }
-        let mut working = add(mul(image_bytes,2)?,staging_bytes)?;
+        let mut mesh_ids = HashSet::new();
+        let mut materials = HashMap::new();
+        let mut texture_ids = HashSet::new();
+        mesh_ids.try_reserve(draws.len()).map_err(transfer_backend)?;
+        materials.try_reserve(draws.len()).map_err(transfer_backend)?;
+        texture_ids.try_reserve(draws.len()).map_err(transfer_backend)?;
+        let mut resident = 0usize;
+        let mut staging = 0usize;
         let mut triangles = 0usize;
         for draw in draws {
             let mesh = assets.mesh(draw.mesh).ok_or_else(||invalid("missing mesh"))?;
-            let material = assets.material(draw.material).ok_or_else(||invalid("missing material"))?;
-            if material.color[3] != 255 {
-                return Err(invalid("opaque renderer does not support material alpha"));
-            }
-            let (texture_bytes,texture_staging) = if let Some(id) = material.texture {
-                let texture = assets.texture(id).ok_or_else(||invalid("missing texture"))?;
-                if texture.width() > device_limits.max_texture_dimension_2d
-                    || texture.height() > device_limits.max_texture_dimension_2d {
-                    return Err(TransferError::DeviceLimit);
-                }
-                if texture.rgba().chunks_exact(4).any(|p|p[3]!=255) {
-                    return Err(invalid("opaque renderer does not support texture alpha"));
-                }
-                let texture_row = mul(texture.width() as usize,4)?;
-                let texture_pitch = mul(add(texture_row,255)? / 256,256)?;
-                let staging = mul(texture_pitch,texture.height() as usize)?;
-                (texture.rgba().len(),staging)
-            } else { (4,256) };
-            if !finite(vp * draw.model) { return Err(invalid("invalid MVP")); }
+            let material = *assets.material(draw.material).ok_or_else(||invalid("missing material"))?;
             triangles = add(triangles,mesh.indices().len()/3)?;
             if triangles > limits.max_triangles { return Err(invalid("triangle limit exceeded")); }
-            u32::try_from(mesh.indices().len()).map_err(|_|TransferError::DeviceLimit)?;
-            let vb = mul(mesh.vertices().len(),20)?;
-            let ib = mul(mesh.indices().len(),4)?;
-            if vb as u64 > device_limits.max_buffer_size || ib as u64 > device_limits.max_buffer_size {
-                return Err(TransferError::DeviceLimit);
+            if mesh_ids.insert(draw.mesh) {
+                u32::try_from(mesh.indices().len()).map_err(|_|TransferError::DeviceLimit)?;
+                let vb=mul(mesh.vertices().len(),20)?;
+                let ib=mul(mesh.indices().len(),4)?;
+                if vb as u64 > device_limits.max_buffer_size || ib as u64 > device_limits.max_buffer_size {
+                    return Err(TransferError::DeviceLimit);
+                }
+                resident=add(resident,add(vb,ib)?)?;
+                staging=add(staging,vb)?;
             }
-            working = add(working, add(add(add(mul(vb,2)?,ib)?,80)?,add(texture_bytes,texture_staging)?)?)?;
+            if material.color[3]!=255 { return Err(invalid("opaque renderer does not support material alpha")); }
+            materials.insert(draw.material,material);
+            if texture_ids.insert(material.texture) {
+                let (bytes,upload) = if let Some(id)=material.texture {
+                    let t=assets.texture(id).ok_or_else(||invalid("missing texture"))?;
+                    if t.width()>device_limits.max_texture_dimension_2d || t.height()>device_limits.max_texture_dimension_2d {
+                        return Err(TransferError::DeviceLimit);
+                    }
+                    if t.rgba().chunks_exact(4).any(|p|p[3]!=255) {
+                        return Err(invalid("opaque renderer does not support texture alpha"));
+                    }
+                    let pitch=mul(add(mul(t.width() as usize,4)?,255)?/256,256)?;
+                    (t.rgba().len(),mul(pitch,t.height() as usize)?)
+                } else {(4,256)};
+                resident=add(resident,bytes)?;
+                staging=add(staging,upload)?;
+            }
         }
-        let output_reservation = self.budget.reserve(image_bytes).map_err(TransferError::Budget)?;
-        let _working = self.budget.reserve(working).map_err(TransferError::Budget)?;
-        let mut rgba = Vec::new();
-        rgba.try_reserve_exact(image_bytes).map_err(|_|TransferError::Host(oe_core::buffer::BufferError::Allocation))?;
-        rgba.resize(image_bytes,0);
-        self.transfer_scope(|| {
-            use wgpu::{BufferUsages as B, TextureUsages as T};
+        let reservation=self.budget.reserve(resident).map_err(TransferError::Budget)?;
+        let _staging=self.budget.reserve(staging).map_err(TransferError::Budget)?;
+        let mut meshes=HashMap::new();
+        let mut textures=HashMap::new();
+        meshes.try_reserve(mesh_ids.len()).map_err(transfer_backend)?;
+        textures.try_reserve(texture_ids.len()).map_err(transfer_backend)?;
+        let pipeline=self.transfer_scope(|| {
+            use wgpu::{BufferUsages as B,TextureUsages as T};
             use wgpu::util::DeviceExt;
-            let extent = wgpu::Extent3d { width,height,depth_or_array_layers:1 };
-            let color = self.device.create_texture(&wgpu::TextureDescriptor {
-                label:Some("oe offscreen color"),size:extent,mip_level_count:1,sample_count:1,
-                dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,
-                usage:T::RENDER_ATTACHMENT|T::COPY_SRC,view_formats:&[],
-            });
-            let depth = self.device.create_texture(&wgpu::TextureDescriptor {
-                label:Some("oe offscreen depth"),size:extent,mip_level_count:1,sample_count:1,
-                dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Depth32Float,
-                usage:T::RENDER_ATTACHMENT,view_formats:&[],
-            });
-            let color_view = color.create_view(&Default::default());
-            let depth_view = depth.create_view(&Default::default());
             let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label:Some("oe flat shader"),source:wgpu::ShaderSource::Wgsl(include_str!("flat_render.wgsl").into()),
             });
@@ -142,37 +147,27 @@ impl Gpu {
                         blend:None,write_mask:wgpu::ColorWrites::ALL})
                 ]}),multiview:None,
             });
-            let layout = pipeline.get_bind_group_layout(0);
-            let mut prepared = Vec::new();
-            prepared.try_reserve_exact(draws.len()).map_err(transfer_backend)?;
-            for draw in draws {
-                let mesh = assets.mesh(draw.mesh).expect("preflight mesh");
-                let material = assets.material(draw.material).expect("preflight material");
-                let mut positions = Vec::<[f32;5]>::new();
-                positions.try_reserve_exact(mesh.vertices().len()).map_err(transfer_backend)?;
-                positions.extend(mesh.vertices().iter().map(|v|[v.position.x,v.position.y,v.position.z,v.uv.x,v.uv.y]));
-                let vertex = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label:Some("oe positions"),contents:bytemuck::cast_slice(&positions),usage:B::VERTEX,
+            for id in mesh_ids {
+                let mesh=assets.mesh(id).expect("preflight mesh");
+                let mut vertices=Vec::<[f32;5]>::new();
+                vertices.try_reserve_exact(mesh.vertices().len()).map_err(transfer_backend)?;
+                vertices.extend(mesh.vertices().iter().map(|v|[v.position.x,v.position.y,v.position.z,v.uv.x,v.uv.y]));
+                let vertex=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label:Some("oe resident vertices"),contents:bytemuck::cast_slice(&vertices),usage:B::VERTEX,
                 });
-                let index = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label:Some("oe indices"),contents:bytemuck::cast_slice(mesh.indices()),usage:B::INDEX,
+                let index=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label:Some("oe resident indices"),contents:bytemuck::cast_slice(mesh.indices()),usage:B::INDEX,
                 });
-                let mut params = [0.0f32;20];
-                for (i,v) in (vp*draw.model).cols.iter().flatten().enumerate() { params[i] = *v; }
-                for (i,v) in material.color.iter().enumerate() { params[16+i] = *v as f32/255.0; }
-                let uniform = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label:Some("oe draw uniform"),contents:bytemuck::cast_slice(&params),usage:B::UNIFORM,
-                });
-                let (tw,th,texels) = match material.texture {
-                    Some(id) => {
-                        let t = assets.texture(id).expect("preflight texture");
-                        (t.width(),t.height(),t.rgba())
-                    }
-                    None => (1,1,&[255u8;4][..]),
+                meshes.insert(id,ResidentMesh {vertex,index,indices:mesh.indices().len() as u32});
+            }
+            for id in texture_ids {
+                let (tw,th,texels)=match id {
+                    Some(id)=>{let t=assets.texture(id).expect("preflight texture");(t.width(),t.height(),t.rgba())}
+                    None=>(1,1,&[255u8;4][..]),
                 };
-                let extent = wgpu::Extent3d {width:tw,height:th,depth_or_array_layers:1};
-                let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                    label:Some("oe material texture"),size:extent,mip_level_count:1,sample_count:1,
+                let extent=wgpu::Extent3d {width:tw,height:th,depth_or_array_layers:1};
+                let texture=self.device.create_texture(&wgpu::TextureDescriptor {
+                    label:Some("oe resident texture"),size:extent,mip_level_count:1,sample_count:1,
                     dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,
                     usage:T::TEXTURE_BINDING|T::COPY_DST,view_formats:&[],
                 });
@@ -180,16 +175,92 @@ impl Gpu {
                     wgpu::ImageCopyTexture {texture:&texture,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
                     texels,wgpu::ImageDataLayout {offset:0,bytes_per_row:Some(tw*4),rows_per_image:Some(th)},extent,
                 );
-                let texture_view = texture.create_view(&Default::default());
-                let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label:Some("oe draw bindings"),layout:&layout,
-                    entries:&[
+                let view=texture.create_view(&Default::default());
+                textures.insert(id,ResidentTexture {_texture:texture,view});
+            }
+            self.queue.submit(std::iter::empty());
+            self.device.poll(wgpu::Maintain::Wait);
+            Ok(pipeline)
+        })?;
+        Ok(GraphicsResources {owner:self.owner.clone(),pipeline,meshes,materials,textures,bytes:resident,_reservation:reservation})
+    }
+
+    /// Compatibility API: prepares a temporary snapshot for one frame.
+    pub fn render_offscreen(&self, assets: &Assets, draws: &[Draw], vp: Mat4,
+        width: u32, height: u32, clear: [u8;4], limits: RenderLimits)
+        -> Result<RenderedImage, TransferError>
+    {
+        let resources=self.prepare_graphics(assets,draws,limits)?;
+        self.render_prepared(&resources,draws,vp,width,height,clear,limits)
+    }
+
+    /// Render using existing GPU geometry, textures and pipeline.
+    /// Transforms may change; all mesh/material IDs must exist in the snapshot.
+    /// Per-frame uniform, color/depth and readback allocations remain.
+    pub fn render_prepared(&self, resources: &GraphicsResources, draws: &[Draw], vp: Mat4,
+        width: u32, height: u32, clear: [u8;4], limits: RenderLimits)
+        -> Result<RenderedImage, TransferError>
+    {
+        if !Arc::ptr_eq(&self.owner,&resources.owner) { return Err(TransferError::ForeignBuffer); }
+        let device_limits=self.device.limits();
+        let dim_limit=device_limits.max_texture_dimension_2d.min(4096);
+        if width==0 || height==0 || width>dim_limit || height>dim_limit { return Err(TransferError::DeviceLimit); }
+        if draws.len()>limits.max_draws || !finite(vp) { return Err(invalid("draw limit or invalid camera matrix")); }
+        let row=mul(width as usize,4)?;
+        let pitch=mul(add(row,255)?/256,256)?;
+        let image_bytes=mul(row,height as usize)?;
+        let staging_bytes=mul(pitch,height as usize)?;
+        if staging_bytes as u64>device_limits.max_buffer_size { return Err(TransferError::DeviceLimit); }
+        let working=add(add(mul(image_bytes,2)?,staging_bytes)?,mul(draws.len(),80)?)?;
+        let mut triangles=0usize;
+        for draw in draws {
+            let mesh=resources.meshes.get(&draw.mesh).ok_or_else(||invalid("mesh absent from snapshot"))?;
+            if !resources.materials.contains_key(&draw.material) { return Err(invalid("material absent from snapshot")); }
+            if !finite(vp*draw.model) { return Err(invalid("invalid MVP")); }
+            triangles=add(triangles,mesh.indices as usize/3)?;
+            if triangles>limits.max_triangles { return Err(invalid("triangle limit exceeded")); }
+        }
+        let output_reservation=self.budget.reserve(image_bytes).map_err(TransferError::Budget)?;
+        let _working=self.budget.reserve(working).map_err(TransferError::Budget)?;
+        let mut rgba=Vec::new();
+        rgba.try_reserve_exact(image_bytes).map_err(transfer_backend)?;
+        rgba.resize(image_bytes,0);
+        self.transfer_scope(|| {
+            use wgpu::{BufferUsages as B,TextureUsages as T};
+            use wgpu::util::DeviceExt;
+            let extent = wgpu::Extent3d { width,height,depth_or_array_layers:1 };
+            let color = self.device.create_texture(&wgpu::TextureDescriptor {
+                label:Some("oe offscreen color"),size:extent,mip_level_count:1,sample_count:1,
+                dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,
+                usage:T::RENDER_ATTACHMENT|T::COPY_SRC,view_formats:&[],
+            });
+            let depth = self.device.create_texture(&wgpu::TextureDescriptor {
+                label:Some("oe offscreen depth"),size:extent,mip_level_count:1,sample_count:1,
+                dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Depth32Float,
+                usage:T::RENDER_ATTACHMENT,view_formats:&[],
+            });
+            let color_view = color.create_view(&Default::default());
+            let depth_view = depth.create_view(&Default::default());
+            let layout=resources.pipeline.get_bind_group_layout(0);
+            let mut prepared=Vec::new();
+            prepared.try_reserve_exact(draws.len()).map_err(transfer_backend)?;
+            for draw in draws {
+                let mesh=resources.meshes.get(&draw.mesh).expect("preflight mesh");
+                let material=resources.materials.get(&draw.material).expect("preflight material");
+                let texture=resources.textures.get(&material.texture).expect("snapshot texture");
+                let mut params=[0.0f32;20];
+                for (i,v) in (vp*draw.model).cols.iter().flatten().enumerate() {params[i]=*v;}
+                for (i,v) in material.color.iter().enumerate() {params[16+i]=*v as f32/255.0;}
+                let uniform=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label:Some("oe draw uniform"),contents:bytemuck::cast_slice(&params),usage:B::UNIFORM,
+                });
+                let bind=self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label:Some("oe draw bindings"),layout:&layout,entries:&[
                         wgpu::BindGroupEntry {binding:0,resource:uniform.as_entire_binding()},
-                        wgpu::BindGroupEntry {binding:1,resource:wgpu::BindingResource::TextureView(&texture_view)},
+                        wgpu::BindGroupEntry {binding:1,resource:wgpu::BindingResource::TextureView(&texture.view)},
                     ],
                 });
-                prepared.push(Prepared {vertex,index,_uniform:uniform,_texture:texture,
-                    _texture_view:texture_view,bind,indices:mesh.indices().len() as u32});
+                prepared.push(Prepared {mesh,_uniform:uniform,bind});
             }
             let read = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label:Some("oe offscreen readback"),size:staging_bytes as u64,
@@ -209,12 +280,12 @@ impl Gpu {
                         stencil_ops:None,
                     }),timestamp_writes:None,occlusion_query_set:None,
                 });
-                pass.set_pipeline(&pipeline);
+                pass.set_pipeline(&resources.pipeline);
                 for p in &prepared {
                     pass.set_bind_group(0,&p.bind,&[]);
-                    pass.set_vertex_buffer(0,p.vertex.slice(..));
-                    pass.set_index_buffer(p.index.slice(..),wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..p.indices,0,0..1);
+                    pass.set_vertex_buffer(0,p.mesh.vertex.slice(..));
+                    pass.set_index_buffer(p.mesh.index.slice(..),wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..p.mesh.indices,0,0..1);
                 }
             }
             enc.copy_texture_to_buffer(

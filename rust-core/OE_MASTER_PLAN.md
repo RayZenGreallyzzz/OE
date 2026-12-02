@@ -266,3 +266,28 @@ plus profile/layout/visibility test. Android APK versionCode 2
 with approved concept yet. Next: device launch/rotation/focus feedback,
 measured CPU/RAM/frame times, better tablet artwork/layout, then GPU viewport
 and file/project workflow. Core/old editor/main untouched.
+
+## UI-02.5 — English / Русский localization
+
+User requested explicit English/Russian selection on all Studio hosts.
+Settings / Настройки → Language / Язык → English or Русский. English is
+fallback on first launch. Changes apply on repaint without restarting,
+changing the scene, selection, playback or performance profile.
+Offline locale catalog, no new dependencies; covers existing workspace
+names, menus, controls, hierarchy, inspector, resource dock, status,
+compact navigation and visible module placeholders. Original brand,
+English subtitle in top workspace tabs (reference design), asset/object
+names, raw diagnostic logs and technical identifiers remain unchanged.
+Persist en/ru in app-private internal storage on Android and user config
+folder on desktop, with bounded read, fallback and temp-file replacement.
+No language setting is stored during smoke runs. Added preference roundtrip,
+translation and Cyrillic glyph coverage tests, Russian tablet/phone captures.
+Android versionCode 3, 0.1-inferno-eco-i18n. CI/device verification pending;
+no claim of complete visual fidelity or translated future modules.
+
+Physical QA: user provided a screenshot of first INFERNO APK running on
+A523 Android 15 tablet (1280x800 screenshot, Profiler placeholder workspace,
+selected Sphere_03 inspector, bottom dock). This confirms app launch and
+basic UI display, not sustained FPS, thermal performance, lifecycle or
+ECO v2/v3. User also supplied approved concept for comparison; visual
+fidelity remains a priority. Core/main and old editor unchanged.

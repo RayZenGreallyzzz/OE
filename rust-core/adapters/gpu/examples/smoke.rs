@@ -1,4 +1,4 @@
-use oe_core::{budget::Budget,compute::ComputeBackend,device_buffer::{BufferBackend,TransferError,verify_transfers}};
+use oe_core::{budget::Budget,compute::ComputeBackend,device_buffer::{BufferBackend,PersistentCompute,TransferError,verify_transfers,verify_persistent_compute}};
 use oe_gpu::Gpu;
 fn main() {
     let fallback=std::env::args().any(|a|a=="--software");
@@ -28,5 +28,27 @@ fn main() {
     drop(data);
     assert_eq!(budget.used(),0);
     println!("Persistent buffer transfers, foreign handles and budget checks passed.");
+    verify_persistent_compute(&gpu).expect("persistent SAXPY parity");
+    assert_eq!(budget.used(),0);
+    let mut xbuf=gpu.allocate(4).unwrap();
+    let mut ybuf=gpu.allocate(4).unwrap();
+    gpu.upload(&mut xbuf,0,&[1.0,2.0,3.0,4.0]).unwrap();
+    let hold=budget.reserve(budget.available()).unwrap();
+    assert!(matches!(gpu.saxpy_buffer(2.0,&xbuf,&mut ybuf),Err(TransferError::Budget(_))));
+    drop(hold);
+    let mut result=[99.0;4];
+    gpu.download(&ybuf,0,&mut result).unwrap();
+    assert_eq!(result,[0.0;4]);
+    let foreign=other.allocate(4).unwrap();
+    assert_eq!(gpu.saxpy_buffer(1.0,&foreign,&mut ybuf),Err(TransferError::ForeignBuffer));
+    gpu.saxpy_buffer(2.0,&xbuf,&mut ybuf).unwrap();
+    gpu.saxpy_buffer(-0.5,&xbuf,&mut ybuf).unwrap();
+    assert_eq!(budget.used(),32);
+    gpu.download(&ybuf,0,&mut result).unwrap();
+    assert_eq!(result,[1.5,3.0,4.5,6.0]);
+    drop(xbuf);
+    drop(ybuf);
+    assert_eq!(budget.used(),0);
+    println!("Persistent SAXPY: repeated dispatches, CPU parity, budget and foreign handles passed.");
     println!("adapter: {} ({:?}), verified {} values",gpu.name(),gpu.kind(),y.len());
 }

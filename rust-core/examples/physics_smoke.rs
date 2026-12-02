@@ -61,4 +61,21 @@ fn main(){
     }
     assert_eq!(budget.used(),0);
     println!("Collision smoke passed: 16 spheres, 240 bounded pair checks, eight elastic pairs, scratch released.");
+    // Sparse scene: 256 spheres separated along Z. The sweep selects Z
+    // automatically and never invokes narrow phase on disjoint intervals.
+    let mut world=World::new(256);
+    for i in 0..256{
+        let e=world.spawn().unwrap();
+        world.insert(e,Transform{translation:Vec3::new(0.,5.,i as f32*4.),..Transform::default()}).unwrap();
+        world.insert(e,SphereBody::new(0.5,Vec3::ZERO,0.).unwrap()).unwrap();
+    }
+    let report=physics::step_spatial(&mut world,Duration::from_millis(10),
+        PhysicsConfig{gravity:Vec3::ZERO,max_bodies:256,..PhysicsConfig::default()},
+        physics::SpatialConfig{iterations:4,max_sweep_checks:1020,max_pair_checks:0},&budget).unwrap();
+    assert_eq!(report.sweep_checks,1020);
+    assert_eq!(report.collision.pair_checks,0);
+    assert_eq!(report.collision.sphere_contacts,0);
+    assert_eq!(budget.used(),0);
+    println!("Spatial smoke passed: 256 sparse spheres, {} sweep checks, {} narrow-phase calls, scratch released.",
+        report.sweep_checks,report.collision.pair_checks);
 }

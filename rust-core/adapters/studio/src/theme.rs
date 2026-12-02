@@ -118,14 +118,32 @@ pub fn ornament(ui:&mut Ui,accent:Color32){
         if right-5.>=x+6.{p.line_segment([Pos2::new(right-5.,r.bottom()),Pos2::new(right,r.top())],Stroke::new(2.,accent));}
     }
 }
-pub fn asset_card(ui:&mut Ui,label:&str,detail:&str,icon:Icon,accent:Color32,selected:bool)->Response{
+pub fn asset_card(ui:&mut Ui,label:&str,detail:&str,icon:Icon,texture:Option<egui::TextureId>,accent:Color32,selected:bool)->Response{
     let (r,response)=ui.allocate_exact_size(Vec2::new(105.,88.),Sense::click());
     let p=ui.painter();
     p.add(Shape::convex_polygon(cut(r,6.),BG,Stroke::new(if selected{2.}else{1.},if selected||response.hovered(){accent}else{EDGE})));
     let preview=Rect::from_min_max(r.min+Vec2::new(5.,5.),Pos2::new(r.right()-5.,r.top()+53.));
     p.rect_filled(preview,2.,PANEL);
-    icons::paint(p,Rect::from_center_size(preview.center(),Vec2::splat(38.)),icon,accent);
+    if let Some(id)=texture{
+        let image=Rect::from_center_size(preview.center(),Vec2::new(preview.height()*1.5,preview.height()));
+        p.image(id,image,Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.)),Color32::WHITE);
+    }else{icons::paint(p,Rect::from_center_size(preview.center(),Vec2::splat(38.)),icon,accent);}
     p.with_clip_rect(r.shrink(3.)).text(r.center_top()+Vec2::new(0.,61.),Align2::CENTER_CENTER,label,FontId::proportional(11.),TEXT);
     p.with_clip_rect(r.shrink(3.)).text(r.center_top()+Vec2::new(0.,76.),Align2::CENTER_CENTER,detail,FontId::proportional(9.),MUTED);
     response.on_hover_text(format!("{label}\n{detail}"))
+}
+
+pub fn metal_trim(ui:&mut Ui,accent:Color32){
+    let h=ui.available_height().min(56.).max(0.);
+    let w=ui.available_width();
+    if h<18.||w<70.{return;}
+    let (r,_)=ui.allocate_exact_size(Vec2::new(w,h),Sense::hover());
+    let p=ui.painter().with_clip_rect(r);
+    for i in 0..4{
+        let x=r.right()-12.-i as f32*18.;
+        let pts=vec![Pos2::new(x-h,r.bottom()),Pos2::new(x,r.top()),Pos2::new(x+9.,r.top()),Pos2::new(x-h+9.,r.bottom())];
+        p.add(Shape::convex_polygon(pts,Color32::from_rgb(28,30,38),Stroke::new(1.,EDGE)));
+    }
+    p.add(Shape::line(vec![r.left_bottom(),Pos2::new(r.right()-h-12.,r.bottom()),
+        Pos2::new(r.right()-12.,r.top()),r.right_top()],Stroke::new(2.,accent)));
 }

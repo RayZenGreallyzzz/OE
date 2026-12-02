@@ -1211,3 +1211,28 @@ visits, two 320x240 frames. APK v5 from artifact 15638184166, extracted
 8315330 bytes, SHA-256 983d36b9db08ac250bb73615cd67064b9a400dd523f377b8961ff7c5a78af098;
 archive and APK ZIP integrity checked, ARM64 library path confirmed.
 Frame artifact 15639798669 decoded. Physical v5 test and Stage 25/26 CI pending.
+
+## Asynchronous task runtime (Stage 27)
+
+TaskRuntime<T> borrows an existing ResourceController and maintains a fixed
+number of in-flight and completed-but-undelivered tasks. Local monotonic IDs,
+priority dispatch, cooperative deadline/cancellation, bounded round-robin
+poll(max_scan,max_results) and host-thread completion callbacks. No waiting
+for worker results or allocating a completion list in poll. Callback cost
+is caller-controlled. Cancel suppresses undelivered success; slot stays
+occupied until completion. Dropping the group requests cancellation without
+joining workers; controller shutdown still drains and can block. Budget
+accounts for slot storage, declared work and result bytes; TaskValue retains
+result reservation until dropped. Actual heap size not enforced, callers
+must separately account for cloned/extracted allocations. Not a Future
+executor or async GPU scheduler. Six tests and task_runtime_smoke (eight
+jobs, seven valid ECS updates, one stale generational handle rejected) wired
+into desktop CI. New Stage 27 tests not yet verified.
+
+Stage 25–26 CI #394 (46950430894): eleven successful jobs, two macOS core
+jobs queued. Linux stable 116 core + 18 importer tests; native adapters,
+Android GPU and desktop builds successful. Android v6 APK from artifact
+15643780885, 8323522 bytes, SHA-256
+9f07ff4dde79bbb6f9b19b359b7cf85ec87910cfafc73d610b857cc7b7c6d0bf.
+Archive and APK ZIP integrity, ELF AArch64 confirmed after extraction;
+CI v2/v3 signatures verified. Physical v6 interaction remains pending.

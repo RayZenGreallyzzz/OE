@@ -1,4 +1,4 @@
-use oe_core::{budget::Budget,compute::ComputeBackend,device_buffer::{BufferBackend,PersistentCompute,TransferError,verify_transfers,verify_persistent_compute}};
+use oe_core::{budget::Budget,compute::ComputeBackend,device_buffer::{BufferBackend,PersistentCompute,MatrixCompute,MatmulShape,verify_matrix_compute,TransferError,verify_transfers,verify_persistent_compute}};
 use oe_gpu::Gpu;
 fn main() {
     let fallback=std::env::args().any(|a|a=="--software");
@@ -50,5 +50,26 @@ fn main() {
     drop(ybuf);
     assert_eq!(budget.used(),0);
     println!("Persistent SAXPY: repeated dispatches, CPU parity, budget and foreign handles passed.");
+    verify_matrix_compute(&gpu).expect("rectangular matrix parity and resident chain");
+    assert_eq!(budget.used(),0);
+    let shape=MatmulShape {m:2,k:2,n:2};
+    let mut a=gpu.allocate(4).unwrap();
+    let mut b=gpu.allocate(4).unwrap();
+    let mut c=gpu.allocate(4).unwrap();
+    gpu.upload(&mut a,0,&[1.,2.,3.,4.]).unwrap();
+    gpu.upload(&mut b,0,&[5.,6.,7.,8.]).unwrap();
+    let hold=budget.reserve(budget.available()).unwrap();
+    assert!(matches!(gpu.matmul_buffer(shape,&a,&b,&mut c),Err(TransferError::Budget(_))));
+    drop(hold);
+    gpu.download(&c,0,&mut result).unwrap();
+    assert_eq!(result,[0.;4]);
+    assert_eq!(gpu.matmul_buffer(shape,&foreign,&b,&mut c),Err(TransferError::ForeignBuffer));
+    gpu.matmul_buffer(shape,&a,&b,&mut c).unwrap();
+    assert_eq!(budget.used(),48);
+    gpu.download(&c,0,&mut result).unwrap();
+    assert_eq!(result,[19.,22.,43.,50.]);
+    drop(a); drop(b); drop(c);
+    assert_eq!(budget.used(),0);
+    println!("Persistent matmul: rectangular shapes, resident chain, budget and ownership passed.");
     println!("adapter: {} ({:?}), verified {} values",gpu.name(),gpu.kind(),y.len());
 }

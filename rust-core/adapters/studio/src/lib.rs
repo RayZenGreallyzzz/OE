@@ -3,6 +3,9 @@
 mod theme;
 mod brand;
 mod state;
+mod locale;
+use locale::Language;
+use std::path::PathBuf;
 use eframe::egui::{self,Color32,RichText,Vec2,TextureHandle,TextureOptions};
 use oe_core::{assets::Assets,budget::Budget,camera::Camera,ecs::Entity,math::{Quat,Transform,Vec3,Vec2 as CoreVec2},
     physics::SphereBody,picking::Ray,playground::{self,Playground},render::Draw,software::Frame};
@@ -11,6 +14,11 @@ use theme::*;
 use std::time::{Duration,Instant};
 
 
+fn workspace_name(lang:Language,w:Workspace)->&'static str{
+    lang.text(match w{Workspace::Game=>"Game",Workspace::Ai=>"Ai",Workspace::Hybrid=>"Hybrid",
+        Workspace::Assets=>"Assets",Workspace::Code=>"Code",Workspace::Nodes=>"Nodes",
+        Workspace::Animation=>"Animation",Workspace::Materials=>"Materials",Workspace::Audio=>"Audio",Workspace::Profiler=>"Profiler"})
+}
 struct Preview{
     scene:Playground,assets:Assets,budget:Budget,frame:Frame,draws:Vec<Draw>,
     camera:Camera,texture:Option<TextureHandle>,selected:Option<Entity>,
@@ -64,18 +72,20 @@ struct Studio{
     brand:TextureHandle,
     mobile_page:MobilePage,
     preview_was_active:bool,
+    language:Language,language_path:Option<PathBuf>,
     smoke:bool,frames:usize,started:Instant,
 }
 impl Studio{
-    fn new(cc:&eframe::CreationContext<'_>,smoke:bool,profile:Profile)->Self{
+    fn new(cc:&eframe::CreationContext<'_>,smoke:bool,profile:Profile,language:Language,language_path:Option<PathBuf>)->Self{
         theme::install(&cc.egui_ctx);
-        Self{state:StudioState::default(),preview:Preview::new(profile),filter:String::new(),brand:brand::load(&cc.egui_ctx),mobile_page:MobilePage::Scene,preview_was_active:false,
+        Self{state:StudioState::default(),preview:Preview::new(profile),filter:String::new(),brand:brand::load(&cc.egui_ctx),mobile_page:MobilePage::Scene,preview_was_active:false,language,language_path,
             logs:vec!["OE Core / physics playground ready".into(),"INFERNO UI foundation / experimental".into()],
             smoke,frames:0,started:Instant::now()}
     }
     fn accent(&self)->Color32{match self.state.workspace{Workspace::Ai=>VIOLET,Workspace::Hybrid=>AMBER,_=>FIRE}}
     fn log(&mut self,s:impl Into<String>){if self.logs.len()>=128{self.logs.remove(0);}self.logs.push(s.into());}
     fn header(&mut self,ctx:&egui::Context){
+        let lang=self.language;
         let accent=self.accent();
         let screen=ctx.screen_rect();
         let compact=compact_layout(screen.width(),screen.height());
@@ -84,8 +94,8 @@ impl Studio{
                 let width=(ui.available_width()*if compact{1.0}else{0.48}).clamp(1.,if compact{430.}else{780.});
                 ui.add(egui::Image::new((self.brand.id(),Vec2::new(width,width*41./390.))));
                 if ui.available_width()>260.{ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                    ui.label(RichText::new("INFERNO  /  FOUNDATION").color(AMBER).strong());
-                    ui.label(RichText::new("RUST CORE").color(GREEN));
+                    ui.label(RichText::new(lang.text("INFERNO  /  FOUNDATION")).color(AMBER).strong());
+                    ui.label(RichText::new(lang.text("RUST CORE")).color(GREEN));
                 });}
             });
             ui.separator();
@@ -93,28 +103,39 @@ impl Studio{
                 ui.horizontal(|ui|{
                     for (mode,label,sub) in WORKSPACES{
                         let c=match mode{Workspace::Game=>FIRE,Workspace::Ai=>VIOLET,Workspace::Hybrid=>AMBER,_=>accent};
-                        if theme::tab(ui,label,sub,110.,self.state.workspace==mode,c,self.state.glow).clicked(){self.state.workspace=mode;}
+                        if theme::tab(ui,lang.text(label),sub,110.,self.state.workspace==mode,c,self.state.glow).clicked(){self.state.workspace=mode;}
                     }
                 });
             });
         });
         egui::TopBottomPanel::top("commands").frame(theme::frame()).show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{
-                ui.menu_button("File",|ui|{
-                    if ui.button("Reset demo scene").clicked(){self.preview.reset();self.state.stop();ui.close_menu();}
-                    if ui.button("Exit").clicked(){ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
+                ui.menu_button(lang.text("File"),|ui|{
+                    if ui.button(lang.text("Reset demo scene")).clicked(){self.preview.reset();self.state.stop();ui.close_menu();}
+                    if ui.button(lang.text("Exit")).clicked(){ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
                 });
-                ui.menu_button("View",|ui|{
-                    ui.checkbox(&mut self.state.hierarchy,"Hierarchy");
-                    ui.checkbox(&mut self.state.inspector,"Inspector");
-                    ui.checkbox(&mut self.state.bottom,"Bottom dock");
-                    ui.checkbox(&mut self.state.assistant,"AI assistant");
-                    if ui.button("Reset layout").clicked(){self.state.reset_layout();}
+                ui.menu_button(lang.text("View"),|ui|{
+                    ui.checkbox(&mut self.state.hierarchy,lang.text("Hierarchy"));
+                    ui.checkbox(&mut self.state.inspector,lang.text("Inspector"));
+                    ui.checkbox(&mut self.state.bottom,lang.text("Bottom dock"));
+                    ui.checkbox(&mut self.state.assistant,lang.text("AI assistant"));
+                    if ui.button(lang.text("Reset layout")).clicked(){self.state.reset_layout();}
                 });
-                ui.menu_button("Settings",|ui|{
-                    ui.checkbox(&mut self.state.glow,"Neon glow");
-                    ui.label("Preview quality");
-                    for (profile,label) in [(Profile::Eco,"ECO / A523"),(Profile::Balanced,"Balanced")]{
+                ui.menu_button(lang.text("Settings"),|ui|{
+                    ui.label("Language / Язык");
+                    for choice in Language::ALL{
+                        if ui.selectable_label(self.language==choice,choice.label()).clicked(){
+                            self.language=choice;
+                            if let Err(e)=locale::save(self.language_path.as_deref(),choice){
+                                self.log(format!("{}: {e}",choice.text("Language preference could not be saved")));
+                            }
+                            ctx.request_repaint();ui.close_menu();
+                        }
+                    }
+                    ui.separator();
+                    ui.checkbox(&mut self.state.glow,lang.text("Neon glow"));
+                    ui.label(lang.text("Preview quality"));
+                    for (profile,label) in [(Profile::Eco,"ECO / A523"),(Profile::Balanced,lang.text("Balanced"))]{
                         if ui.selectable_label(self.preview.profile==profile,label).clicked(){
                             if let Err(e)=self.preview.set_profile(profile){self.log(e);}
                         }
@@ -122,57 +143,60 @@ impl Studio{
                 });
                 ui.separator();
                 let size=if compact{[62.,40.]}else{[62.,26.]};
-                if ui.add_sized(size,egui::Button::new(RichText::new("▶ PLAY").color(GREEN))).clicked(){self.state.play();self.preview.reset_clock();}
-                if ui.add_sized(size,egui::Button::new(RichText::new("Ⅱ PAUSE").color(TEXT))).clicked(){self.state.pause();}
-                if ui.add_sized(size,egui::Button::new(RichText::new("■ STOP").color(RED))).clicked(){self.state.stop();self.preview.reset();}
+                if ui.add_sized(size,egui::Button::new(RichText::new(lang.text("▶ PLAY")).color(GREEN))).clicked(){self.state.play();self.preview.reset_clock();}
+                if ui.add_sized(size,egui::Button::new(RichText::new(lang.text("Ⅱ PAUSE")).color(TEXT))).clicked(){self.state.pause();}
+                if ui.add_sized(size,egui::Button::new(RichText::new(lang.text("■ STOP")).color(RED))).clicked(){self.state.stop();self.preview.reset();}
                 if !compact{
-                    ui.label(format!("{:?}",self.state.playback));
+                    ui.label(lang.text(match self.state.playback{Playback::Stopped=>"Stopped",Playback::Playing=>"Playing",Playback::Paused=>"Paused"}));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                        ui.label(RichText::new("OE CPU reference / wgpu UI").color(MUTED));
+                        ui.label(RichText::new(lang.text("OE CPU reference / wgpu UI")).color(MUTED));
                     });
                 }
             });
         });
     }
     fn status(&self,ctx:&egui::Context){
+        let lang=self.language;
         let screen=ctx.screen_rect();
         let compact=compact_layout(screen.width(),screen.height());
         egui::TopBottomPanel::bottom("status").frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(7.))).show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{
-                ui.label(RichText::new("● CORE READY").color(GREEN).strong());ui.separator();
-                ui.label(format!("{:?} | {:.2} ms",self.preview.profile,self.preview.work_ms));ui.separator();
-                ui.label(format!("Logical RAM {:.2} MiB",self.preview.budget.used() as f64/1048576.));ui.separator();
+                ui.label(RichText::new(lang.text("● CORE READY")).color(GREEN).strong());ui.separator();
+                ui.label(format!("{} | {:.2} {}",match self.preview.profile{Profile::Eco=>"ECO",Profile::Balanced=>lang.text("Balanced")},self.preview.work_ms,lang.text("ms")));ui.separator();
+                ui.label(format!("{} {:.2} {}",lang.text("Logical RAM"),self.preview.budget.used() as f64/1048576.,lang.text("MiB")));ui.separator();
                 if !compact{
-                    ui.label(format!("Draws {}",self.preview.draws.len()));ui.separator();
-                    ui.label(RichText::new("GPU / VRAM / OS CPU: not sampled").color(MUTED));
+                    ui.label(format!("{} {}",lang.text("Draws"),self.preview.draws.len()));ui.separator();
+                    ui.label(RichText::new(lang.text("GPU / VRAM / OS CPU: not sampled")).color(MUTED));
                 }
             });
         });
     }
     fn navigation(&mut self,ctx:&egui::Context){
+        let lang=self.language;
         egui::SidePanel::left("navigation").exact_width(132.).frame(theme::frame()).show(ctx,|ui|{
-            theme::title(ui,"WORKSPACE",self.accent());
-            for (mode,label) in [(Workspace::Game,"Scene"),(Workspace::Hybrid,"World / Hybrid"),
-                (Workspace::Assets,"Resources"),(Workspace::Animation,"Animation"),
-                (Workspace::Materials,"Materials"),(Workspace::Audio,"Audio"),
-                (Workspace::Ai,"AI models / agents"),(Workspace::Nodes,"Node graph"),
-                (Workspace::Code,"Code"),(Workspace::Profiler,"Profiler")]{
+            theme::title(ui,lang.text("WORKSPACE"),self.accent());
+            for (mode,label) in [(Workspace::Game,lang.text("Scene")),(Workspace::Hybrid,lang.text("World / Hybrid")),
+                (Workspace::Assets,lang.text("Resources")),(Workspace::Animation,lang.text("Animation")),
+                (Workspace::Materials,lang.text("Materials")),(Workspace::Audio,lang.text("Audio")),
+                (Workspace::Ai,lang.text("AI models / agents")),(Workspace::Nodes,lang.text("Node graph")),
+                (Workspace::Code,lang.text("Code")),(Workspace::Profiler,lang.text("Profiler"))]{
                 if ui.selectable_label(self.state.workspace==mode,label).clicked(){self.state.workspace=mode;}
             }
             ui.separator();
-            ui.checkbox(&mut self.state.hierarchy,"Hierarchy");
-            ui.checkbox(&mut self.state.inspector,"Inspector");
-            ui.checkbox(&mut self.state.bottom,"Bottom dock");
+            ui.checkbox(&mut self.state.hierarchy,lang.text("Hierarchy"));
+            ui.checkbox(&mut self.state.inspector,lang.text("Inspector"));
+            ui.checkbox(&mut self.state.bottom,lang.text("Bottom dock"));
         });
     }
     fn hierarchy(&mut self,ctx:&egui::Context,tablet:bool){
+        let lang=self.language;
         if self.state.hierarchy{
             egui::SidePanel::left("hierarchy").resizable(true).default_width(if tablet{145.}else{190.}).min_width(125.)
                 .frame(theme::frame()).show(ctx,|ui|{
-                theme::title(ui,"SCENE HIERARCHY",self.accent());
+                theme::title(ui,lang.text("SCENE HIERARCHY"),self.accent());
                 ui.text_edit_singleline(&mut self.filter);
                 egui::ScrollArea::vertical().show(ui,|ui|{
-                    ui.label(RichText::new("▾ Physics Playground").strong());
+                    ui.label(RichText::new(lang.text("▾ Physics Playground")).strong());
                     let filter=self.filter.to_lowercase();
                     for (i,d) in self.preview.draws.iter().enumerate(){
                         let name=if i==0{"Floor".into()}else{format!("Sphere_{:02}",i)};
@@ -186,15 +210,16 @@ impl Studio{
         }
     }
     fn inspector(&mut self,ctx:&egui::Context,tablet:bool){
+        let lang=self.language;
         if !self.state.inspector{return;}
         egui::SidePanel::right("inspector").resizable(true).default_width(if tablet{180.}else{245.}).min_width(150.)
             .frame(theme::frame()).show(ctx,|ui|{
-                theme::title(ui,"INSPECTOR",self.accent());
-                let Some(e)=self.preview.selected else{ui.label("Select a scene object");return;};
+                theme::title(ui,lang.text("INSPECTOR"),self.accent());
+                let Some(e)=self.preview.selected else{ui.label(lang.text("Select a scene object"));return;};
                 ui.label(RichText::new(format!("{e:?}")).color(CYAN));
                 if let Some(t)=self.preview.scene.world().get::<Transform>(e){
-                    ui.separator();ui.strong("Transform");
-                    for (name,v) in [("Position",t.translation),("Scale",t.scale)]{
+                    ui.separator();ui.strong(lang.text("Transform"));
+                    for (name,v) in [(lang.text("Position"),t.translation),(lang.text("Scale"),t.scale)]{
                         ui.label(name);
                         ui.horizontal(|ui|{
                             for (name,n,c) in [("X",v.x,RED),("Y",v.y,GREEN),("Z",v.z,CYAN)]{
@@ -204,22 +229,23 @@ impl Studio{
                     }
                 }
                 if let Some(b)=self.preview.scene.world().get::<SphereBody>(e){
-                    ui.separator();ui.strong("Physics");
-                    ui.label(format!("Mass {:.2}",b.mass()));ui.label(format!("Radius {:.3}",b.radius()));
-                    ui.label(format!("Restitution {:.2}",b.restitution()));
-                    ui.label(format!("Speed {:.2}",b.velocity().length()));
+                    ui.separator();ui.strong(lang.text("Physics"));
+                    ui.label(format!("{} {:.2}",lang.text("Mass"),b.mass()));ui.label(format!("{} {:.3}",lang.text("Radius"),b.radius()));
+                    ui.label(format!("{} {:.2}",lang.text("Restitution"),b.restitution()));
+                    ui.label(format!("{} {:.2}",lang.text("Speed"),b.velocity().length()));
                 }
-                ui.label(RichText::new("Read-only foundation").color(MUTED));
+                ui.label(RichText::new(lang.text("Read-only foundation")).color(MUTED));
             });
     }
     fn bottom(&mut self,ctx:&egui::Context,tablet:bool){
+        let lang=self.language;
         if !self.state.bottom{return;}
         let accent=self.accent();
         egui::TopBottomPanel::bottom("dock").resizable(true).default_height(if tablet{120.}else{174.}).min_height(90.)
             .frame(theme::frame()).show(ctx,|ui|{
                 ui.horizontal_wrapped(|ui|{
-                    for (d,name) in [(Dock::Assets,"RESOURCES"),(Dock::Console,"CONSOLE"),(Dock::Tasks,"TASKS"),
-                        (Dock::Timeline,"TIMELINE"),(Dock::AiLogs,"AI LOGS"),(Dock::Network,"NETWORK")]{
+                    for (d,name) in [(Dock::Assets,lang.text("RESOURCES")),(Dock::Console,lang.text("CONSOLE")),(Dock::Tasks,lang.text("TASKS")),
+                        (Dock::Timeline,lang.text("TIMELINE")),(Dock::AiLogs,lang.text("AI LOGS")),(Dock::Network,lang.text("NETWORK"))]{
                         if ui.selectable_label(self.state.dock==d,name).clicked(){self.state.dock=d;}
                     }
                 });
@@ -227,38 +253,39 @@ impl Studio{
                 if self.state.assistant&&!tablet{
                     egui::SidePanel::right("assistant_dock").resizable(false).exact_width(218.).frame(theme::frame())
                         .show_inside(ui,|ui|{
-                            theme::title(ui,"AI ASSISTANT",VIOLET);
-                            ui.label("Local assistant backend not connected.");
-                            ui.label(RichText::new("Model / tools / memory — planned").color(MUTED));
+                            theme::title(ui,lang.text("AI ASSISTANT"),VIOLET);
+                            ui.label(lang.text("Local assistant backend not connected."));
+                            ui.label(RichText::new(lang.text("Model / tools / memory — planned")).color(MUTED));
                         });
                 }
                 egui::ScrollArea::vertical().show(ui,|ui|match self.state.dock{
                     Dock::Assets=>{
-                        theme::title(ui,"PROJECT / ASSETS",accent);
+                        theme::title(ui,lang.text("PROJECT / ASSETS"),accent);
                         ui.horizontal_wrapped(|ui|{
-                            for (label,sub) in [("Sphere mesh","Procedural / 440 tris"),("Floor mesh","Procedural / 12 tris"),
-                                ("Materials","4 resident colors")]{
+                            for (label,sub) in [(lang.text("Sphere mesh"),lang.text("Procedural / 440 tris")),(lang.text("Floor mesh"),lang.text("Procedural / 12 tris")),
+                                (lang.text("Materials"),lang.text("4 resident colors"))]{
                                 ui.group(|ui|{
                                     ui.label(RichText::new(label).strong().color(accent));ui.label(sub);
                                 });
                             }
                         });
-                        ui.label("Importer baseline: PNG / limited GLB (registry pending)");
+                        ui.label(lang.text("Importer baseline: PNG / limited GLB (registry pending)"));
                     }
                     Dock::Console=>{for l in &self.logs{ui.monospace(l);}}
-                    Dock::Tasks=>{ui.label("No Studio import jobs. Core task runtime available; integration pending.");}
-                    Dock::Timeline=>{ui.label("Animation timeline — not implemented.");}
-                    Dock::AiLogs=>{ui.label("No active AI backend.");}
-                    Dock::Network=>{ui.label("Offline prototype. No network service.");}
+                    Dock::Tasks=>{ui.label(lang.text("No Studio import jobs. Core task runtime available; integration pending."));}
+                    Dock::Timeline=>{ui.label(lang.text("Animation timeline — not implemented."));}
+                    Dock::AiLogs=>{ui.label(lang.text("No active AI backend."));}
+                    Dock::Network=>{ui.label(lang.text("Offline prototype. No network service."));}
                 });
             });
     }
     fn mobile(&mut self,ctx:&egui::Context){
+        let lang=self.language;
         egui::TopBottomPanel::bottom("touch_navigation").frame(theme::frame()).show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{
-                for (page,label) in [(MobilePage::Scene,"Scene"),(MobilePage::Hierarchy,"Objects"),
-                    (MobilePage::Inspector,"Inspect"),(MobilePage::Resources,"Assets"),(MobilePage::Assistant,"AI")]{
-                    if ui.add_sized([58.,42.],egui::SelectableLabel::new(self.mobile_page==page,label)).clicked(){
+                for (page,label) in [(MobilePage::Scene,lang.text("Scene")),(MobilePage::Hierarchy,lang.text("Objects")),
+                    (MobilePage::Inspector,lang.text("Inspect")),(MobilePage::Resources,lang.text("Assets")),(MobilePage::Assistant,lang.text("AI"))]{
+                    if ui.add_sized([if lang==Language::Russian{82.}else{58.},42.],egui::SelectableLabel::new(self.mobile_page==page,label)).clicked(){
                         self.mobile_page=page;
                     }
                 }
@@ -268,7 +295,7 @@ impl Studio{
         egui::CentralPanel::default().frame(theme::frame()).show(ctx,|ui|{
             egui::ScrollArea::vertical().show(ui,|ui|match self.mobile_page{
                 MobilePage::Hierarchy=>{
-                    theme::title(ui,"SCENE HIERARCHY",self.accent());
+                    theme::title(ui,lang.text("SCENE HIERARCHY"),self.accent());
                     for (i,d) in self.preview.draws.iter().enumerate(){
                         let name=if i==0{"Floor".into()}else{format!("Sphere_{:02}",i)};
                         if ui.add_sized([ui.available_width(),38.],egui::SelectableLabel::new(self.preview.selected==Some(d.entity),name)).clicked(){
@@ -277,38 +304,39 @@ impl Studio{
                     }
                 }
                 MobilePage::Inspector=>{
-                    theme::title(ui,"INSPECTOR",self.accent());
+                    theme::title(ui,lang.text("INSPECTOR"),self.accent());
                     if let Some(e)=self.preview.selected{
                         if let Some(t)=self.preview.scene.world().get::<Transform>(e){
-                            ui.label(format!("Position  {:.2}  {:.2}  {:.2}",t.translation.x,t.translation.y,t.translation.z));
-                            ui.label(format!("Scale  {:.2}  {:.2}  {:.2}",t.scale.x,t.scale.y,t.scale.z));
+                            ui.label(format!("{}  {:.2}  {:.2}  {:.2}",lang.text("Position"),t.translation.x,t.translation.y,t.translation.z));
+                            ui.label(format!("{}  {:.2}  {:.2}  {:.2}",lang.text("Scale"),t.scale.x,t.scale.y,t.scale.z));
                         }
                         if let Some(b)=self.preview.scene.world().get::<SphereBody>(e){
-                            ui.label(format!("Mass {:.2} / Radius {:.3}",b.mass(),b.radius()));
-                            ui.label(format!("Speed {:.2}",b.velocity().length()));
+                            ui.label(format!("{} {:.2} / {} {:.3}",lang.text("Mass"),b.mass(),lang.text("Radius"),b.radius()));
+                            ui.label(format!("{} {:.2}",lang.text("Speed"),b.velocity().length()));
                         }
-                    }else{ui.label("Select an object first");}
+                    }else{ui.label(lang.text("Select an object first"));}
                 }
                 MobilePage::Resources=>{
-                    theme::title(ui,"PROJECT / ASSETS",self.accent());
-                    ui.label("Sphere mesh / Floor mesh / 4 materials");
-                    ui.label("PNG / limited GLB importer; file browser pending");
+                    theme::title(ui,lang.text("PROJECT / ASSETS"),self.accent());
+                    ui.label(lang.text("Sphere mesh / Floor mesh / 4 materials"));
+                    ui.label(lang.text("PNG / limited GLB importer; file browser pending"));
                 }
                 MobilePage::Assistant=>{
-                    theme::title(ui,"AI ASSISTANT",VIOLET);
-                    ui.label("Local assistant backend not connected.");
+                    theme::title(ui,lang.text("AI ASSISTANT"),VIOLET);
+                    ui.label(lang.text("Local assistant backend not connected."));
                 }
                 MobilePage::Scene=>{}
             });
         });
     }
     fn center(&mut self,ctx:&egui::Context){
+        let lang=self.language;
         egui::CentralPanel::default().frame(theme::frame()).show(ctx,|ui|{
-            theme::title(ui,&format!("{:?} / MAIN WORKSPACE",self.state.workspace),self.accent());
+            theme::title(ui,&format!("{} / {}",workspace_name(lang,self.state.workspace),lang.text("MAIN WORKSPACE")),self.accent());
             if matches!(self.state.workspace,Workspace::Game|Workspace::Hybrid){
                 ui.horizontal_wrapped(|ui|{
-                    ui.label("Perspective");ui.separator();ui.label("CPU reference / unlit");
-                    ui.label(RichText::new("Click a sphere to select").color(MUTED));
+                    ui.label(lang.text("Perspective"));ui.separator();ui.label(lang.text("CPU reference / unlit"));
+                    ui.label(RichText::new(lang.text("Click a sphere to select")).color(MUTED));
                 });
                 if let Some(t)=&self.preview.texture{
                     let available=ui.available_size();
@@ -329,9 +357,9 @@ impl Studio{
             }else{
                 ui.vertical_centered(|ui|{
                     ui.add_space(40.);
-                    ui.heading(format!("{:?} Studio",self.state.workspace));
-                    ui.label("Workspace registered. Module integration pending.");
-                    if ui.button("Return to live physics scene").clicked(){self.state.workspace=Workspace::Game;}
+                    ui.heading(workspace_name(lang,self.state.workspace));
+                    ui.label(lang.text("Workspace registered. Module integration pending."));
+                    if ui.button(lang.text("Return to live physics scene")).clicked(){self.state.workspace=Workspace::Game;}
                 });
             }
         });
@@ -363,7 +391,7 @@ impl eframe::App for Studio{
         self.frames+=1;
         if self.smoke&&self.started.elapsed()>Duration::from_secs(6){
             assert!(self.preview.texture.is_some());assert_eq!(self.preview.draws.len(),playground::DRAWS);
-            println!("OE Studio smoke passed: {} UI updates, live {} draws, layout={}",self.frames,self.preview.draws.len(),match layout{Layout::Compact=>"compact",Layout::Tablet=>"tablet",Layout::Wide=>"wide"});
+            println!("OE Studio smoke passed: {} UI updates, live {} draws, layout={} locale={}",self.frames,self.preview.draws.len(),match layout{Layout::Compact=>"compact",Layout::Tablet=>"tablet",Layout::Wide=>"wide"},self.language.code());
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }else if (visible_now&&self.state.playback==Playback::Playing)||self.smoke{ctx.request_repaint_after(self.preview.profile.period());}
     }
@@ -376,11 +404,13 @@ pub fn run_desktop()->eframe::Result<()>{
     let tablet=args.iter().any(|a|a=="--smoke-tablet");
     let smoke=portrait||landscape||tablet||args.iter().any(|a|a=="--smoke");
     let profile=if args.iter().any(|a|a=="--eco")||tablet{Profile::Eco}else{Profile::for_host()};
+    let language_path=if smoke{None}else{locale::desktop_path()};
+    let language=if args.iter().any(|a|a=="--ru"){Language::Russian}else{locale::load(language_path.as_deref())};
     let size=if portrait{[390.,844.]}else if landscape{[844.,390.]}else if tablet{[960.,600.]}else{[1536.,864.]};
     let options=eframe::NativeOptions{renderer:eframe::Renderer::Wgpu,
         viewport:egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([320.,320.]),
         ..Default::default()};
-    eframe::run_native("OE Orvetra Studio — INFERNO",options,Box::new(move|cc|Box::new(Studio::new(cc,smoke,profile))))
+    eframe::run_native("OE Orvetra Studio — INFERNO",options,Box::new(move|cc|Box::new(Studio::new(cc,smoke,profile,language,language_path))))
 }
 #[cfg(target_os="android")]
 #[allow(unsafe_code)]
@@ -388,11 +418,13 @@ pub fn run_desktop()->eframe::Result<()>{
 fn android_main(app:winit::platform::android::activity::AndroidApp){
     use winit::platform::android::EventLoopBuilderExtAndroid;
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
+    let language_path=app.internal_data_path().map(|p|p.join("language.txt"));
+    let language=locale::load(language_path.as_deref());
     let options=eframe::NativeOptions{renderer:eframe::Renderer::Wgpu,
         // eframe 0.27.2 exposes the builder hook, not NativeOptions.android_app.
         event_loop_builder:Some(Box::new(move|builder|{builder.with_android_app(app);})),
         run_and_return:false,..Default::default()};
-    if let Err(e)=eframe::run_native("OE Orvetra Studio — INFERNO",options,Box::new(|cc|Box::new(Studio::new(cc,false,Profile::for_host())))){
+    if let Err(e)=eframe::run_native("OE Orvetra Studio — INFERNO",options,Box::new(move|cc|Box::new(Studio::new(cc,false,Profile::for_host(),language,language_path)))){
         log::error!("Studio startup failed: {e}");
     }
 }

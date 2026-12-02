@@ -1,5 +1,6 @@
 //! Surface-compatible GPU initialization and direct presentation of retained frames.
-use super::{Gpu,graphics::FrameTarget,transfer_backend};
+use super::{Gpu,graphics::FrameTarget,hud::HudText,transfer_backend};
+use wgpu::util::DeviceExt;
 use oe_core::{budget::Budget,compute::ComputeError,device_buffer::TransferError};
 use std::sync::Arc;
 
@@ -101,12 +102,18 @@ impl<'window> SurfacePresenter<'window>{
     /// Timeout skips; surface OOM is terminal for this presenter.
     /// Swapchain allocations are driver-owned and not included in Budget.
     pub fn present(&mut self,gpu:&Gpu,target:&FrameTarget)->Result<PresentStatus,PresentError>{
+        self.present_with_hud(gpu,target,&HudText::disabled())
+    }
+    /// Composite optional diagnostics only on the presented surface; target
+    /// readback remains the original scene. 144 logical uniform bytes.
+    pub fn present_with_hud(&mut self,gpu:&Gpu,target:&FrameTarget,hud:&HudText)->Result<PresentStatus,PresentError>{
         self.check_owner(gpu)?;
         if !Arc::ptr_eq(&self.owner,&target.owner){return Err(TransferError::ForeignBuffer.into());}
         let Some(size)=self.size() else{return Ok(PresentStatus::Suspended);};
         if !target.has_frame()||(target.width(),target.height())!=size{
             return Err(transfer_backend("invalid frame or surface size mismatch").into());
         }
+        let _hud_reservation=gpu.budget.reserve(144).map_err(TransferError::Budget)?;
         let frame=match self.surface.get_current_texture(){
             Ok(frame)=>frame,
             Err(wgpu::SurfaceError::Timeout)=>return Ok(PresentStatus::Timeout),
@@ -119,10 +126,15 @@ impl<'window> SurfacePresenter<'window>{
         };
         gpu.transfer_scope(||{
             let view=frame.texture.create_view(&Default::default());
+            let uniform=gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor{
+                label:Some("oe diagnostic HUD"),contents:bytemuck::cast_slice(hud.words()),
+                usage:wgpu::BufferUsages::UNIFORM,
+            });
             let bind=gpu.device.create_bind_group(&wgpu::BindGroupDescriptor{
                 label:Some("oe present binding"),layout:&self.pipeline.get_bind_group_layout(0),
                 entries:&[wgpu::BindGroupEntry{binding:0,
-                    resource:wgpu::BindingResource::TextureView(&target.color_view)}],
+                    resource:wgpu::BindingResource::TextureView(&target.color_view)},
+                    wgpu::BindGroupEntry{binding:1,resource:uniform.as_entire_binding()}],
             });
             let mut enc=gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("oe present commands")});
             {

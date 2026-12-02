@@ -288,6 +288,38 @@ mod tests{
         assert_eq!(b.used(),0);
     }
     #[test]
+    fn imported_glb_and_png_render_together(){
+        use oe_core::{assets::{Material,TextureId},camera::Camera,ecs::World,
+            math::{Quat,Transform},render::{Draw,MaterialId},software::Frame};
+        let (j,bin)=fixture();
+        let b=budget();
+        let mut assets=Assets::new(b.clone(),3);
+        import_glb(&mut assets,MeshId(1),&pack(&j,&bin),0,0,limits(),&b).unwrap();
+        let mut png_bytes=Vec::new();
+        let color=[20u8,180,90,255];
+        {
+            let mut enc=png::Encoder::new(&mut png_bytes,1,1);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&color).unwrap();
+        }
+        crate::import_png(&mut assets,TextureId(1),&png_bytes,
+            crate::PngLimits{decoder_bytes:1024*1024,..crate::PngLimits::default()},&b).unwrap();
+        assets.add_material(MaterialId(1),Material{color:[255;4],texture:Some(TextureId(1))}).unwrap();
+        let mut world=World::new(1);
+        let e=world.spawn().unwrap();
+        let draw=Draw{entity:e,mesh:MeshId(1),material:MaterialId(1),
+            model:Transform{translation:Vec3::new(0.,0.,-2.),..Transform::default()}.matrix()};
+        let cam=Camera::orthographic(Vec3::ZERO,Quat::IDENTITY,2.,2.,0.1,10.).unwrap();
+        let mut frame=Frame::new(64,64,&b).unwrap();
+        let clear=[18,24,36,255];
+        frame.clear(clear);
+        frame.draw(&assets,&[draw],cam.view_projection(),4).unwrap();
+        assert!(frame.rgba().chunks_exact(4).filter(|p|*p==color).count()>100);
+        assert_eq!(&frame.rgba()[..4],&clear);
+        drop(frame);drop(assets);assert_eq!(b.used(),0);
+    }
+    #[test]
     fn assets_insertion_and_duplicate(){
         let (j,bin)=fixture();let b=budget();let bytes=pack(&j,&bin);
         let mut assets=Assets::new(b.clone(),1);

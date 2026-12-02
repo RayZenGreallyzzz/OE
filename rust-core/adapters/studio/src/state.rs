@@ -25,9 +25,20 @@ impl StudioState{
     pub fn stop(&mut self){self.playback=Playback::Stopped;}
     pub fn reset_layout(&mut self){self.hierarchy=true;self.inspector=true;self.bottom=true;self.assistant=true;}
 }
+/// Logical points, not physical pixels. Short landscape screens also use
+/// the touch-page layout to avoid consuming the viewport with docks.
+pub fn compact_layout(width:f32,height:f32)->bool{width<1100.||height<560.}
+
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn phone_and_short_landscape_are_compact(){
+        for (w,h) in [(390.,844.),(844.,390.),(1200.,450.),(800.,1280.)]{
+            assert!(compact_layout(w,h));
+        }
+        assert!(!compact_layout(1536.,864.));
+        assert!(!compact_layout(1280.,800.));
+    }
     #[test]fn playback_transitions(){
         let mut s=StudioState::default();s.pause();assert_eq!(s.playback,Playback::Stopped);
         s.play();s.pause();assert_eq!(s.playback,Playback::Paused);

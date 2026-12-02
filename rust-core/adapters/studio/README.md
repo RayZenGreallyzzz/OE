@@ -88,3 +88,18 @@ UI-02.1 CI #436 Linux/Windows success, macOS queued; three Linux tests,
 brand checksum and live Xvfb capture passed. Actual screenshot artifact
 15652313757, 1536x864, 30538 colors, 13 live draws. Screenshot ZIP and PNG
 verified. Actual design remains a basic foundation, not reference parity.
+
+## UI-02.3 — Android startup correction
+
+CI #449 (46973381323) failed Android build with E0560:
+NativeOptions.android_app is absent in eframe 0.27.2. The version-specific
+source exposes event_loop_builder (FnOnce); use with_android_app on
+the winit builder. Linux/Windows Studio builds passed. New Android APK
+and real mobile startup still unconfirmed.
+
+Compact layout now also handles short landscape screens. Enlarged
+playback buttons, shorter brand/status, wrapped viewport labels.
+New layout breakpoint test and Xvfb wide/portrait/landscape captures;
+desktop smoke commands --smoke-portrait and --smoke-landscape render
+the shared compact interface at 390x844 and 844x390 logical points.
+These are not Android runtime captures. New CI pending.

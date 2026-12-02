@@ -866,3 +866,26 @@ transitive dependencies under GPU package separately; core remains std-only.
 Stage 12 CI #252: 80 core + 13 importer tests passed, Linux/Windows,
 ARM64/APK and native adapters successful; macOS queued at review.
 Stage 13 code not yet verified in CI.
+
+## Embedded GLB base color (0.6, Stage 14)
+
+`oe_import::glb::import_opaque_primitive` imports one selected primitive,
+its simplified base-color material and optional embedded PNG into Assets.
+Caller supplies PrimitiveIds (mesh/material/optional texture ID), input
+bytes, selected mesh/primitive, GlbLimits, PngLimits and shared Budget.
+Default material is white; baseColorFactor is directly quantized to RGBA8.
+Only OPAQUE, alpha factor 1 and fully opaque embedded PNG are supported;
+baseColorTexture must use TEXCOORD_0 and bufferView image/png in the BIN.
+No external URI, JPEG, additional UV set or selected material extensions.
+This is an OE base-color approximation, not full glTF PBR: sampler state,
+other material channels, lighting and color-space conversion are not used.
+Geometry and material metadata are parsed separately; JSON allowance is
+reserved for each parse, PNG decoding uses existing limits. Caller input
+and parser allocator overhead excluded. Asset insertion copies the payloads.
+On ordinary insertion error, newly added entries are rolled back; preexisting
+IDs are never overwritten. Use one Budget for unified accounting.
+Five additional tests cover embedded PNG, flat/default color, duplicate and
+capacity rollback, texture budget failure and invalid/unsupported image or
+material. Stage 14 CI not yet verified. Stage 13 source and CI setup were
+committed before Stage 14; CI #265 was still running at time of writing.
+The standalone importer Cargo.lock blob matches CI #252 artifact byte-for-byte.

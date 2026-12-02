@@ -33,7 +33,7 @@ fn finite(m: Mat4) -> bool { m.cols.iter().flatten().all(|v| v.is_finite()) }
 /// Reusable device-owned offscreen frame attachments. No native surface yet.
 /// Drop releases the logical color/depth reservation; recreate to resize.
 pub struct FrameTarget {
-    owner:Arc<()>,
+    pub(super) owner:Arc<()>,
     width:u32,height:u32,
     color:wgpu::Texture,
     _depth:wgpu::Texture,

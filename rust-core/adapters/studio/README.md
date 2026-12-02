@@ -72,3 +72,19 @@ brackets with optional low-cost layered strokes. Added X11 runtime/dev
 packages and Xvfb screenshot capture via xdotool/ImageMagick; archive only
 an actual window capture after smoke success, dimensions/color count
 checked. New CI and visual comparison pending. No screenshot claimed yet.
+
+## UI-02.2 — Android-first platform kit
+
+Shared Studio library (desktop entry and Android NativeActivity entry),
+compact layout below 1100 logical points with Scene/Objects/Inspect/Assets/AI
+touch pages. Separate game.oe.studio APK, ARM64, API 26+, Vulkan required.
+CI cross-link, ELF/16KiB verification, packaging and debug signatures
+configured; #446 queued. No APK verified yet. Physical lifecycle, screen
+insets, touch, orientation, storage and memory tests remain required.
+Desktop x64 release builds remain available. iOS, WebAssembly and further
+ARM/desktop variants are planned, not implemented.
+
+UI-02.1 CI #436 Linux/Windows success, macOS queued; three Linux tests,
+brand checksum and live Xvfb capture passed. Actual screenshot artifact
+15652313757, 1536x864, 30538 colors, 13 live draws. Screenshot ZIP and PNG
+verified. Actual design remains a basic foundation, not reference parity.

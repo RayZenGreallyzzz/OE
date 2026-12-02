@@ -4,7 +4,7 @@ use oe_core::{assets::{Assets,Material,cube},budget::Budget,camera::Camera,
     compute::ComputeBackend,ecs::World,math::{Vec3,Quat,Transform},
     render::{Draw,MeshId,MaterialId,Renderable,extract}};
 use oe_gpu::{Gpu,graphics::{GraphicsResources,FrameTarget,RenderLimits},
-    surface::{SurfacePresenter,PresentStatus}};
+    surface::{SurfacePresenter,PresentStatus},hud::HudText};
 use std::{cell::Cell,rc::Rc,sync::Arc};
 use winit::{dpi::PhysicalSize,event::{Event,WindowEvent},event_loop::{EventLoop,ControlFlow},
     window::{Window,WindowBuilder}};
@@ -61,7 +61,7 @@ impl Scene{
         let vp=Camera::perspective(Vec3::ZERO,Quat::IDENTITY,1.,
             target.width() as f32/target.height() as f32,0.1,100.).unwrap().view_projection();
         self.gpu.render_to_target(&self.resources,target,&self.draws,vp,[18,24,36,255],RenderLimits::default()).unwrap();
-        match self.presenter.present(&self.gpu,target).expect("present frame"){
+        match self.presenter.present_with_hud(&self.gpu,target,&HudText::telemetry(None)).expect("present frame"){
             PresentStatus::Presented=>{self.frames+=1;true}
             PresentStatus::Suspended|PresentStatus::Timeout|PresentStatus::Reconfigured=>false,
         }

@@ -192,6 +192,130 @@ pub fn import_glb(assets:&mut Assets,id:MeshId,bytes:&[u8],mesh:usize,primitive:
     assets.add_mesh(id,imported.vertices(),imported.indices()).map_err(GlbError::Asset)
 }
 
+
+/// Caller-assigned IDs for one imported primitive and its base-color material.
+/// texture must be Some when the selected material references a texture.
+#[derive(Debug,Clone,Copy)]
+pub struct PrimitiveIds {
+    pub mesh:MeshId,
+    pub material:oe_core::render::MaterialId,
+    pub texture:Option<oe_core::assets::TextureId>,
+}
+
+#[derive(Debug)]
+pub enum PrimitiveImportError {
+    Geometry(GlbError),
+    Png(crate::ImportError),
+    Asset(AssetError),
+}
+
+struct BaseColor<'a> {color:[u8;4],png:Option<&'a [u8]>}
+
+// Geometry was validated by decode_glb before this helper runs.
+// The returned slice is borrowed from the original BIN, never from JSON.
+fn base_color<'a>(root:&Value,bin:&'a [u8],mesh:usize,primitive:usize)
+    ->Result<BaseColor<'a>,GlbError>
+{
+    let p=entry(entry(root,"meshes",mesh)?,"primitives",primitive)?;
+    let mut out=BaseColor{color:[255;4],png:None};
+    let Some(index)=p.get("material") else {return Ok(out);};
+    let material=entry(root,"materials",number(index)?)?;
+    no_extensions(material)?;
+    if let Some(mode)=material.get("alphaMode"){
+        if mode.as_str()!=Some("OPAQUE"){return Err(GlbError::Unsupported);}
+    }
+    let Some(pbr)=material.get("pbrMetallicRoughness") else {return Ok(out);};
+    if !pbr.is_object(){return Err(GlbError::Invalid);}
+    no_extensions(pbr)?;
+    if let Some(factor)=pbr.get("baseColorFactor"){
+        let f=factor.as_array().filter(|v|v.len()==4).ok_or(GlbError::Invalid)?;
+        for (i,v) in f.iter().enumerate(){
+            let x=v.as_f64().filter(|x|x.is_finite()&&(0.0..=1.0).contains(x))
+                .ok_or(GlbError::Invalid)?;
+            if i==3&&x!=1.0{return Err(GlbError::Unsupported);}
+            out.color[i]=(x*255.0).round() as u8;
+        }
+    }
+    let Some(info)=pbr.get("baseColorTexture") else {return Ok(out);};
+    if !info.is_object(){return Err(GlbError::Invalid);}
+    no_extensions(info)?;
+    if optional(info,"texCoord",0)?!=0||p.get("attributes").and_then(|a|a.get("TEXCOORD_0")).is_none(){
+        return Err(GlbError::Unsupported);
+    }
+    let texture=entry(root,"textures",field(info,"index")?)?;
+    no_extensions(texture)?;
+    // OE always uses clamp/nearest, not the glTF sampler state.
+    let image=entry(root,"images",field(texture,"source")?)?;
+    no_extensions(image)?;
+    if image.get("uri").is_some()||image.get("mimeType").and_then(Value::as_str)!=Some("image/png"){
+        return Err(GlbError::Unsupported);
+    }
+    let view=entry(root,"bufferViews",field(image,"bufferView")?)?;
+    no_extensions(view)?;
+    if field(view,"buffer")?!=0||view.get("byteStride").is_some(){return Err(GlbError::Unsupported);}
+    let start=optional(view,"byteOffset",0)?;
+    let len=field(view,"byteLength")?;
+    let end=add(start,len)?;
+    if len==0||end>bin.len(){return Err(GlbError::Invalid);}
+    out.png=Some(&bin[start..end]);
+    Ok(out)
+}
+
+/// Import a single primitive with a simplified opaque base-color material.
+/// Geometry, texture and material are added as a group: on an ordinary error,
+/// only entries inserted by this call are removed, never pre-existing entries.
+/// This is not PBR: other material channels and sampler state are ignored;
+/// baseColorFactor is quantized directly to OE's RGBA8 convention, without
+/// linear/sRGB conversion. External images, JPEG, alpha blending and additional
+/// texture coordinate sets are unsupported.
+pub fn import_opaque_primitive(assets:&mut Assets,ids:PrimitiveIds,bytes:&[u8],
+    mesh:usize,primitive:usize,gl:GlbLimits,pl:crate::PngLimits,budget:&Budget)
+    ->Result<(),PrimitiveImportError>
+{
+    use oe_core::assets::Material;
+    use PrimitiveImportError::{Geometry,Png,Asset};
+    if assets.mesh(ids.mesh).is_some()||assets.material(ids.material).is_some(){
+        return Err(Asset(AssetError::Duplicate));
+    }
+    let geometry=decode_glb(bytes,mesh,primitive,gl,budget).map_err(Geometry)?;
+    let base={
+        let (json,bin)=envelope(bytes,gl).map_err(Geometry)?;
+        let _json=budget.reserve(gl.json_allowance).map_err(|e|Geometry(GlbError::Budget(e)))?;
+        let root:Value=serde_json::from_slice(json).map_err(|e|Geometry(GlbError::Json(e)))?;
+        let declared=field(entry(&root,"buffers",0).map_err(Geometry)?,"byteLength").map_err(Geometry)?;
+        // decode_glb already checked declared length; avoid unchecked slicing.
+        let bin=bin.get(..declared).ok_or(Geometry(GlbError::Invalid))?;
+        base_color(&root,bin,mesh,primitive).map_err(Geometry)?
+    };
+    let texture=if let Some(png)=base.png{
+        let id=ids.texture.ok_or(Geometry(GlbError::Invalid))?;
+        if assets.texture(id).is_some(){return Err(Asset(AssetError::Duplicate));}
+        let decoded=crate::decode_png(png,pl,budget).map_err(Png)?;
+        if decoded.rgba().chunks_exact(4).any(|p|p[3]!=255){
+            return Err(Geometry(GlbError::Unsupported));
+        }
+        Some((id,decoded))
+    }else{None};
+    assets.add_mesh(ids.mesh,geometry.vertices(),geometry.indices()).map_err(Asset)?;
+    if let Some((id,image))=&texture{
+        if let Err(e)=assets.add_texture(*id,image.width(),image.height(),image.rgba()){
+            assets.remove_mesh(ids.mesh);
+            return Err(Asset(e));
+        }
+    }
+    let texture_id=texture.as_ref().map(|(id,_)|*id);
+    if let Err(e)=assets.add_material(ids.material,Material{color:base.color,texture:texture_id}){
+        if let Some(id)=texture_id{
+            // No material referred to this newly inserted texture before the call.
+            let removed=assets.remove_texture(id);
+            debug_assert_eq!(removed,Ok(true));
+        }
+        assets.remove_mesh(ids.mesh);
+        return Err(Asset(e));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;

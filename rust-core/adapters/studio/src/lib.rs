@@ -101,7 +101,7 @@ impl Studio{
         let compact=compact_layout(screen.width(),screen.height());
         egui::TopBottomPanel::top("brand").frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(8.))).show(ctx,|ui|{
             ui.horizontal(|ui|{
-                let width=(ui.available_width()*if compact{1.0}else{0.48}).clamp(1.,if compact{430.}else{780.});
+                let width=(ui.available_width()*if compact{1.0}else{0.48}).clamp(1.,if compact{390.}else{520.});
                 ui.add(egui::Image::new((self.brand.id(),Vec2::new(width,width*41./390.))));
                 if ui.available_width()>260.{ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     ui.label(RichText::new(lang.text("INFERNO  /  FOUNDATION")).color(AMBER).strong());
@@ -109,11 +109,12 @@ impl Studio{
                 });}
             });
             theme::ornament(ui,accent);
+            let tab_width=((ui.available_width()-9.*ui.spacing().item_spacing.x)/10.).clamp(86.,if lang==Language::Russian{146.}else{132.});
             egui::ScrollArea::horizontal().id_source("workspace_tabs").show(ui,|ui|{
                 ui.horizontal(|ui|{
                     for (mode,label,sub) in WORKSPACES{
                         let c=match mode{Workspace::Game=>FIRE,Workspace::Ai=>VIOLET,Workspace::Hybrid=>AMBER,_=>MUTED};
-                        if theme::tab(ui,lang.text(label),sub,icons::workspace(mode),if lang==Language::Russian{146.}else{132.},self.state.workspace==mode,c,self.state.glow).clicked(){self.state.workspace=mode;}
+                        if theme::tab(ui,lang.text(label),sub,icons::workspace(mode),tab_width,self.state.workspace==mode,c,self.state.glow).clicked(){self.state.workspace=mode;}
                     }
                 });
             });
@@ -256,7 +257,7 @@ impl Studio{
         let lang=self.language;
         if !self.state.bottom{return;}
         let accent=self.accent();
-        egui::TopBottomPanel::bottom("dock").resizable(true).default_height(if tablet{120.}else{174.}).min_height(90.)
+        egui::TopBottomPanel::bottom("dock").resizable(true).default_height(if tablet{136.}else{174.}).min_height(90.)
             .frame(theme::frame()).show(ctx,|ui|{
                 ui.horizontal_wrapped(|ui|{
                     for (d,name) in [(Dock::Assets,lang.text("RESOURCES")),(Dock::Console,lang.text("CONSOLE")),(Dock::Tasks,lang.text("TASKS")),
@@ -279,13 +280,13 @@ impl Studio{
                 }
                 egui::ScrollArea::vertical().show(ui,|ui|match self.state.dock{
                     Dock::Assets=>{
-                        theme::title(ui,lang.text("PROJECT / ASSETS"),accent);
+                        if !tablet{theme::title(ui,lang.text("PROJECT / ASSETS"),accent);}
                         ui.horizontal_wrapped(|ui|{
                             for (i,(label,detail,icon)) in [(lang.text("Sphere mesh"),lang.text("Procedural / 440 tris"),Icon::Box),
                                 (lang.text("Floor mesh"),lang.text("Procedural / 12 tris"),Icon::Layers),
                                 (lang.text("Materials"),lang.text("4 resident colors"),Icon::Layers)].into_iter().enumerate(){
                                 let texture=self.asset_thumbnails.as_ref().map(|t|t[i].id());
-                                if theme::asset_card(ui,label,detail,icon,texture,accent,self.asset_selected==i).clicked(){self.asset_selected=i;}
+                                if theme::asset_card(ui,label,detail,icon,texture,accent,self.asset_selected==i,tablet).clicked(){self.asset_selected=i;}
                             }
                         });
                         ui.label(lang.text("Importer baseline: PNG / limited GLB (registry pending)"));
@@ -337,7 +338,15 @@ impl Studio{
                 }
                 MobilePage::Resources=>{
                     theme::title(ui,lang.text("PROJECT / ASSETS"),self.accent());
-                    ui.label(lang.text("Sphere mesh / Floor mesh / 4 materials"));
+                    let accent=self.accent();
+                    ui.horizontal_wrapped(|ui|{
+                        for (i,(label,detail,icon)) in [(lang.text("Sphere mesh"),lang.text("Procedural / 440 tris"),Icon::Box),
+                            (lang.text("Floor mesh"),lang.text("Procedural / 12 tris"),Icon::Layers),
+                            (lang.text("Materials"),lang.text("4 resident colors"),Icon::Layers)].into_iter().enumerate(){
+                            let texture=self.asset_thumbnails.as_ref().map(|t|t[i].id());
+                            if theme::asset_card(ui,label,detail,icon,texture,accent,self.asset_selected==i,false).clicked(){self.asset_selected=i;}
+                        }
+                    });
                     ui.label(lang.text("PNG / limited GLB importer; file browser pending"));
                 }
                 MobilePage::Assistant=>{

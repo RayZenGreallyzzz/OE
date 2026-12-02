@@ -125,6 +125,16 @@ jobs:
           name: imported-scene-software-linux
           path: rust-core/imported-scene/
           if-no-files-found: error
+      - name: Embedded GLB and reusable frame target smoke (software Vulkan)
+        run: cargo +stable run --manifest-path adapters/gpu/Cargo.toml --example import_scene -- --software --embedded --output embedded-scene
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: /tmp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: embedded-scene-software-linux
+          path: rust-core/embedded-scene/
+          if-no-files-found: error
       - name: Matrix benchmark (software Vulkan)
         run: cargo +stable run --release --manifest-path adapters/gpu/Cargo.toml --example matrix_benchmark -- --software > matrix-benchmark.csv
         env:

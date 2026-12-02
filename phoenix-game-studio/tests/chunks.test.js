@@ -1,0 +1,16 @@
+'use strict';
+require('../app/src/main/assets/engine.js');
+const assert=require('node:assert/strict'),E=PhoenixEngine;
+const m=E.makeMap(65,67,'iso',5);assert.equal(E.chunkLayout(m).length,9);
+E.paint(m,'terrain',31,32,3);E.paint(m,'objects',64,66,4);E.paint(m,'collision',32,31,1);
+m.heightmap[32*(m.width+1)+32]=1500;m.heightmap[67*(m.width+1)+65]=-200;
+E.blendDab(m,32,32,1,2,.8,.5,new Map());E.blendDab(m,65,67,1,4,1,0,new Map());
+const p=E.packChunks(m);assert.deepEqual(E.unpackChunks(p.world,p.records),m);
+assert.deepEqual(E.affectedHeightChunks(m,32*(m.width+1)+32).sort(),['0_0','0_1','1_0','1_1']);
+const n=E.expandMap(m,128,130);assert.equal(E.vertex(n,32,32),1500);assert.equal(E.vertex(n,65,67),-200);assert.equal(n.terrain[32*n.width+31],3);assert.deepEqual(n.blend[E.blendIndex(n,128,128)],m.blend[E.blendIndex(m,128,128)]);assert.equal(n.objects[66*n.width+64],4);
+assert.deepEqual(E.unpackChunks(...Object.values(E.packChunks(n))),n);
+const blank=E.makeMap(256,256);const b=E.packChunks(blank);assert.equal(b.records.length,0);assert.deepEqual(E.unpackChunks(b.world,b.records),blank);
+const layout=E.chunkLayout(blank),bounds=new Map(layout.map(c=>[c.id,E.chunkBounds(blank,c)]));const visible=E.visibleChunks(blank,layout,bounds,{x:0,y:0,zoom:1},400,400,0);assert(visible.length>0&&visible.length<64);
+const bad=JSON.parse(JSON.stringify(p));bad.records[0].cells.push([64,64,0,0,0]);assert.throws(()=>E.unpackChunks(bad.world,bad.records));
+const old=E.makeMap();old.version=1;delete old.blend;assert.equal(E.validate(old).version,2);
+console.log('Chunk tests passed: boundary ownership, expansion, sparse round-trip, culling, migration, invalid data');

@@ -103,8 +103,48 @@ fn main() {
     write!(f,"P6\n{} {}\n255\n",image.width(),image.height()).unwrap();
     for p in image.rgba().chunks_exact(4){f.write_all(&p[..3]).unwrap();}
     f.flush().unwrap();
-    drop(image);
+    // A persistent snapshot deduplicates shared geometry/textures, even
+    // across separate materials, and survives host-side asset removal.
+    assert!(assets.remove_material(MaterialId(4)));
+    assert!(assets.remove_texture(TextureId(2)).unwrap());
+    assets.add_material(MaterialId(5),Material{color:[255;4],texture:Some(TextureId(1))}).unwrap();
+    let mut second=draws[0];
+    second.material=MaterialId(5);
+    let both=[draws[0],second];
+    let baseline=budget.used();
+    let hold=budget.reserve(budget.available()).unwrap();
+    assert!(gpu.prepare_graphics(&assets,&both,limits).is_err());
+    drop(hold);
+    assert_eq!(budget.used(),baseline);
+    let snapshot=gpu.prepare_graphics(&assets,&both,limits).unwrap();
+    assert_eq!(snapshot.mesh_count(),1);
+    assert_eq!(snapshot.material_count(),2);
+    assert_eq!(snapshot.texture_count(),1);
+    assert_eq!(snapshot.resident_bytes(),24*20+36*4+24);
+    assert_eq!(budget.used(),baseline+snapshot.resident_bytes());
     drop(assets);
+    let baseline=budget.used();
+    for _ in 0..3 {
+        let cached=gpu.render_prepared(&snapshot,&draws,vp,129,97,clear,limits).unwrap();
+        assert_eq!(cached.rgba(),image.rgba());
+        drop(cached);
+        assert_eq!(budget.used(),baseline);
+    }
+    let mut absent=draws[0];
+    absent.mesh=MeshId(999);
+    assert!(gpu.render_prepared(&snapshot,&[absent],vp,129,97,clear,limits).is_err());
+    let mut shifted=draws[0];
+    shifted.model=Transform{translation:Vec3::new(100.,0.,-3.),..Transform::default()}.matrix();
+    let offscreen=gpu.render_prepared(&snapshot,&[shifted],vp,129,97,clear,limits).unwrap();
+    assert!(offscreen.rgba().chunks_exact(4).all(|p|p==clear));
+    drop(offscreen);
+    assert_eq!(budget.used(),baseline);
+    let other=Gpu::new(Budget::new(1024*1024),fallback).unwrap();
+    assert!(matches!(other.render_prepared(&snapshot,&draws,vp,129,97,clear,limits),
+        Err(oe_core::device_buffer::TransferError::ForeignBuffer)));
+    drop(snapshot);
+    drop(image);
     assert_eq!(budget.used(),0);
+    println!("Persistent graphics checks passed: shared uploads, repeated frames, snapshot lifetime and budget.");
     println!("Offscreen graphics checks passed: {} ({:?}), wrote {path}",gpu.name(),gpu.kind());
 }

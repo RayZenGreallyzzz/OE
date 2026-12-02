@@ -2,12 +2,20 @@
 #![forbid(unsafe_code)]
 use oe_core::{assets::{Assets,Material,cube},budget::Budget,camera::Camera,
     compute::ComputeBackend,ecs::World,math::{Vec3,Quat,Transform},
+    actions::{Actions,ActionId,Binding,Control},
     render::{Draw,MeshId,MaterialId,Renderable,extract}};
 use oe_gpu::{Gpu,graphics::{GraphicsResources,FrameTarget,RenderLimits},
     surface::{SurfacePresenter,PresentStatus},hud::HudText};
 use std::{cell::Cell,rc::Rc,sync::Arc};
-use winit::{dpi::PhysicalSize,event::{Event,WindowEvent},event_loop::{EventLoop,ControlFlow},
+use winit::{dpi::PhysicalSize,event::{Event,WindowEvent,ElementState},event_loop::{EventLoop,ControlFlow},
+    keyboard::{KeyCode,PhysicalKey},
     window::{Window,WindowBuilder}};
+
+const TOGGLE:ActionId=ActionId(1);
+const RESET:ActionId=ActionId(2);
+const SPACE:Control=Control{device:1,code:1};
+const P_KEY:Control=Control{device:1,code:2};
+const R_KEY:Control=Control{device:1,code:3};
 
 struct Scene {
     gpu:Gpu,
@@ -16,6 +24,10 @@ struct Scene {
     target:Option<FrameTarget>,
     draws:Vec<Draw>,
     frames:u64,
+    actions:Actions,
+    spinning:bool,
+    angle:f32,
+    action_bytes:usize,
     budget:Budget,
 }
 impl Scene{
@@ -37,7 +49,15 @@ impl Scene{
         let resources=gpu.prepare_graphics(&assets,&draws,RenderLimits::default()).unwrap();
         drop(assets);
         eprintln!("OE desktop adapter={} kind={:?} surface={:?}",gpu.name(),gpu.kind(),presenter.format());
-        let mut scene=Self{gpu,presenter,resources,target:None,draws,frames:0,budget};
+        let before=budget.used();
+        let actions=Actions::new(&[
+            Binding{control:SPACE,action:TOGGLE},
+            Binding{control:P_KEY,action:TOGGLE},
+            Binding{control:R_KEY,action:RESET},
+        ],3,&budget).unwrap();
+        let action_bytes=budget.used()-before;
+        let mut scene=Self{gpu,presenter,resources,target:None,draws,frames:0,
+            actions,spinning:true,angle:0.,action_bytes,budget};
         scene.resize(window.inner_size());
         scene
     }
@@ -50,11 +70,14 @@ impl Scene{
             self.target=Some(self.gpu.create_frame_target(size.width,size.height).expect("frame target"));
         }
         let target_bytes=self.target.as_ref().map_or(0,FrameTarget::resident_bytes);
-        assert_eq!(self.budget.used(),self.resources.resident_bytes()+target_bytes);
+        assert_eq!(self.budget.used(),self.resources.resident_bytes()+target_bytes+self.action_bytes);
     }
     fn draw(&mut self)->bool{
         let Some(target)=self.target.as_mut() else{return false;};
-        let angle=(self.frames%360) as f32*0.025;
+        if self.actions.state(TOGGLE).unwrap().pressed{self.spinning=!self.spinning;}
+        if self.actions.state(RESET).unwrap().pressed{self.angle=0.;}
+        self.actions.begin_frame();
+        let angle=self.angle;
         self.draws[0].model=Transform{translation:Vec3::new(0.,0.,-3.),
             rotation:Quat::from_axis_angle(Vec3::new(0.4,1.,0.),angle).unwrap(),
             scale:Vec3::new(1.2,1.2,1.2)}.matrix();
@@ -62,7 +85,11 @@ impl Scene{
             target.width() as f32/target.height() as f32,0.1,100.).unwrap().view_projection();
         self.gpu.render_to_target(&self.resources,target,&self.draws,vp,[18,24,36,255],RenderLimits::default()).unwrap();
         match self.presenter.present_with_hud(&self.gpu,target,&HudText::telemetry(None)).expect("present frame"){
-            PresentStatus::Presented=>{self.frames+=1;true}
+            PresentStatus::Presented=>{
+                self.frames+=1;
+                if self.spinning{self.angle=(self.angle+0.025)%std::f32::consts::TAU;}
+                true
+            }
             PresentStatus::Suspended|PresentStatus::Timeout|PresentStatus::Reconfigured=>false,
         }
     }
@@ -89,6 +116,24 @@ fn main(){
         match event{
             Event::WindowEvent{window_id,event} if window_id==window.id()=>match event{
                 WindowEvent::CloseRequested=>elwt.exit(),
+                WindowEvent::Focused(false)=>{
+                    scene.actions.release_all();
+                    scene.actions.begin_frame();
+                }
+                WindowEvent::KeyboardInput{event,..}=>{
+                    let control=match event.physical_key{
+                        PhysicalKey::Code(KeyCode::Space)=>Some(SPACE),
+                        PhysicalKey::Code(KeyCode::KeyP)=>Some(P_KEY),
+                        PhysicalKey::Code(KeyCode::KeyR)=>Some(R_KEY),
+                        _=>None,
+                    };
+                    if let Some(control)=control{
+                        if !event.repeat{
+                            scene.actions.set(control,event.state==ElementState::Pressed).unwrap();
+                            window.request_redraw();
+                        }
+                    }
+                }
                 WindowEvent::Resized(size)=>{
                     scene.resize(size);
                     if resize_requested&&size==PhysicalSize::new(400,300){resized=true;}

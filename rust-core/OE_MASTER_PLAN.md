@@ -147,7 +147,9 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 20 QA extension: GPU smoke checks switching lit/unlit on the same target, preservation after invalid projective model or exhausted uniform budget, and rotated nonuniformly scaled quad against CPU Lambert reference (one-channel-step tolerance). Commit 1d84ca05d7cf93ada33e8d1c98f20ee56cebe13d. Tests not yet executed.
 - [ ] Confirm Stage 20: previous and QA-extension heads returned no CI runs; v4 APK and lit/unlit images unavailable. User reported checking v3 Interactive HUD; individual gestures/FPS/logcat not documented. Confirm GPU regression before further graphics changes.
 - [x] Stage 21: independent physics foundation, SphereBody + ECS Transform, fixed-step semi-implicit Euler gravity, static horizontal plane, restitution and low-speed bounce suppression, bounded scratch Budget, checked transactional step. Six unit tests and 32-sphere/800-step smoke in CI. No inter-body collisions, mass, friction, angular dynamics or CCD yet. New CI pending.
-- [ ] Confirm Stage 21 tests; next bounded sphere/sphere collision and broad phase, then visible physics scene; retain GPU QA and input/asynchronous scheduling tasks.
+- [ ] Confirm Stage 21 tests; CI run still absent at inspection.
+- [x] Stage 22: SphereBody positive finite mass, optional step_collisions, 1..8 sequential passes, bounded all-pairs checks, f64 intermediate math, restitution/mass-weighted correction, plane constraint, transactional ECS update; six new tests and 16-sphere analytic collision smoke. Legacy floor-only step retained. No spatial broad phase, friction/angular dynamics/CCD/stack convergence guarantee. New CI pending.
+- [ ] Confirm Stage 20–22; next spatial broad phase and visible physics scene, retain GPU QA and input/asynchronous scheduling tasks.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 

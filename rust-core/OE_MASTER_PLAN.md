@@ -291,3 +291,25 @@ selected Sphere_03 inspector, bottom dock). This confirms app launch and
 basic UI display, not sustained FPS, thermal performance, lifecycle or
 ECO v2/v3. User also supplied approved concept for comparison; visual
 fidelity remains a priority. Core/main and old editor unchanged.
+
+## UI-02.6 — INFERNO Visual Overhaul, pass 1
+
+Compared approved Russian INFERNO concept and user's 1280x800 real
+A523 capture. Actual UI was too flat, missing pictograms and metal-like
+angular trim. Added shared vector icon painter, darkened panel tokens,
+angular two-line workspace tabs with persistent orange Game / violet AI /
+amber Hybrid accents, double borders, corner header trim, decorative
+accent stripes, custom play/pause/stop controls and selected scene rows.
+Existing resource entries now have selectable cards with symbolic vector
+pictograms and real asset labels, NOT fabricated thumbnails or imports.
+Both EN/RU use the same UI components, labels clipped/tooltip available.
+No blur pass or animated glow; no added image/font dependency. This is a
+visual foundation pass, not full reference fidelity. Original brand still
+uses 390x41 JPEG. Detailed original ornaments, actual mesh thumbnails,
+assistant avatar, full asset tree and PBR scenery remain pending. Custom
+controls use pointer interactions; keyboard/accessibility work remains.
+Android versionCode 4 (0.1-inferno-visual); new CI unconfirmed. Last checked
+#487 bilingual and #473 ECO queued. #461 Android responsive v1 and desktop
+Linux/Windows succeeded. Do not present v1 as the latest visual build.
+Main, existing editor and core untouched. Next verify screenshot and APK
+of the newest changes on A523 before further fidelity work.

@@ -23,6 +23,7 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> picker;
     private File pending;
     private final ExportBridge exporter = new ExportBridge();
+    private final ChunkDisk chunkDisk = new ChunkDisk();
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -47,6 +48,8 @@ public class MainActivity extends Activity {
         s.setJavaScriptCanOpenWindowsAutomatically(false);
         s.setAllowContentAccess(true);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        chunkDisk.init();
+        web.addJavascriptInterface(chunkDisk, "PhoenixChunkDisk");
         web.addJavascriptInterface(exporter, "PhoenixAndroid");
         web.setWebViewClient(new WebViewClient() {
             @Override public void onPageFinished(WebView v, String url) {
@@ -63,7 +66,7 @@ public class MainActivity extends Activity {
                 if ("https".equals(scheme) && "appassets.androidplatform.net".equals(uri.getHost())
                     && path!=null && path.startsWith("/assets/") && !path.contains("..")) {
                     String asset=path.substring("/assets/".length());
-                    if (!asset.equals("index.html") && !asset.equals("engine.js") && !asset.equals("studio.js") && !asset.equals("branding/splash.jpg") && !asset.startsWith("vendor/"))
+                    if (!asset.equals("index.html") && !asset.equals("engine.js") && !asset.equals("studio.js") && !asset.equals("storage.js") && !asset.equals("branding/splash.jpg") && !asset.startsWith("vendor/"))
                         return blocked();
                     String mime=asset.endsWith(".js")||asset.endsWith(".mjs")?"application/javascript":
                         asset.endsWith(".wasm")?"application/wasm":
@@ -135,6 +138,61 @@ public class MainActivity extends Activity {
             }).start();
         }
     }
+    public class ChunkDisk {
+        private File dir;
+        private long bytes;
+        private final long LIMIT = 256L * 1024 * 1024;
+        synchronized void init() {
+            File parent = new File(getFilesDir(), "chunk-scratch");
+            if (!parent.exists()) parent.mkdirs();
+            // Scratch files are not the durable project; remove abandoned sessions.
+            File[] old = parent.listFiles();
+            if (old != null) for (File f : old) {
+                File[] children = f.listFiles();
+                if (children != null) for (File child : children) child.delete();
+                f.delete();
+            }
+            dir = new File(parent, java.util.UUID.randomUUID().toString());
+            if (!dir.mkdirs()) dir = null;
+            bytes = 0;
+        }
+        private File file(String key) throws IOException {
+            if (dir == null || key == null || !key.matches("layer_[0-9]+_(terrain|objects|collision|heightmap|blend)_[0-9]+_[0-9]+"))
+                throw new IOException("Invalid page key");
+            return new File(dir, key + ".json");
+        }
+        @JavascriptInterface public synchronized boolean put(String key, String data) {
+            File tmp = null;
+            try {
+                File dst = file(key);
+                byte[] raw = data.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                long before = dst.length();
+                if (raw.length > 8 * 1024 * 1024 || bytes - before + raw.length > LIMIT) return false;
+                tmp = File.createTempFile("page-", ".tmp", dir);
+                try (FileOutputStream out = new FileOutputStream(tmp)) { out.write(raw); }
+                // Same directory rename replaces the prior page atomically on Android/Linux.
+                if (!tmp.renameTo(dst)) return false;
+                bytes += raw.length - before;
+                return true;
+            } catch (Exception ex) { return false; }
+            finally { if (tmp != null && tmp.exists()) tmp.delete(); }
+        }
+        @JavascriptInterface public synchronized String get(String key) {
+            try {
+                File f = file(key);
+                if (!f.isFile() || f.length() > 8 * 1024 * 1024) return null;
+                try (InputStream in = new FileInputStream(f); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                    byte[] buf = new byte[65536]; int n;
+                    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                    return out.toString("UTF-8");
+                }
+            } catch (Exception ex) { return null; }
+        }
+        @JavascriptInterface public synchronized void remove(String key) {
+            try { File f = file(key); long n = f.length(); if (f.delete()) bytes -= n; } catch (Exception ignored) {}
+        }
+    }
+
     public class ExportBridge {
         private File temp;
         private OutputStream stream;

@@ -1,5 +1,5 @@
 //! Reference offscreen GPU renderer: indexed opaque textured meshes and depth.
-//! Synchronous; explicit resident snapshots, no surface or lighting yet.
+//! Synchronous resident snapshots and optional directional diffuse lighting.
 use super::{Gpu, transfer_backend};
 use oe_core::{assets::{Assets,Material,TextureId}, budget::Reservation, device_buffer::TransferError,
     math::Mat4, lighting::DirectionalLight, render::{Draw,MeshId,MaterialId}};
@@ -32,7 +32,7 @@ fn mul(a: usize, b: usize) -> Result<usize, TransferError> {
 }
 fn finite(m: Mat4) -> bool { m.cols.iter().flatten().all(|v| v.is_finite()) }
 
-/// Reusable device-owned offscreen frame attachments. No native surface yet.
+/// Reusable device-owned frame attachments, usable for readback or presentation.
 /// Drop releases the logical color/depth reservation; recreate to resize.
 pub struct FrameTarget {
     pub(super) owner:Arc<()>,

@@ -8,6 +8,7 @@ mod android {
         compute::ComputeBackend,ecs::World,math::{Vec2,Vec3,Quat,Transform},
         input::{OrbitInput,PointerPhase,FrameMeter},
         lighting::DirectionalLight,
+        playground::{self,Playground},
         render::{Draw,MeshId,MaterialId,Renderable,extract}};
     use oe_gpu::{Gpu,graphics::{GraphicsResources,FrameTarget,RenderLimits},
         surface::{SurfacePresenter,PresentStatus},hud::HudText};
@@ -26,6 +27,9 @@ mod android {
         gpu:Gpu,
         window:Arc<Window>,
         draws:Vec<Draw>,
+        cube:Draw,
+        playground:Playground,
+        show_physics:bool,
         budget:Budget,
         input:OrbitInput,
         meter:FrameMeter,
@@ -42,7 +46,7 @@ mod android {
             });
             let surface=instance.create_surface(window.clone()).map_err(fail)?;
             let (gpu,presenter)=SurfacePresenter::new(&instance,surface,budget.clone(),false).map_err(fail)?;
-            let mut assets=Assets::new(budget.clone(),3);
+            let mut assets=Assets::new(budget.clone(),9);
             let (v,i)=cube();
             assets.add_mesh(MeshId(1),&v,&i).map_err(fail)?;
             assets.add_texture(TextureId(1),2,2,&[
@@ -55,11 +59,16 @@ mod android {
             world.insert(e,Renderable{mesh:MeshId(1),material:MaterialId(1),visible:true}).map_err(fail)?;
             let mut draws=Vec::new();
             if extract(&world,1,&mut draws)||draws.len()!=1{return Err("draw extraction failed".into());}
+            let cube=draws[0];
+            playground::add_assets(&mut assets).map_err(fail)?;
+            let playground=Playground::new().map_err(fail)?;
+            playground.extract(&mut draws);
+            draws.push(cube);
             let resources=gpu.prepare_graphics(&assets,&draws,RenderLimits::default()).map_err(fail)?;
             drop(assets);
             log::info!("adapter={} kind={:?} surface={:?}",gpu.name(),gpu.kind(),presenter.format());
             let size=window.inner_size();
-            let mut scene=Self{target:None,resources,presenter,gpu,window,draws,budget,input:OrbitInput::default(),meter:FrameMeter::default(),hud:HudText::telemetry(None),last_frame:Instant::now(),frames:0};
+            let mut scene=Self{target:None,resources,presenter,gpu,window,draws,cube,playground,show_physics:true,budget,input:OrbitInput::default(),meter:FrameMeter::default(),hud:HudText::telemetry(None),last_frame:Instant::now(),frames:0};
             scene.resize(size)?;
             Ok(scene)
         }
@@ -78,6 +87,7 @@ mod android {
         }
         fn reset_gestures(&mut self){
             self.input.cancel_all();
+            self.playground.reset_clock();
             self.meter.reset();
             self.hud=HudText::telemetry(None);
             self.last_frame=Instant::now();
@@ -90,6 +100,17 @@ mod android {
                 TouchPhase::Ended=>PointerPhase::End,
                 TouchPhase::Cancelled=>PointerPhase::Cancel,
             };
+            // Tap the diagnostics panel to switch between the two scenes.
+            // Match the presentation shader's physical-pixel panel bounds.
+            let scale=(target.width().min(target.height())/200).clamp(1,4);
+            if phase==PointerPhase::Start&&self.input.active_count()==0
+                &&t.location.x>=8.&&t.location.y>=8.
+                &&t.location.x<f64::from(8+84*scale)&&t.location.y<f64::from(8+18*scale){
+                self.show_physics=!self.show_physics;
+                self.input.reset();self.reset_gestures();
+                log::info!("scene={}",if self.show_physics{"physics"}else{"cube"});
+                return;
+            }
             // Android can deliver stale contacts after focus/size changes.
             let _=self.input.pointer(t.id,phase,Vec2::new(t.location.x as f32,t.location.y as f32),
                 Vec2::new(target.width() as f32,target.height() as f32));
@@ -99,13 +120,33 @@ mod android {
             let start=Instant::now();
             let dt=start.duration_since(self.last_frame);
             self.last_frame=start;
-            self.input.advance(dt);
-            self.draws[0].model=Transform{translation:Vec3::new(0.,0.,-self.input.distance()),
-                rotation:self.input.rotation(),
-                scale:Vec3::new(1.0,1.0,1.0)}.matrix();
-            let vp=Camera::perspective(Vec3::ZERO,Quat::IDENTITY,1.,
-                target.width() as f32/target.height() as f32,0.1,100.)
-                .ok_or("invalid camera")?.view_projection();
+            let aspect=target.width() as f32/target.height() as f32;
+            let vp=if self.show_physics{
+                let report=self.playground.advance(dt,&self.budget).map_err(fail)?;
+                if report.restarted{log::info!("physics playground restarted");}
+                if self.frames%120==0{
+                    log::info!("physics steps={} floor={} sphere={} sweep={} pairs={} dropped_ms={}",
+                        report.steps,report.floor_contacts,report.sphere_contacts,
+                        report.sweep_checks,report.pair_checks,report.dropped.as_millis());
+                }
+                self.playground.extract(&mut self.draws);
+                let base=Quat::from_axis_angle(Vec3::new(1.,0.,0.),-0.36).ok_or("invalid camera")?;
+                let rotation=self.input.rotation().compose(base);
+                let center=Vec3::new(0.,1.5,0.);
+                let distance=(self.input.distance()*3.2).max(5.5)/aspect.min(1.);
+                let position=center+rotation.rotate(Vec3::new(0.,0.,distance));
+                Camera::perspective(position,rotation,0.9,aspect,0.1,100.)
+                    .ok_or("invalid physics camera")?.view_projection()
+            }else{
+                self.input.advance(dt);
+                self.draws.clear();
+                let mut cube=self.cube;
+                cube.model=Transform{translation:Vec3::new(0.,0.,-self.input.distance()),
+                    rotation:self.input.rotation(),scale:Vec3::ONE}.matrix();
+                self.draws.push(cube);
+                Camera::perspective(Vec3::ZERO,Quat::IDENTITY,1.,aspect,0.1,100.)
+                    .ok_or("invalid cube camera")?.view_projection()
+            };
             let light=DirectionalLight::new(Vec3::new(-0.5,0.8,1.),0.28).ok_or("invalid light")?;
             self.gpu.render_to_target_lit(&self.resources,target,&self.draws,vp,[18,24,36,255],RenderLimits::default(),Some(light)).map_err(fail)?;
             let status=self.presenter.present_with_hud(&self.gpu,target,&self.hud).map_err(fail)?;

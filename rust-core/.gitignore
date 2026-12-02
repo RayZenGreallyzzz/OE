@@ -6,3 +6,8 @@
 /adapters/android/smoke/build/
 *.jks
 *.keystore
+
+/imported-scene/
+/gpu-scene.ppm
+/graphics-benchmark.csv
+/matrix-benchmark.csv

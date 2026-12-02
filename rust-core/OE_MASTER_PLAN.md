@@ -153,7 +153,9 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 23: step_spatial sweep-and-prune using longest AABB extent axis, deterministic tie-break, fresh bounds each pass, separate scan and narrow-phase limits, transactional ECS, Budget scratch, no candidate list. Five tests and 256 sparse sphere smoke expect 1020 scans/0 narrow calls versus 130560 exhaustive checks; not measured timing. Dense worst case quadratic, new contacts may wait for next pass. New CI pending.
 - [ ] Confirm Stage 20 QA extension and Stage 21–23; no registered CI at inspection. Physical v4 QA remains pending.
 - [x] Stage 24: shared Playground (12 spheres, 13 draws, procedural UV sphere, floor, fixed-step spatial collisions, bounded catch-up, periodic restart), Android v5 default physics mode with orbit/pinch and HUD-tap cube toggle, three core tests, GPU initial/after 200 steps PPM smoke and CI artifact. New CI/APK/device execution not confirmed. No walls, user forces, friction or full rigid-body dynamics.
-- [ ] Confirm Stage 20 QA extension and Stage 21–24; obtain v5 APK and scene frames; physical Android testing, general input actions and async scheduling.
+- [ ] Confirm Stage 20 QA extension and Stage 21–24; no CI run returned for recent heads at inspection; v5 APK/frames not available.
+- [x] Stage 25: perspective Ray and analytic sphere intersection, nearest sphere selection with floor occlusion, validated J/m impulse, bounded demo kick, single-contact TapTracker, Android v6 tap-to-kick using last presented camera, five tests. No new dependencies. New CI/device verification pending.
+- [ ] Confirm Stage 21–25 and obtain newest physics APK/frames; test touch kicks, camera, pause/resume, HUD and budget on device. Next general input actions, async scheduling, then physics friction/constraints as appropriate; retain full master-plan priorities.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 

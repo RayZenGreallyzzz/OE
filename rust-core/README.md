@@ -750,3 +750,30 @@ three repeated frames after dropping CPU assets, transform changes, invalid
 IDs, foreign GPU rejection and budget accounting. New CI is unverified.
 No measured FPS gain or hardware GPU validation yet. No GPU surface or GLB/PNG
 import yet. Resident snapshots are not yet connected to the OERF manager.
+
+## Graphics Performance Benchmark (0.6, Stage 10)
+
+```sh
+cargo run --release --manifest-path rust-core/adapters/gpu/Cargo.toml --example graphics_benchmark -- --software
+```
+
+36 вращающихся кубов (432 треугольника), 257x193 RGBA8 target,
+один mesh и material, общая checkerboard texture 256x256. Два прогрева,
+11 парных измерений, порядок temporary/persistent чередуется. --smoke:
+4 куба, 129x97, текстура 16x16 и 3 пары. Одинаковые Draw transforms,
+камера и backend для обеих политик; точное сравнение RGBA каждого кадра
+и checksum вне измерений, проверка видимых пикселей и возврата резервов.
+CSV: отдельный initial_persistent_prepare_ns (однократная холодная
+подготовка, повторён для контекста, не суммировать по строкам), prepare_ns
+(0 для persistent), frame_ns (render_prepared, включая sync/readback),
+total_ns (с подготовкой/освобождением temporary snapshot). Время создания
+адаптера, Assets, ECS, трансформаций и сравнения результата исключено.
+resident_bytes и output_bytes проверены по Budget; retained_between_frames_bytes
+показывает логическую память снимка между кадрами (0 для temporary),
+не peak, RSS или VRAM. Постоянный снимок остаётся жив при обоих путях,
+его резерв и сравниваемый кадр исключаются из дельт; достаточный общий
+бюджет 32 MiB. Скрытые кеши драйвера могут влиять на результаты.
+CI публикует graphics-benchmark-software-linux CSV. Не измеряет FPS окна,
+ввод/вывод дисплея или физический GPU. Не задан порог ускорения.
+Stage 9 CI #222: Linux stable 80 core tests, 0 ошибок; GPU regression
+ещё выполняется при записи. Stage 10 пока не подтверждён CI.

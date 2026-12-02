@@ -961,3 +961,34 @@ GPU validation yet. CI archives the resolved desktop Cargo.lock; direct
 new dependency pinned, transitive dependencies not yet locked in repository.
 Stage 15 CI #283 passed separate and embedded GLB/PNG scene tests, retained
 frame targets, Linux/Windows and ARM64/APK; macOS queued. Stage 16 unverified.
+
+## Android GPU Engine (0.6, Stage 17)
+
+Separate adapters/android-gpu (oe-android-gpu) NativeActivity cdylib uses
+winit 0.29.15 android-native-activity + rwh_06, wgpu 0.19.4 Vulkan, and
+android_logger 0.14.1 with log. NativeActivity glue owns the entry point;
+no Java/Dex or unsafe handle conversion in the adapter. The exported
+android_main symbol is the sole exception to the unsafe-code lint (no
+unsafe blocks). On Resumed create the window, compatible GPU, surface,
+resident textured cube and frame target. On Suspended drop the target,
+resources, presenter, device and window before returning to the event loop;
+log the logical Budget after release. Focus loss stops scheduled redraw;
+physical resize recreates the target; zero extent suspends acquisition.
+Time-based rotation, redraw requests spaced ~33 ms, not measured FPS.
+Synchronous native event-thread diagnostic; no automatic device-loss
+recovery, touch controls, editor integration or production UI scheduling.
+Vulkan device/driver and surface support are required. 128 MiB logical
+budget excludes swapchain, allocator and driver memory. Android 8+,
+ARM64, target SDK 35. Requires Vulkan-capable device with supported limits.
+Package game.oe.gpu.smoke is separate from game.oe.smoke and the editor.
+CI android-gpu builds with NDK clang/API26, checks AArch64, NativeActivity
+entry symbol, ELF LOAD alignment >=16 KiB and no libc++_shared dependency,
+then aapt2/zipalign/apksigner debug APK; archives lockfile and APK.
+No device/emulator run yet. New dependencies' transitive lockfile pending.
+
+Device verification once a CI APK exists: launch OE GPU Smoke, check
+rotating colored cube, rotate screen, Home and reopen repeatedly. With
+ADB: `adb logcat -s OE-GPU` should show resumed, presented frames,
+resize and released scene (logical bytes=0). Debug key is ephemeral in CI;
+upgrades may require uninstalling only game.oe.gpu.smoke first.
+Stage 16 CI #300 queued at first inspection; Stage 17 not yet verified.

@@ -1,5 +1,5 @@
 //! Small resolution-independent INFERNO pictograms. No font icon dependency.
-use eframe::egui::{Color32,Painter,Pos2,Stroke,Shape,Vec2,Rect};
+use eframe::egui::{Color32,Painter,Stroke,Shape,Vec2,Rect};
 use crate::state::Workspace;
 #[derive(Clone,Copy)]
 pub enum Icon{Game,Brain,Globe,Box,Code,Nodes,Film,Layers,Audio,Chart,Folder,Terminal,Clock,Network,Play,Pause,Stop}

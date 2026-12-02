@@ -1,0 +1,108 @@
+//! Small offline locale catalog shared by all Studio hosts.
+use std::{fs,io::{self,Read,Write},path::{Path,PathBuf}};
+
+#[derive(Debug,Default,Clone,Copy,PartialEq,Eq)]
+pub enum Language{#[default] English,Russian}
+impl Language{
+    pub const ALL:[Self;2]=[Self::English,Self::Russian];
+    pub fn label(self)->&'static str{match self{Self::English=>"English",Self::Russian=>"Русский"}}
+    pub fn code(self)->&'static str{match self{Self::English=>"en",Self::Russian=>"ru"}}
+    pub fn parse(s:&str)->Option<Self>{match s.trim(){"en"=>Some(Self::English),"ru"=>Some(Self::Russian),_=>None}}
+    pub fn text(self,en:&'static str)->&'static str{
+        if self==Self::English{return en;}
+        match en{
+            "INFERNO  /  FOUNDATION"=>"INFERNO / ОСНОВА",
+            "RUST CORE"=>"ЯДРО RUST",
+            "GAME"=>"ИГРЫ","AI"=>"ИИ","HYBRID"=>"ГИБРИД","ASSETS"=>"РЕСУРСЫ","CODE"=>"КОД",
+            "NODES"=>"НОДЫ","ANIMATION"=>"АНИМАЦИЯ","MATERIALS"=>"МАТЕРИАЛЫ","AUDIO"=>"ЗВУК","PROFILER"=>"ПРОФАЙЛЕР",
+            "Game"=>"Игры","Ai"=>"ИИ","Hybrid"=>"Гибрид","Assets"=>"Ресурсы","Code"=>"Код","Nodes"=>"Ноды",
+            "Animation"=>"Анимация","Materials"=>"Материалы","Audio"=>"Звук","Profiler"=>"Профайлер",
+            "File"=>"Файл","View"=>"Вид","Settings"=>"Настройки","Language / Язык"=>"Language / Язык",
+            "Reset demo scene"=>"Сбросить демо-сцену","Exit"=>"Выход","Hierarchy"=>"Иерархия",
+            "Inspector"=>"Инспектор","Bottom dock"=>"Нижняя панель","AI assistant"=>"ИИ-ассистент",
+            "Reset layout"=>"Сбросить компоновку","Neon glow"=>"Неоновое свечение","Preview quality"=>"Качество превью",
+            "Balanced"=>"Баланс","▶ PLAY"=>"▶ ПУСК","Ⅱ PAUSE"=>"Ⅱ ПАУЗА","■ STOP"=>"■ СТОП",
+            "Stopped"=>"Остановлено","Playing"=>"Запущено","Paused"=>"Пауза",
+            "OE CPU reference / wgpu UI"=>"OE: CPU-превью / wgpu UI",
+            "● CORE READY"=>"● ЯДРО ГОТОВО","ms"=>"мс","Logical RAM"=>"Учёт RAM","MiB"=>"МиБ",
+            "Draws"=>"Вызовы отрисовки","GPU / VRAM / OS CPU: not sampled"=>"GPU / VRAM / CPU ОС: нет замеров",
+            "WORKSPACE"=>"ИНСТРУМЕНТЫ","Scene"=>"Сцена","World / Hybrid"=>"Мир / Гибрид",
+            "Resources"=>"Ресурсы","AI models / agents"=>"ИИ-модели / агенты","Node graph"=>"Граф нодов",
+            "SCENE HIERARCHY"=>"ИЕРАРХИЯ СЦЕНЫ","▾ Physics Playground"=>"▾ Физическая сцена",
+            "INSPECTOR"=>"ИНСПЕКТОР","Select a scene object"=>"Выберите объект сцены",
+            "Transform"=>"Трансформация","Position"=>"Позиция","Scale"=>"Масштаб","Physics"=>"Физика",
+            "Mass"=>"Масса","Radius"=>"Радиус","Restitution"=>"Упругость","Speed"=>"Скорость",
+            "Read-only foundation"=>"Только чтение",
+            "RESOURCES"=>"РЕСУРСЫ","CONSOLE"=>"КОНСОЛЬ","TASKS"=>"ЗАДАЧИ","TIMELINE"=>"ТАЙМЛАЙН",
+            "AI LOGS"=>"ЖУРНАЛ ИИ","NETWORK"=>"СЕТЬ","AI ASSISTANT"=>"ИИ-АССИСТЕНТ",
+            "Local assistant backend not connected."=>"Локальный ИИ пока не подключён.",
+            "Model / tools / memory — planned"=>"Модель / инструменты / память — в планах",
+            "PROJECT / ASSETS"=>"ПРОЕКТ / РЕСУРСЫ","Sphere mesh"=>"Меш сферы","Floor mesh"=>"Меш пола",
+            "Procedural / 440 tris"=>"Процедурный / 440 треуг.","Procedural / 12 tris"=>"Процедурный / 12 треуг.",
+            "4 resident colors"=>"4 цвета в памяти",
+            "Importer baseline: PNG / limited GLB (registry pending)"=>"Импорт: PNG / ограниченный GLB (реестр в разработке)",
+            "No Studio import jobs. Core task runtime available; integration pending."=>"Нет задач импорта. Подключение планировщика ядра в разработке.",
+            "Animation timeline — not implemented."=>"Таймлайн анимации пока не реализован.",
+            "No active AI backend."=>"Нет активного ИИ-бэкенда.",
+            "Offline prototype. No network service."=>"Автономный прототип. Сеть не подключена.",
+            "Objects"=>"Объекты","Inspect"=>"Свойства","Select an object first"=>"Сначала выберите объект",
+            "Sphere mesh / Floor mesh / 4 materials"=>"Меш сферы / меш пола / 4 материала",
+            "PNG / limited GLB importer; file browser pending"=>"Импорт PNG / ограниченный GLB; браузер файлов в разработке",
+            "MAIN WORKSPACE"=>"РАБОЧАЯ ОБЛАСТЬ","Perspective"=>"Перспектива","CPU reference / unlit"=>"CPU / без света",
+            "Click a sphere to select"=>"Нажмите на сферу",
+            "Workspace registered. Module integration pending."=>"Рабочая область создана. Модуль пока не подключён.",
+            "Return to live physics scene"=>"Вернуться к физической сцене",
+            "OE Core / physics playground ready"=>"Ядро OE / физическая сцена готова",
+            "INFERNO UI foundation / experimental"=>"Оболочка INFERNO / экспериментальная",
+            "Language preference could not be saved"=>"Не удалось сохранить язык",
+            _=>en,
+        }
+    }
+}
+/// Read at most 16 bytes, ignore missing/corrupt preferences.
+pub fn load(path:Option<&Path>)->Language{
+    let Some(path)=path else{return Language::default();};
+    let Ok(file)=fs::File::open(path)else{return Language::default();};
+    let mut s=String::new();
+    if file.take(16).read_to_string(&mut s).is_err(){return Language::default();}
+    Language::parse(&s).unwrap_or_default()
+}
+pub fn save(path:Option<&Path>,lang:Language)->io::Result<()>{
+    let Some(path)=path else{return Ok(());};
+    if let Some(parent)=path.parent(){fs::create_dir_all(parent)?;}
+    let tmp=path.with_extension("tmp");
+    {let mut f=fs::File::create(&tmp)?;f.write_all(lang.code().as_bytes())?;f.sync_all()?;}
+    fs::rename(tmp,path)
+}
+#[cfg(not(target_os="android"))]
+pub fn desktop_path()->Option<PathBuf>{
+    let env_path=|key:&str|std::env::var_os(key).filter(|v|!v.is_empty()).map(PathBuf::from);
+    let base=if cfg!(target_os="windows"){env_path("APPDATA")}
+        else if cfg!(target_os="macos"){env_path("HOME").map(|p|p.join("Library/Application Support"))}
+        else{env_path("XDG_CONFIG_HOME").or_else(||env_path("HOME").map(|p|p.join(".config")))};
+    base.map(|p|p.join("orvetra-studio").join("language.txt"))
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn codes_and_translation(){
+        for lang in Language::ALL{assert_eq!(Language::parse(lang.code()),Some(lang));}
+        assert_eq!(Language::parse("xx"),None);
+        assert_eq!(Language::Russian.text("Settings"),"Настройки");
+        assert_eq!(Language::English.text("Settings"),"Settings");
+        assert_eq!(Language::Russian.text("Ruins_Gate.glb"),"Ruins_Gate.glb");
+    }
+    #[test]fn preference_roundtrip(){
+        let dir=std::env::temp_dir().join(format!("oe-studio-locale-{}",std::process::id()));
+        let path=dir.join("language.txt");
+        let _=fs::remove_dir_all(&dir);
+        assert_eq!(load(Some(&path)),Language::English);
+        save(Some(&path),Language::Russian).unwrap();
+        assert_eq!(load(Some(&path)),Language::Russian);
+        save(Some(&path),Language::English).unwrap();
+        assert_eq!(load(Some(&path)),Language::English);
+        fs::write(&path,b"invalid").unwrap();
+        assert_eq!(load(Some(&path)),Language::English);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

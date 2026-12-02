@@ -258,3 +258,78 @@ jobs:
           name: oe-core-smoke-arm64-apk
           path: /tmp/oe-smoke-apk/oe-core-smoke-arm64.apk
           if-no-files-found: error
+
+  android-gpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: rust-core
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup target add aarch64-linux-android --toolchain stable
+      - name: Build NativeActivity ARM64 GPU library
+        shell: bash
+        run: |
+          : "${ANDROID_NDK_HOME:?Android NDK required}"
+          bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android26-clang"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang"
+          export CXX_aarch64_linux_android="$bin/aarch64-linux-android26-clang++"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
+          cargo +stable build --release --manifest-path adapters/android-gpu/Cargo.toml --target aarch64-linux-android
+      - name: Verify Android GPU native library
+        shell: bash
+        run: |
+          reader="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          so=adapters/android-gpu/target/aarch64-linux-android/release/liboe_android_gpu.so
+          "$reader" -h -l -d "$so"
+          "$reader" -h "$so" | grep AArch64
+          "$reader" --dyn-syms --wide "$so" | grep ' ANativeActivity_onCreate$'
+          if "$reader" -d "$so" | grep 'libc++_shared.so'; then
+            echo "::error::GPU APK does not package libc++_shared.so"
+            exit 1
+          fi
+          "$reader" -lW "$so" | awk '$1 == "LOAD" { count++; if ($NF != "0x4000" && $NF != "0x10000" && $NF != "0x200000") bad=1 } END { exit (!count || bad) }'
+      - name: Locate or install Android SDK for standalone smoke APK
+        shell: bash
+        run: |
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          : "${sdk:?Android SDK root is missing}"
+          test -d "$sdk"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "Android SDK: $sdk"
+          tools="$sdk/build-tools/35.0.0"
+          if [[ -f "$sdk/platforms/android-35/android.jar" && -x "$tools/d8" && -x "$tools/aapt2" && -x "$tools/zipalign" && -x "$tools/apksigner" ]]; then
+            echo "Required SDK packages already installed"
+          else
+            manager="$(command -v sdkmanager || true)"
+            if [[ -z "$manager" && -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]]; then
+              manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+            fi
+            if [[ -z "$manager" ]]; then
+              manager="$(find "$sdk" -type f -name sdkmanager -path '*/bin/sdkmanager' -print -quit)"
+            fi
+            if [[ -z "$manager" ]]; then
+              echo "::error::SDK packages missing and sdkmanager not found under $sdk"
+              ls -la "$sdk" "$sdk/build-tools" "$sdk/platforms" || true
+              exit 1
+            fi
+            "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          test -f "$sdk/platforms/android-35/android.jar"
+          for tool in d8 aapt2 zipalign apksigner; do test -x "$tools/$tool"; done
+      - name: Package and verify ARM64 GPU smoke APK
+        run: bash adapters/android-gpu/build-apk.sh adapters/android-gpu/target/aarch64-linux-android/release/liboe_android_gpu.so /tmp/oe-gpu-apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oe-gpu-smoke-arm64-apk
+          path: /tmp/oe-gpu-apk/oe-gpu-smoke-arm64.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-gpu-cargo-lock-linux-stable
+          path: rust-core/adapters/android-gpu/Cargo.lock
+          if-no-files-found: error

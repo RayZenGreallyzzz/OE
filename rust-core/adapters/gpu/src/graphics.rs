@@ -1,5 +1,5 @@
-//! Reference offscreen GPU renderer: indexed opaque flat-color meshes and depth.
-//! Synchronous, no surface, textures, lighting, residency or presentation yet.
+//! Reference offscreen GPU renderer: indexed opaque textured meshes and depth.
+//! Synchronous, no surface, lighting, residency or presentation yet.
 use super::{Gpu, transfer_backend};
 use oe_core::{assets::Assets, budget::Reservation, device_buffer::TransferError,
     math::Mat4, render::Draw};
@@ -34,15 +34,19 @@ struct Prepared {
     vertex: wgpu::Buffer,
     index: wgpu::Buffer,
     _uniform: wgpu::Buffer,
+    _texture: wgpu::Texture,
+    _texture_view: wgpu::TextureView,
     bind: wgpu::BindGroup,
     indices: u32,
 }
 
 impl Gpu {
     /// Draw the existing engine's extracted Draw list, using column-major MVP.
-    /// Reject unsupported textured materials rather than silently ignoring them.
+    /// Supports opaque RGBA8 textures, nearest texel lookup and material tint.
+    /// Rejects nonopaque material/texture alpha; no blending or alpha test.
     /// Budget covers logical color/depth/staging/returned bytes and per-draw
-    /// vertex/index/uniform payloads plus vertex packing. Driver overhead excluded.
+    /// vertex/index/uniform/texture payloads plus vertex packing and texture
+    /// upload staging payload. Driver overhead excluded.
     pub fn render_offscreen(&self, assets: &Assets, draws: &[Draw], vp: Mat4,
         width: u32, height: u32, clear: [u8;4], limits: RenderLimits)
         -> Result<RenderedImage, TransferError>
@@ -67,19 +71,30 @@ impl Gpu {
         for draw in draws {
             let mesh = assets.mesh(draw.mesh).ok_or_else(||invalid("missing mesh"))?;
             let material = assets.material(draw.material).ok_or_else(||invalid("missing material"))?;
-            if material.texture.is_some() || material.color[3] != 255 {
-                return Err(invalid("flat opaque renderer does not support texture or alpha"));
+            if material.color[3] != 255 {
+                return Err(invalid("opaque renderer does not support material alpha"));
             }
+            let texture_bytes = if let Some(id) = material.texture {
+                let texture = assets.texture(id).ok_or_else(||invalid("missing texture"))?;
+                if texture.width() > device_limits.max_texture_dimension_2d
+                    || texture.height() > device_limits.max_texture_dimension_2d {
+                    return Err(TransferError::DeviceLimit);
+                }
+                if texture.rgba().chunks_exact(4).any(|p|p[3]!=255) {
+                    return Err(invalid("opaque renderer does not support texture alpha"));
+                }
+                texture.rgba().len()
+            } else { 4 };
             if !finite(vp * draw.model) { return Err(invalid("invalid MVP")); }
             triangles = add(triangles,mesh.indices().len()/3)?;
             if triangles > limits.max_triangles { return Err(invalid("triangle limit exceeded")); }
             u32::try_from(mesh.indices().len()).map_err(|_|TransferError::DeviceLimit)?;
-            let vb = mul(mesh.vertices().len(),12)?;
+            let vb = mul(mesh.vertices().len(),20)?;
             let ib = mul(mesh.indices().len(),4)?;
             if vb as u64 > device_limits.max_buffer_size || ib as u64 > device_limits.max_buffer_size {
                 return Err(TransferError::DeviceLimit);
             }
-            working = add(working, add(add(mul(vb,2)?,ib)?,80)?)?;
+            working = add(working, add(add(add(mul(vb,2)?,ib)?,80)?,mul(texture_bytes,2)?)?)?;
         }
         let output_reservation = self.budget.reserve(image_bytes).map_err(TransferError::Budget)?;
         let _working = self.budget.reserve(working).map_err(TransferError::Budget)?;
@@ -108,8 +123,11 @@ impl Gpu {
             let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label:Some("oe flat pipeline"),layout:None,
                 vertex:wgpu::VertexState {module:&shader,entry_point:"vs_main",buffers:&[
-                    wgpu::VertexBufferLayout {array_stride:12,step_mode:wgpu::VertexStepMode::Vertex,
-                        attributes:&[wgpu::VertexAttribute {format:wgpu::VertexFormat::Float32x3,offset:0,shader_location:0}]}
+                    wgpu::VertexBufferLayout {array_stride:20,step_mode:wgpu::VertexStepMode::Vertex,
+                        attributes:&[
+                            wgpu::VertexAttribute {format:wgpu::VertexFormat::Float32x3,offset:0,shader_location:0},
+                            wgpu::VertexAttribute {format:wgpu::VertexFormat::Float32x2,offset:12,shader_location:1},
+                        ]}
                 ]},
                 primitive:wgpu::PrimitiveState { cull_mode:None,..Default::default() },
                 depth_stencil:Some(wgpu::DepthStencilState {format:wgpu::TextureFormat::Depth32Float,
@@ -127,9 +145,9 @@ impl Gpu {
             for draw in draws {
                 let mesh = assets.mesh(draw.mesh).expect("preflight mesh");
                 let material = assets.material(draw.material).expect("preflight material");
-                let mut positions = Vec::<[f32;3]>::new();
+                let mut positions = Vec::<[f32;5]>::new();
                 positions.try_reserve_exact(mesh.vertices().len()).map_err(transfer_backend)?;
-                positions.extend(mesh.vertices().iter().map(|v|[v.position.x,v.position.y,v.position.z]));
+                positions.extend(mesh.vertices().iter().map(|v|[v.position.x,v.position.y,v.position.z,v.uv.x,v.uv.y]));
                 let vertex = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label:Some("oe positions"),contents:bytemuck::cast_slice(&positions),usage:B::VERTEX,
                 });
@@ -142,11 +160,33 @@ impl Gpu {
                 let uniform = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label:Some("oe draw uniform"),contents:bytemuck::cast_slice(&params),usage:B::UNIFORM,
                 });
+                let (tw,th,texels) = match material.texture {
+                    Some(id) => {
+                        let t = assets.texture(id).expect("preflight texture");
+                        (t.width(),t.height(),t.rgba())
+                    }
+                    None => (1,1,&[255u8;4][..]),
+                };
+                let extent = wgpu::Extent3d {width:tw,height:th,depth_or_array_layers:1};
+                let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label:Some("oe material texture"),size:extent,mip_level_count:1,sample_count:1,
+                    dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,
+                    usage:T::TEXTURE_BINDING|T::COPY_DST,view_formats:&[],
+                });
+                self.queue.write_texture(
+                    wgpu::ImageCopyTexture {texture:&texture,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
+                    texels,wgpu::ImageDataLayout {offset:0,bytes_per_row:Some(tw*4),rows_per_image:Some(th)},extent,
+                );
+                let texture_view = texture.create_view(&Default::default());
                 let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label:Some("oe draw bindings"),layout:&layout,
-                    entries:&[wgpu::BindGroupEntry {binding:0,resource:uniform.as_entire_binding()}],
+                    entries:&[
+                        wgpu::BindGroupEntry {binding:0,resource:uniform.as_entire_binding()},
+                        wgpu::BindGroupEntry {binding:1,resource:wgpu::BindingResource::TextureView(&texture_view)},
+                    ],
                 });
-                prepared.push(Prepared {vertex,index,_uniform:uniform,bind,indices:mesh.indices().len() as u32});
+                prepared.push(Prepared {vertex,index,_uniform:uniform,_texture:texture,
+                    _texture_view:texture_view,bind,indices:mesh.indices().len() as u32});
             }
             let read = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label:Some("oe offscreen readback"),size:staging_bytes as u64,

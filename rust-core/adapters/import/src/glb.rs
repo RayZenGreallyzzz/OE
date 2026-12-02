@@ -514,6 +514,16 @@ mod tests{
         assert_eq!(assets.texture(ids().texture.unwrap()).unwrap().rgba(),&[1,2,3,255]);
     }
     #[test]
+    fn grouped_import_rolls_back_asset_budget_failure(){
+        let (j,bin)=embedded_fixture(255);let b=budget();
+        // Enough for the mesh but not the embedded texture.
+        let store_budget=Budget::new(3*std::mem::size_of::<Vertex>()+12);
+        let mut assets=Assets::new(store_budget.clone(),3);
+        assert!(matches!(import_opaque_primitive(&mut assets,ids(),&pack(&j,&bin),0,0,limits(),png_limits(),&b),
+            Err(PrimitiveImportError::Asset(AssetError::Budget))));
+        assert!(assets.is_empty());assert_eq!(store_budget.used(),0);assert_eq!(b.used(),0);
+    }
+    #[test]
     fn unsupported_materials_and_bad_image_leave_store_empty(){
         let b=budget();let mut assets=Assets::new(b.clone(),3);
         let (j,bin)=embedded_fixture(128);

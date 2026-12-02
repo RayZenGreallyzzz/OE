@@ -382,3 +382,26 @@ V5 desktop and device QA pending at inspection; this APK predates the
 launcher icon and profiler. Next check V6 build, launcher masking and
 screenshots on A523; improve original header art quality and complete
 reference ornament/layout. Never claim complete reference parity yet.
+
+## UI-02.9 — tablet fit and actual profiler QA
+
+CI #511 V5 Linux/Windows/Android success (macOS queued); Linux 9 Studio
+tests, all six responsive EN/RU Xvfb captures passed. Inspected the genuine
+960x600 Russian tablet capture from artifact 15665018098: icon-first
+visual pass and resident thumbnails visible, but bottom card labels are
+clipped at default dock height and workspace tabs require scrolling.
+V7 changes: fit ten workspace tabs to available logical width where
+possible (86-point minimum, scroll fallback, stacked pictogram/label
+when narrower than 125 points). Compact resource cards 64 points high,
+tablet dock 136-point default, skip redundant asset title on Tablet,
+share actual resident preview cards with compact Assets page. Header
+uses the existing approved brand texture at a smaller maximum displayed
+size to reduce magnification; no redraw, no new original high-resolution
+header texture incorporated yet. Exact original dragon artwork remains
+unchanged. Existing 192px launcher derivative from V6 retained.
+Added --smoke-profiler mode (1280x800, ECO, Russian capture via CI):
+render scene for a second, switch to Profiler and assert measured history,
+retain previous smoke checks; seven capture modes total. APK versionCode
+7, 0.1-inferno-tablet. V6 CI #528 still queued at last inspection; V7
+new code/CI not confirmed. Physical tablet feedback remains necessary.
+Core/main/editor untouched. No claim of exact reference visual parity.

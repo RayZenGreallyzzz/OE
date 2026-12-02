@@ -26,6 +26,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install ${{ matrix.rust }} --profile minimal
       - run: cargo +${{ matrix.rust }} test --all-targets
+      - name: Optional asset import tests (stable)
+        if: matrix.rust == 'stable'
+        run: cargo +stable test --manifest-path adapters/import/Cargo.toml
       - run: cargo +${{ matrix.rust }} run --example hybrid
       - run: cargo +${{ matrix.rust }} run --example simulation
       - run: cargo +${{ matrix.rust }} run --example learn_xor
@@ -78,6 +81,7 @@ jobs:
       - run: rustup target add aarch64-linux-android --toolchain stable
       - run: cargo +stable check --all-targets --target aarch64-linux-android
       - run: cargo +stable check --manifest-path adapters/ffi/Cargo.toml --target aarch64-linux-android
+      - run: cargo +stable check --manifest-path adapters/import/Cargo.toml --target aarch64-linux-android
   native-adapters:
     runs-on: ubuntu-latest
     timeout-minutes: 25

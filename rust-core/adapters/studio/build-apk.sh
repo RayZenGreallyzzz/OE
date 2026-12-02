@@ -14,8 +14,12 @@ mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/package/lib/arm64-v8a"
-"$tools/aapt2" link -I "$android" --manifest "$here/AndroidManifest.xml" -o "$work/base.apk"
+mkdir -p "$work/package/lib/arm64-v8a" "$work/res/drawable-nodpi"
+# Verified launcher derivative of the approved dragon and OE logo.
+base64 -d "$here/assets/inferno-launcher.jpg.b64" > "$work/res/drawable-nodpi/inferno_icon.jpg"
+(cd "$work/res/drawable-nodpi" && echo 'c3e5fed7261bd2ae541fa359dd4bbd2d5e3053561f170fe778e28d71f3491953  inferno_icon.jpg' | sha256sum -c -)
+"$tools/aapt2" compile --dir "$work/res" -o "$work/compiled.zip"
+"$tools/aapt2" link -I "$android" --manifest "$here/AndroidManifest.xml" -o "$work/base.apk" "$work/compiled.zip"
 cp "$so" "$work/package/lib/arm64-v8a/liboe_studio.so"
 (cd "$work/package" && zip -q -0 "$work/base.apk" lib/arm64-v8a/liboe_studio.so)
 "$tools/zipalign" -P 16 -f 4 "$work/base.apk" "$work/aligned.apk"
@@ -30,6 +34,8 @@ fi
     --out "$out/oe-studio-inferno-arm64.apk" "$work/aligned.apk"
 "$tools/apksigner" verify --verbose "$out/oe-studio-inferno-arm64.apk"
 "$tools/zipalign" -c -P 16 4 "$out/oe-studio-inferno-arm64.apk"
-"$tools/aapt2" dump badging "$out/oe-studio-inferno-arm64.apk"
+"$tools/aapt2" dump badging "$out/oe-studio-inferno-arm64.apk" | tee "$work/badging.txt"
+grep -q "application-icon-.*inferno_icon" "$work/badging.txt"
+unzip -Z1 "$out/oe-studio-inferno-arm64.apk" | grep -q "inferno_icon.jpg"
 unzip -l "$out/oe-studio-inferno-arm64.apk"
 echo "Built $out/oe-studio-inferno-arm64.apk"

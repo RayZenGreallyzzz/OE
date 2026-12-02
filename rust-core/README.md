@@ -564,3 +564,39 @@ assert_eq!(budget.used(), 0);
 декодирования payload, фоновой загрузки или GPU residency. Пока только
 синхронное управление уже предоставленными пакетами в памяти. Шесть
 тестов добавлены; результат CI Stage 3 ещё не подтверждён.
+
+## Persistent CPU/GPU buffers (0.6, Stage 4)
+
+Модуль device_buffer определяет BufferBackend с собственным типом
+владеющего буфера: allocate, buffer_len, upload и download. Единицы
+измерения offset/len — элементы f32 (4 байта), не байты. Пустая
+аллокация запрещена, пустой перенос внутри границ допустим. Новая
+память инициализируется нулями; частичные операции сохраняют остальные
+элементы. Ошибки размера, границ и бюджета проверяются до операций.
+CpuStorage использует существующий FloatBuffer; прежние CPU ComputeBackend
+и FloatBuffer API сохранены. Gpu реализует тот же контракт с постоянным
+wgpu Buffer и логическим резервом на время жизни. Буферы разных
+экземпляров GPU не взаимозаменяемы; CPU буферы переносимы между CPU Storage.
+GPU upload учитывает временные байты staging, download — staging и
+хостовый scratch, выходной массив меняется после успешного чтения.
+Синхронные операции выполняются на рабочем потоке, не UI. Нет гарантии
+восстановления состояния GPU при потере устройства. Резервы не измеряют
+физическую RAM/VRAM и не включают накладные расходы драйвера.
+
+```rust
+use oe_core::{budget::Budget, device_buffer::{BufferBackend, CpuStorage}};
+let storage = CpuStorage::new(Budget::new(4096));
+let mut b = storage.allocate(8).unwrap();
+storage.upload(&mut b, 2, &[1.0, 2.0]).unwrap();
+let mut out = [0.0; 2];
+storage.download(&b, 2, &mut out).unwrap();
+assert_eq!(out, [1.0, 2.0]);
+```
+
+Gpu реализует тот же интерфейс, но остаётся отдельным пакетом. Общий
+verify_transfers проверяет нули, частичные записи/чтения, границы и
+сохранение данных. Добавлены три CPU-теста, расширен существующий
+Vulkan software smoke (включая бюджет и чужие GPU handles).
+Пока нет persistent-buffer kernels, GPU render pipeline, index/byte
+buffers, асинхронных transfers или автоматической миграции CPU/GPU.
+Прежний SAXPY ещё использует временные буферы. Новый CI не подтверждён.

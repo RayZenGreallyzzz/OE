@@ -6,7 +6,7 @@ mod state;
 use eframe::egui::{self,Color32,RichText,Vec2,TextureHandle,TextureOptions};
 use oe_core::{assets::Assets,budget::Budget,camera::Camera,ecs::Entity,math::{Quat,Transform,Vec3,Vec2 as CoreVec2},
     physics::SphereBody,picking::Ray,playground::{self,Playground},render::Draw,software::Frame};
-use state::{Dock,Playback,StudioState,Workspace,WORKSPACES};
+use state::{Dock,Playback,StudioState,Workspace,WORKSPACES,compact_layout};
 use theme::*;
 use std::time::{Duration,Instant};
 
@@ -69,9 +69,11 @@ impl Studio{
     fn log(&mut self,s:impl Into<String>){if self.logs.len()>=128{self.logs.remove(0);}self.logs.push(s.into());}
     fn header(&mut self,ctx:&egui::Context){
         let accent=self.accent();
+        let screen=ctx.screen_rect();
+        let compact=compact_layout(screen.width(),screen.height());
         egui::TopBottomPanel::top("brand").frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(8.))).show(ctx,|ui|{
             ui.horizontal(|ui|{
-                let width=(ui.available_width()*if ui.available_width()<700.{1.0}else{0.48}).clamp(1.,780.);
+                let width=(ui.available_width()*if compact{1.0}else{0.48}).clamp(1.,if compact{430.}else{780.});
                 ui.add(egui::Image::new((self.brand.id(),Vec2::new(width,width*41./390.))));
                 if ui.available_width()>260.{ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     ui.label(RichText::new("INFERNO  /  FOUNDATION").color(AMBER).strong());
@@ -103,24 +105,31 @@ impl Studio{
                 });
                 ui.menu_button("Settings",|ui|{ui.checkbox(&mut self.state.glow,"Neon glow");});
                 ui.separator();
-                if ui.button(RichText::new("▶  PLAY").color(GREEN)).clicked(){self.state.play();self.preview.reset_clock();}
-                if ui.button(RichText::new("Ⅱ  PAUSE").color(TEXT)).clicked(){self.state.pause();}
-                if ui.button(RichText::new("■  STOP").color(RED)).clicked(){self.state.stop();self.preview.reset();}
-                ui.label(format!("{:?}",self.state.playback));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                    ui.label(RichText::new("OE CPU reference / wgpu UI").color(MUTED));
-                });
+                let size=if compact{[62.,40.]}else{[62.,26.]};
+                if ui.add_sized(size,egui::Button::new(RichText::new("▶ PLAY").color(GREEN))).clicked(){self.state.play();self.preview.reset_clock();}
+                if ui.add_sized(size,egui::Button::new(RichText::new("Ⅱ PAUSE").color(TEXT))).clicked(){self.state.pause();}
+                if ui.add_sized(size,egui::Button::new(RichText::new("■ STOP").color(RED))).clicked(){self.state.stop();self.preview.reset();}
+                if !compact{
+                    ui.label(format!("{:?}",self.state.playback));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                        ui.label(RichText::new("OE CPU reference / wgpu UI").color(MUTED));
+                    });
+                }
             });
         });
     }
     fn status(&self,ctx:&egui::Context){
+        let screen=ctx.screen_rect();
+        let compact=compact_layout(screen.width(),screen.height());
         egui::TopBottomPanel::bottom("status").frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(7.))).show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{
                 ui.label(RichText::new("● CORE READY").color(GREEN).strong());ui.separator();
                 ui.label(format!("Preview {:.2} ms",self.preview.work_ms));ui.separator();
                 ui.label(format!("Logical RAM {:.2} MiB",self.preview.budget.used() as f64/1048576.));ui.separator();
-                ui.label(format!("Draws {}",self.preview.draws.len()));ui.separator();
-                ui.label(RichText::new("GPU / VRAM / OS CPU: not sampled").color(MUTED));
+                if !compact{
+                    ui.label(format!("Draws {}",self.preview.draws.len()));ui.separator();
+                    ui.label(RichText::new("GPU / VRAM / OS CPU: not sampled").color(MUTED));
+                }
             });
         });
     }
@@ -281,7 +290,7 @@ impl Studio{
         egui::CentralPanel::default().frame(theme::frame()).show(ctx,|ui|{
             theme::title(ui,&format!("{:?} / MAIN WORKSPACE",self.state.workspace),self.accent());
             if matches!(self.state.workspace,Workspace::Game|Workspace::Hybrid){
-                ui.horizontal(|ui|{
+                ui.horizontal_wrapped(|ui|{
                     ui.label("Perspective");ui.separator();ui.label("CPU reference / unlit");
                     ui.label(RichText::new("Click a sphere to select").color(MUTED));
                 });
@@ -318,22 +327,28 @@ impl eframe::App for Studio{
             self.state.pause();self.preview.dirty=false;self.log(e);
         }
         self.header(ctx);self.status(ctx);
-        if ctx.screen_rect().width()<1100.{self.mobile(ctx);}else{
+        let screen=ctx.screen_rect();
+        let compact=compact_layout(screen.width(),screen.height());
+        if compact{self.mobile(ctx);}else{
             self.navigation(ctx);self.inspector(ctx);self.bottom(ctx);self.hierarchy(ctx);self.center(ctx);
         }
         self.frames+=1;
         if self.smoke&&self.started.elapsed()>Duration::from_secs(6){
             assert!(self.preview.texture.is_some());assert_eq!(self.preview.draws.len(),playground::DRAWS);
-            println!("OE Studio smoke passed: {} UI updates, live {} draws",self.frames,self.preview.draws.len());
+            println!("OE Studio smoke passed: {} UI updates, live {} draws, layout={}",self.frames,self.preview.draws.len(),if compact{"compact"}else{"wide"});
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }else if self.state.playback==Playback::Playing||self.smoke{ctx.request_repaint_after(PERIOD);}
     }
 }
 #[cfg(not(target_os="android"))]
 pub fn run_desktop()->eframe::Result<()>{
-    let smoke=std::env::args().any(|a|a=="--smoke");
+    let args:Vec<_>=std::env::args().collect();
+    let portrait=args.iter().any(|a|a=="--smoke-portrait");
+    let landscape=args.iter().any(|a|a=="--smoke-landscape");
+    let smoke=portrait||landscape||args.iter().any(|a|a=="--smoke");
+    let size=if portrait{[390.,844.]}else if landscape{[844.,390.]}else{[1536.,864.]};
     let options=eframe::NativeOptions{renderer:eframe::Renderer::Wgpu,
-        viewport:egui::ViewportBuilder::default().with_inner_size([1536.,864.]).with_min_inner_size([360.,400.]),
+        viewport:egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([320.,320.]),
         ..Default::default()};
     eframe::run_native("OE Orvetra Studio — INFERNO",options,Box::new(move|cc|Box::new(Studio::new(cc,smoke))))
 }

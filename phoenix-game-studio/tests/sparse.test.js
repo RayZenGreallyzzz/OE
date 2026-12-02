@@ -11,7 +11,7 @@ assert(E.sparseStats(m).loads>0);
 const snap=m.heightmap.slice();m.heightmap[0]=99;assert.equal(snap[0],1);m.heightmap[0]=1;
 const edge=E.blendIndex(m,512*4,512*4);m.blend[edge]=[3,255];m.heightmap[512*(513)+512]=-500;assert.equal(E.vertex(m,512,512),-500);
 const packed=E.packChunks(m),r=E.unpackChunks(packed.world,packed.records,true);assert(E.isSparse(r.terrain));assert.equal(E.vertex(r,512,512),-500);assert.deepEqual(r.blend[edge],[3,255]);assert.equal(r.terrain[0],2);
-const b=E.blendDab(r,32,32,1,4,.5,.5,new Map());assert(b.length>0);const saved=E.packChunks(r);E.apply(r,b,true);E.apply(r,b,false);assert.deepEqual(E.packChunks(r).records.map(c=>c.id).sort(),saved.records.map(c=>c.id).sort());
+const b=E.blendDab(r,32,32,1,4,.5,.5,new Map());assert(b.length>0);const saved=E.packChunks(r);E.apply(r,b,true);E.apply(r,b,false);const canon=p=>p.records.map(c=>({id:c.id,cells:c.cells.slice().sort((a,b)=>a[1]-b[1]||a[0]-b[0]),heights:c.heights.slice().sort((a,b)=>a[1]-b[1]||a[0]-b[0]),blend:c.blend.slice().sort((a,b)=>a[1]-b[1]||a[0]-b[0])})).sort((a,b)=>a.id.localeCompare(b.id));assert.deepEqual(canon(E.packChunks(r)),canon(saved));
 const layout=E.chunkLayout(m);assert.equal(layout.length,256);assert.deepEqual(E.chunkBounds(m,layout[0]),{min:0,max:2});assert.deepEqual(E.chunkBounds(m,layout[15]),{min:0,max:0});
 const n=E.makeSparseMap(32,32,'iso',1);n.heightmap[32*33+32]=50;const grown=E.expandMap(n,65,65);assert(E.isSparse(grown.heightmap));assert.equal(E.vertex(grown,32,32),50);
 const invalid=JSON.parse(JSON.stringify(packed));invalid.records[0].cells[0][2]=256;assert.throws(()=>E.unpackChunks(invalid.world,invalid.records,true));

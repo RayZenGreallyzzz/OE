@@ -27,6 +27,7 @@ pub mod device_buffer;
 pub mod input;
 pub mod lighting;
 pub mod physics;
+pub mod playground;
 
 use std::{
     any::{type_name, Any, TypeId},

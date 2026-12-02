@@ -1,4 +1,4 @@
-use oe_core::{assets::{Assets,Material,quad,cube},budget::Budget,camera::Camera,
+use oe_core::{assets::{Assets,Material,TextureId,quad,cube},budget::Budget,camera::Camera,
     compute::ComputeBackend,ecs::World,math::{Vec3,Quat,Transform},
     render::{extract,Renderable,MeshId,MaterialId}};
 use oe_gpu::{Gpu,graphics::{RenderLimits,RenderedImage}};
@@ -61,6 +61,43 @@ fn main() {
     let image=gpu.render_offscreen(&assets,&draws,vp,129,97,clear,limits).unwrap();
     assert!(image.rgba().chunks_exact(4).filter(|p|*p==red).count()>100);
     assert_eq!(pixel(&image,0,0),clear);
+    drop(image);
+    // Asymmetric 3x2 texture makes UV orientation, nearest lookup and tint
+    // observable independently of the final cube image.
+    let texels=[255,30,60,255, 20,240,80,255, 40,70,255,255,
+                210,150,10,255, 110,40,190,255, 10,200,220,255];
+    assets.add_texture(TextureId(1),3,2,&texels).unwrap();
+    let tint=[127,200,255,255];
+    assets.add_material(MaterialId(3),Material{color:tint,texture:Some(TextureId(1))}).unwrap();
+    assets.add_texture(TextureId(2),1,1,&[255,255,255,128]).unwrap();
+    assets.add_material(MaterialId(4),Material{color:[255;4],texture:Some(TextureId(2))}).unwrap();
+    let baseline=budget.used();
+    draws[0].mesh=MeshId(1);
+    draws[0].material=MaterialId(3);
+    draws[0].model=Transform{translation:Vec3::new(0.,0.,-2.),..Transform::default()}.matrix();
+    let ortho=Camera::orthographic(Vec3::ZERO,Quat::IDENTITY,1.,1.,0.1,10.).unwrap();
+    let image=gpu.render_offscreen(&assets,&draws,ortho.view_projection(),120,80,clear,limits).unwrap();
+    for (row,y) in [15,65].into_iter().enumerate() {
+        for (col,x) in [10,60,110].into_iter().enumerate() {
+            let offset=(row*3+col)*4;
+            let expected=std::array::from_fn(|i|(u16::from(texels[offset+i])*u16::from(tint[i])/255) as u8);
+            assert_eq!(pixel(&image,x,y),expected,"texel {col},{row}");
+        }
+    }
+    drop(image);
+    assert_eq!(budget.used(),baseline);
+    draws[0].material=MaterialId(4);
+    assert!(gpu.render_offscreen(&assets,&draws,ortho.view_projection(),120,80,clear,limits).is_err());
+    assert_eq!(budget.used(),baseline);
+    draws[0].material=MaterialId(3);
+    draws[0].mesh=MeshId(2);
+    draws[0].model=Transform{translation:Vec3::new(0.,0.,-3.),
+        rotation:Quat::from_axis_angle(Vec3::new(0.5,1.,0.),0.6).unwrap(),
+        scale:Vec3::new(1.5,1.5,1.5)}.matrix();
+    let image=gpu.render_offscreen(&assets,&draws,vp,129,97,clear,limits).unwrap();
+    assert!(image.rgba().chunks_exact(4).filter(|p|*p!=clear).count()>100);
+    assert_eq!(pixel(&image,0,0),clear);
+    println!("Textured graphics checks passed: six texels, orientation, tint, alpha rejection.");
     let path=std::env::args().skip(1).find(|a|!a.starts_with("--")).unwrap_or_else(||"gpu-scene.ppm".into());
     let mut f=std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
     write!(f,"P6\n{} {}\n255\n",image.width(),image.height()).unwrap();

@@ -431,6 +431,94 @@ mod tests{
         }
     }
     #[test]
+    fn spatial_matches_isolated_analytic_pair(){
+        let (mut w,a,b)=pair_world(1.,3.,2.,0.);
+        let budget=Budget::new(4096);
+        let r=step_spatial(&mut w,Duration::from_millis(10),no_gravity(),
+            SpatialConfig{iterations:1,max_sweep_checks:1,max_pair_checks:1},&budget).unwrap();
+        assert_eq!(r.sweep_checks,1);
+        assert_eq!(r.collision.pair_checks,1);
+        assert_eq!(r.collision.sphere_contacts,1);
+        assert!((w.get::<SphereBody>(a).unwrap().velocity().x+1.).abs()<1e-6);
+        assert!((w.get::<SphereBody>(b).unwrap().velocity().x-1.).abs()<1e-6);
+        assert_eq!(budget.used(),0);
+    }
+    #[test]
+    fn sparse_scene_uses_longest_axis(){
+        let mut w=World::new(256);
+        for i in 0..256{
+            let e=spawn(&mut w,5.,Vec3::ZERO,0.);
+            w.get_mut::<Transform>(e).unwrap().translation.z=i as f32*4.;
+        }
+        let budget=Budget::new(64*1024);
+        let r=step_spatial(&mut w,Duration::from_millis(10),no_gravity(),
+            SpatialConfig{iterations:4,max_sweep_checks:1020,max_pair_checks:0},&budget).unwrap();
+        assert_eq!(r.sweep_checks,1020);
+        assert_eq!(r.collision.pair_checks,0);
+        assert_eq!(r.collision.sphere_contacts,0);
+        assert_eq!(budget.used(),0);
+    }
+    #[test]
+    fn spatial_limits_rollback_after_contact(){
+        for c in [SpatialConfig{iterations:2,max_sweep_checks:1,max_pair_checks:2},
+            SpatialConfig{iterations:2,max_sweep_checks:2,max_pair_checks:1}]{
+            let (mut w,a,b)=pair_world(1.,1.,1.,-1.);
+            let before=*w.get::<Transform>(a).unwrap();
+            let budget=Budget::new(4096);
+            let r=step_spatial(&mut w,Duration::from_millis(10),no_gravity(),c,&budget);
+            assert_eq!(r,Err(if c.max_sweep_checks==1{PhysicsError::SweepLimit}else{PhysicsError::PairLimit}));
+            assert_eq!(*w.get::<Transform>(a).unwrap(),before);
+            assert_eq!(w.get::<SphereBody>(a).unwrap().velocity().x,1.);
+            assert_eq!(w.get::<SphereBody>(b).unwrap().velocity().x,-1.);
+            assert_eq!(budget.used(),0);
+        }
+    }
+    #[test]
+    fn spatial_bounds_match_exhaustive_snapshot(){
+        // No mutation: compare sweep candidates against exhaustive AABB pairs.
+        let mut w=World::new(24);
+        let mut snapshot=Vec::new();
+        for i in 0..24{
+            let e=spawn(&mut w,5.,Vec3::ZERO,0.);
+            let body=SphereBody::new(0.2+(i%4) as f32*0.25,Vec3::ZERO,0.).unwrap();
+            snapshot.push(Pending{entity:e,translation:Vec3::new(
+                (i%5) as f32*0.7,5.+(i%3) as f32*0.5,(i%7) as f32*0.4),
+                velocity:Vec3::ZERO,body,floor_contact:false});
+        }
+        let mut boxes:Vec<_>=snapshot.iter().enumerate().map(|(i,p)|bounds(i,p)).collect();
+        let overlaps=|a:Bounds,b:Bounds|(0..3).all(|k|a.max[k]>=b.min[k]&&b.max[k]>=a.min[k]);
+        let mut expected=Vec::new();
+        for i in 0..boxes.len(){for j in i+1..boxes.len(){
+            if overlaps(boxes[i],boxes[j]){expected.push((i,j));}
+        }}
+        for axis in 0..3{
+            boxes.sort_unstable_by(|a,b|a.min[axis].total_cmp(&b.min[axis]).then(a.index.cmp(&b.index)));
+            let mut actual=Vec::new();
+            for i in 0..boxes.len(){
+                for &b in &boxes[i+1..]{
+                    let a=boxes[i];
+                    if b.min[axis]>a.max[axis]{break;}
+                    if overlaps(a,b){actual.push((a.index.min(b.index),a.index.max(b.index)));}
+                }
+            }
+            actual.sort_unstable();
+            assert_eq!(actual,expected);
+        }
+        assert!(!expected.is_empty());
+    }
+    #[test]
+    fn spatial_rejects_invalid_iterations_and_scratch_budget(){
+        let (mut w,a,_)=pair_world(1.,1.,1.,-1.);
+        let before=*w.get::<Transform>(a).unwrap();
+        let dt=Duration::from_millis(10);
+        assert_eq!(step_spatial(&mut w,dt,no_gravity(),SpatialConfig{iterations:9,..SpatialConfig::default()},&Budget::new(4096)),
+            Err(PhysicsError::InvalidConfig));
+        let budget=Budget::new(2*std::mem::size_of::<Pending>());
+        assert!(matches!(step_spatial(&mut w,dt,no_gravity(),SpatialConfig::default(),&budget),Err(PhysicsError::Budget(_))));
+        assert_eq!(*w.get::<Transform>(a).unwrap(),before);
+        assert_eq!(budget.used(),0);
+    }
+    #[test]
     fn rejects_invalid_body_and_config(){
         assert!(SphereBody::new(0.,Vec3::ZERO,0.).is_err());
         assert!(SphereBody::new(1.,Vec3::ZERO,1.1).is_err());

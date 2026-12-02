@@ -1,5 +1,5 @@
 //! Synchronous persistent f32 storage shared by CPU and optional GPU adapters.
-//! Indices and lengths are in elements. Persistent SAXPY is supported; no rendering yet.
+//! Indices and lengths are in elements. Persistent SAXPY and matrix multiplication; no rendering yet.
 use crate::{budget::{Budget, BudgetExceeded}, buffer::{BufferError, FloatBuffer}, compute::{Cpu, DeviceKind}};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +46,38 @@ pub trait PersistentCompute: BufferBackend {
         -> Result<(), TransferError>;
 }
 
+/// Row-major, contiguous A[m,k], B[k,n], C[m,n] matrix multiplication.
+/// All dimensions are positive and all buffer lengths must match exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MatmulShape { pub m: usize, pub k: usize, pub n: usize }
+impl MatmulShape {
+    pub fn lengths(self) -> Result<[usize; 3], TransferError> {
+        if self.m == 0 || self.k == 0 || self.n == 0 {
+            return Err(TransferError::EmptyBuffer);
+        }
+        let lengths = [
+            self.m.checked_mul(self.k).ok_or(TransferError::SizeOverflow)?,
+            self.k.checked_mul(self.n).ok_or(TransferError::SizeOverflow)?,
+            self.m.checked_mul(self.n).ok_or(TransferError::SizeOverflow)?,
+        ];
+        for len in lengths { storage_bytes(len)?; }
+        Ok(lengths)
+    }
+    pub fn validate(self, lengths: [usize; 3]) -> Result<(), TransferError> {
+        if self.lengths()? != lengths { return Err(TransferError::LengthMismatch); }
+        Ok(())
+    }
+}
+
+/// Separate extension trait: existing PersistentCompute implementations
+/// do not have to implement matrix multiplication.
+/// C is overwritten, A and B are preserved. No implicit host transfers.
+/// Floating-point rounding may differ across backends.
+pub trait MatrixCompute: BufferBackend {
+    fn matmul_buffer(&self, shape: MatmulShape, a: &Self::Buffer, b: &Self::Buffer,
+        c: &mut Self::Buffer) -> Result<(), TransferError>;
+}
+
 /// CPU storage implementation. The separate existing Cpu compute API remains
 /// unchanged. A host buffer is portable between CPU storage instances.
 pub struct CpuStorage {
@@ -87,6 +119,85 @@ impl PersistentCompute for CpuStorage {
         for (&a, b) in x.as_slice().iter().zip(y.as_mut_slice()) { *b += alpha * a; }
         Ok(())
     }
+}
+
+impl MatrixCompute for CpuStorage {
+    fn matmul_buffer(&self, shape: MatmulShape, a: &FloatBuffer, b: &FloatBuffer,
+        c: &mut FloatBuffer) -> Result<(), TransferError>
+    {
+        shape.validate([a.len(), b.len(), c.len()])?;
+        let a = a.as_slice();
+        let b = b.as_slice();
+        let c = c.as_mut_slice();
+        for row in 0..shape.m {
+            for col in 0..shape.n {
+                let mut sum = 0.0;
+                for p in 0..shape.k {
+                    sum += a[row * shape.k + p] * b[p * shape.n + col];
+                }
+                c[row * shape.n + col] = sum;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Shared rectangular matrix protocol. Small integer values have exact f32
+/// results; non-multiple-of-eight shapes also exercise GPU edge workgroups.
+pub fn verify_matrix_compute<B: MatrixCompute>(backend: &B) -> Result<(), TransferError> {
+    let shape = MatmulShape { m: 9, k: 7, n: 11 };
+    let [al, bl, cl] = shape.lengths()?;
+    let mut a = backend.allocate(al)?;
+    let mut b = backend.allocate(bl)?;
+    let mut c = backend.allocate(cl)?;
+    let mut next = backend.allocate(al)?;
+    let mut d = backend.allocate(bl)?;
+    let av: [f32; 63] = std::array::from_fn(|i| (i % 9) as f32 - 4.0);
+    let bv: [f32; 77] = std::array::from_fn(|i| (i % 7) as f32 - 3.0);
+    let dv: [f32; 77] = std::array::from_fn(|i| (i % 5) as f32 - 2.0);
+    backend.upload(&mut a, 0, &av)?;
+    backend.upload(&mut b, 0, &bv)?;
+    backend.upload(&mut d, 0, &dv)?;
+    backend.upload(&mut c, 0, &[99.0; 99])?;
+    let mut expected = [0.0; 99];
+    for row in 0..shape.m {
+        for col in 0..shape.n {
+            for p in 0..shape.k {
+                expected[row * shape.n + col] += av[row * shape.k + p] * bv[p * shape.n + col];
+            }
+        }
+    }
+    backend.matmul_buffer(shape, &a, &b, &mut c)?;
+    backend.matmul_buffer(shape, &a, &b, &mut c)?;
+    // Chain another rectangular multiplication on resident C. D is 11x7.
+    let chained = MatmulShape { m: 9, k: 11, n: 7 };
+    backend.matmul_buffer(chained, &c, &d, &mut next)?;
+    let mut expected_next = [0.0; 63];
+    for row in 0..9 {
+        for col in 0..7 {
+            for p in 0..11 { expected_next[row*7+col] += expected[row*11+p] * dv[p*7+col]; }
+        }
+    }
+    if backend.matmul_buffer(shape, &a, &d, &mut next) != Err(TransferError::LengthMismatch)
+        || backend.matmul_buffer(MatmulShape {m:0,k:7,n:11}, &a, &b, &mut c)
+            != Err(TransferError::EmptyBuffer)
+    {
+        return Err(TransferError::Backend("invalid matrix shape accepted".into()));
+    }
+    let mut actual = [0.0; 99];
+    let mut actual_next = [0.0; 63];
+    let mut actual_b = [0.0; 77];
+    backend.download(&c, 0, &mut actual)?;
+    backend.download(&next, 0, &mut actual_next)?;
+    if actual != expected || actual_next != expected_next {
+        return Err(TransferError::Backend("persistent matmul mismatch".into()));
+    }
+    backend.download(&a, 0, &mut actual_next)?;
+    backend.download(&b, 0, &mut actual_b)?;
+    if actual_next != av || actual_b != bv {
+        return Err(TransferError::Backend("matmul modified input".into()));
+    }
+    Ok(())
 }
 
 /// Cross-backend correctness check: odd length, repeated dispatches, signed
@@ -160,6 +271,34 @@ pub fn verify_transfers<B: BufferBackend>(backend: &B) -> Result<(), TransferErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn matrix_protocol_and_raii() {
+        let budget = Budget::new(4096);
+        verify_matrix_compute(&CpuStorage::new(budget.clone())).unwrap();
+        assert_eq!(budget.used(), 0);
+    }
+    #[test]
+    fn matrix_shapes_reject_overflow_and_invalid_dimensions() {
+        assert_eq!(MatmulShape {m:0,k:1,n:1}.lengths(), Err(TransferError::EmptyBuffer));
+        assert_eq!(MatmulShape {m:usize::MAX,k:2,n:1}.lengths(), Err(TransferError::SizeOverflow));
+        assert_eq!(MatmulShape {m:usize::MAX/2,k:1,n:1}.lengths(), Err(TransferError::SizeOverflow));
+        assert_eq!(MatmulShape {m:2,k:3,n:4}.lengths(), Ok([6,12,8]));
+        assert_eq!(MatmulShape {m:2,k:3,n:4}.validate([6,12,7]), Err(TransferError::LengthMismatch));
+    }
+    #[test]
+    fn known_matrix_product_overwrites_and_needs_no_extra_cpu_budget() {
+        let budget = Budget::new(44);
+        let cpu = CpuStorage::new(budget.clone());
+        let mut a = cpu.allocate(6).unwrap();
+        let mut b = cpu.allocate(3).unwrap();
+        let mut c = cpu.allocate(2).unwrap();
+        cpu.upload(&mut a,0,&[1.,2.,3.,4.,5.,6.]).unwrap();
+        cpu.upload(&mut b,0,&[2.,-1.,3.]).unwrap();
+        cpu.upload(&mut c,0,&[100.,100.]).unwrap();
+        cpu.matmul_buffer(MatmulShape {m:2,k:3,n:1},&a,&b,&mut c).unwrap();
+        assert_eq!(c.as_slice(), &[9.,21.]);
+        assert_eq!(budget.used(),44);
+    }
     #[test]
     fn persistent_compute_protocol_and_raii() {
         let budget = Budget::new(4096);

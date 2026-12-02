@@ -924,3 +924,40 @@ Stage 13 CI #265 passed software Vulkan scene validation; artifact
 80 core + 18 importer tests; Windows stable and ARM64 also passed. New
 Stage 15 code has not yet been verified by CI. Hardware GPU and Android
 runtime validation remain pending.
+
+## Desktop Window Engine (0.6, Stage 16)
+
+Optional adapters/desktop (oe-desktop) uses winit =0.29.15 and wgpu
+=0.19.4. The core remains std-only. Gpu::from_adapter shares the existing
+compute initialization; SurfacePresenter::new selects a surface-compatible
+adapter and returns the corresponding Gpu and presenter. FrameTarget's
+RGBA8 color texture now supports TEXTURE_BINDING. A fullscreen triangle
+reads it on the GPU and presents to the acquired surface image; no host
+readback/upload. The renderer's encoded RGB convention is preserved for
+sRGB attachments via shader conversion, not full color management.
+Supported surface formats: RGBA8/BGRA8 UNORM or sRGB, FIFO presentation.
+Zero extent suspends acquisition; resize reconfigures and recreates frame
+targets, keeping meshes/pipeline. Lost/Outdated reconfigures and skips one
+frame, Timeout skips, surface OOM returns a terminal error. Device ownership,
+frame validity and matching extent checked. The demo uses explicit errors
+(panics on fatal setup/render errors), not production device recovery.
+Driver swapchain memory is excluded from logical Budget. Frame attachments
+are still bounded by device limits and 4096; submission/wait remains
+synchronous on the event loop in this desktop diagnostic, not production
+UI scheduling. No Android surface or input subsystem yet.
+
+```sh
+cargo run --manifest-path rust-core/adapters/desktop/Cargo.toml
+# Linux X11 software diagnostic (requires Xvfb and Mesa Vulkan):
+xvfb-run -a cargo run --manifest-path rust-core/adapters/desktop/Cargo.toml -- --software --smoke
+```
+
+The demo rotates a resident cube and presents it in a native window.
+Linux uses X11 (including XWayland), not native Wayland; Windows and macOS
+are compile targets. New CI desktop-window matrix checks stable builds,
+Linux additionally presents at least four frames and exercises resize and
+zero-size suspension under Xvfb. No pixel capture of the window or hardware
+GPU validation yet. CI archives the resolved desktop Cargo.lock; direct
+new dependency pinned, transitive dependencies not yet locked in repository.
+Stage 15 CI #283 passed separate and embedded GLB/PNG scene tests, retained
+frame targets, Linux/Windows and ARM64/APK; macOS queued. Stage 16 unverified.

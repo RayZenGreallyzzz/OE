@@ -9,7 +9,7 @@ mod android {
         input::{OrbitInput,PointerPhase,FrameMeter},
         render::{Draw,MeshId,MaterialId,Renderable,extract}};
     use oe_gpu::{Gpu,graphics::{GraphicsResources,FrameTarget,RenderLimits},
-        surface::{SurfacePresenter,PresentStatus}};
+        surface::{SurfacePresenter,PresentStatus},hud::HudText};
     use std::{sync::Arc,time::{Duration,Instant}};
     use winit::{dpi::PhysicalSize,event::{Event,WindowEvent,Touch,TouchPhase},
         event_loop::{EventLoopBuilder,ControlFlow},
@@ -28,6 +28,7 @@ mod android {
         budget:Budget,
         input:OrbitInput,
         meter:FrameMeter,
+        hud:HudText,
         last_frame:Instant,
         frames:u64,
     }
@@ -57,7 +58,7 @@ mod android {
             drop(assets);
             log::info!("adapter={} kind={:?} surface={:?}",gpu.name(),gpu.kind(),presenter.format());
             let size=window.inner_size();
-            let mut scene=Self{target:None,resources,presenter,gpu,window,draws,budget,input:OrbitInput::default(),meter:FrameMeter::default(),last_frame:Instant::now(),frames:0};
+            let mut scene=Self{target:None,resources,presenter,gpu,window,draws,budget,input:OrbitInput::default(),meter:FrameMeter::default(),hud:HudText::telemetry(None),last_frame:Instant::now(),frames:0};
             scene.resize(size)?;
             Ok(scene)
         }
@@ -77,6 +78,7 @@ mod android {
         fn reset_gestures(&mut self){
             self.input.cancel_all();
             self.meter.reset();
+            self.hud=HudText::telemetry(None);
             self.last_frame=Instant::now();
         }
         fn touch(&mut self,t:Touch){
@@ -104,7 +106,7 @@ mod android {
                 target.width() as f32/target.height() as f32,0.1,100.)
                 .ok_or("invalid camera")?.view_projection();
             self.gpu.render_to_target(&self.resources,target,&self.draws,vp,[18,24,36,255],RenderLimits::default()).map_err(fail)?;
-            let status=self.presenter.present(&self.gpu,target).map_err(fail)?;
+            let status=self.presenter.present_with_hud(&self.gpu,target,&self.hud).map_err(fail)?;
             match status{
                 PresentStatus::Presented=>{
                     self.frames=self.frames.saturating_add(1);
@@ -114,6 +116,7 @@ mod android {
                 PresentStatus::Timeout|PresentStatus::Suspended=>{}
             }
             if let Some(r)=self.meter.sample(dt,(status==PresentStatus::Presented).then(||start.elapsed())){
+                self.hud=HudText::telemetry(Some(r));
                 log::info!("present_fps={:.1} mean_work_ms={:.2} max_work_ms={:.2} presented={} logical_bytes={}",
                     r.fps,r.mean_work_ms,r.max_work_ms,r.presented,self.budget.used());
             }

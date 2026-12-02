@@ -1186,3 +1186,28 @@ kick it; drag/pinch still controls the camera. HUD tap switches scenes.
 Five new unit tests cover rays, hit/miss, impulse mass and overflow, nearest
 sphere/velocity-only kick, tap vs drag/hold. New code not verified. Stage
 21–24 CI still unavailable at initial inspection, no v5/v6 APK confirmed.
+
+## Universal digital actions (0.6, Stage 26)
+
+Core actions::Actions maps device-scoped Control IDs to ActionIds using
+immutable sorted bindings and bounded storage, reserved in Budget. One
+control may drive several actions; multiple controls may hold one action.
+ActionState exposes held, pressed, released; duplicate state updates are
+idempotent. begin_frame clears edges only; a short pulse can set both
+edges in one interval. release_device/release_all clear held controls;
+focus loss discards pending desktop commands. No allocations on update.
+Action mapping is digital only; analog axes, configurable bindings, actual
+controller adapter and agent authorization/injection are not implemented.
+Desktop cube binds physical Space/P to pause/resume, R to reset rotation;
+key repeat ignored, focus loss releases controls. Four core unit tests.
+New code and keyboard interaction not yet CI/device verified.
+
+Stage 21–24 QA: CI #380 (46942852373), all 13 jobs successful, Linux
+stable 107 core + 18 importer tests. Physics smoke: 32 spheres/800 steps,
+20739 floor-contact visits; eight elastic pairs/240 checks; sparse 256
+spheres/1020 sweep comparisons/zero narrow-phase calls. GPU software Vulkan
+physics scene: 12 spheres, 200 steps, 529 floor contacts, 102 sphere contact
+visits, two 320x240 frames. APK v5 from artifact 15638184166, extracted
+8315330 bytes, SHA-256 983d36b9db08ac250bb73615cd67064b9a400dd523f377b8961ff7c5a78af098;
+archive and APK ZIP integrity checked, ARM64 library path confirmed.
+Frame artifact 15639798669 decoded. Physical v5 test and Stage 25/26 CI pending.

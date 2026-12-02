@@ -127,9 +127,11 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 12: ограниченный GLB 2.0 geometry importer (selected TRIANGLES primitive, float POSITION/UV, u8/u16/u32 или sequential indices, checked ranges, Budget, Assets). Семь новых тестов, включая GLB+PNG CPU render. CI публикует resolved Cargo.lock для последующей фиксации. Новый код ещё не подтверждён.
 - [x] Stage 12: CI #252 80 core + 13 importer tests, Linux/Windows, ARM64/APK, native adapters success; macOS queued. Importer Cargo.lock из artifact 15618577550 сохранён, standalone CI --locked.
 - [x] Stage 13: import_scene example генерирует GLB+PNG, импортирует файлы в Assets, ECS extraction, CPU/GPU front quadrant checks, resident rotated frame, budget release. CI публикует исходные файлы и три PPM. Новый код не подтверждён. GPU example разрешает зависимости в своём lockfile отдельно.
-- [ ] Подтвердить Stage 13 ([CI #265](https://github.com/RayZenGreallyzzz/OE/actions/runs/46907929159)) и просмотреть артефакты; lockfile побайтно сверён с CI #252.
+- [x] Stage 13: CI #265 native adapters прошёл импорт GLB+PNG и CPU/GPU render; Linux/Windows, ARM64/APK success, macOS queued. [Артефакт сцены](https://github.com/RayZenGreallyzzz/OE/actions/runs/46907929159/artifacts/15618069907) получен и просмотрен; lockfile сверён с CI #252.
 - [x] Stage 14: import_opaque_primitive — выбранный mesh/primitive, baseColorFactor, embedded PNG через bufferView, непрозрачный упрощённый материал, rollback новых Assets при обычной ошибке; пять новых тестов. Не PBR, sampler и другие каналы не импортируются. CI ещё не подтверждён.
-- [ ] Подтвердить Stage 14, проверить интеграцию embedded GLB с GPU на реальном артефакте, затем окно/Android и физический GPU benchmark.
+- [x] Stage 14: CI #274 Linux stable 80 core + 18 importer tests, Windows stable и ARM64/APK успешно; macOS pending.
+- [x] Stage 15: reusable FrameTarget (color/depth, Budget, owner/validity), render_to_target без обязательного readback, read_target отдельно. Совместимый render_prepared сохранён. Embedded GLB+PNG scene smoke и отдельный CI artifact, проверки повторного кадра/бюджета. Новый CI не подтверждён.
+- [ ] Подтвердить Stage 15; затем optional desktop window/surface adapter, surface-compatible device selection, resize/lost handling, физический GPU benchmark и Android surface. Не считать offscreen target оконным выводом.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 

@@ -5,6 +5,7 @@ case "$mode" in
   wide) flag=--smoke; output=studio-inferno-runtime.png; expected=wide; min_w=900; min_h=600 ;;
   portrait) flag=--smoke-portrait; output=studio-inferno-portrait.png; expected=compact; min_w=320; min_h=700 ;;
   landscape) flag=--smoke-landscape; output=studio-inferno-landscape.png; expected=compact; min_w=700; min_h=320 ;;
+  tablet) flag=--smoke-tablet; output=studio-inferno-tablet.png; expected=tablet; min_w=900; min_h=560 ;;
   *) exit 2 ;;
 esac
 adapters/studio/target/release/oe-studio "$flag" > studio-smoke.log 2>&1 &

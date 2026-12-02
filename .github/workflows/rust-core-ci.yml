@@ -114,7 +114,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: gpu-scene-software-linux
-          path: rust-core/gpu-scene.ppm
+          path: |
+            rust-core/gpu-scene.ppm
+            rust-core/gpu-scene.ppm.lit.ppm
           if-no-files-found: error
       - name: Imported scene smoke (software Vulkan)
         run: cargo +stable run --manifest-path adapters/gpu/Cargo.toml --example import_scene -- --software --output imported-scene

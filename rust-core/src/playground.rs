@@ -1,0 +1,168 @@
+//! Small reproducible physics/render integration scene, no platform dependencies.
+use crate::{assets::{Assets,AssetError,Material,Vertex,cube},budget::Budget,
+    ecs::{World,Entity,WorldError},fixed_step::FixedStep,math::{Vec2,Vec3,Transform},
+    physics::{self,SphereBody,PhysicsConfig,SpatialConfig,PhysicsError},
+    render::{self,Draw,MeshId,MaterialId,Renderable}};
+use std::time::Duration;
+
+pub const BALLS:usize=12;
+pub const DRAWS:usize=BALLS+1;
+pub const BALL_MESH:MeshId=MeshId(20);
+pub const FLOOR_MESH:MeshId=MeshId(21);
+const STEP:Duration=Duration::from_millis(10);
+const RESET_STEPS:u64=700;
+
+#[derive(Debug)]
+pub enum PlaygroundError{Asset(AssetError),World(WorldError),Physics(PhysicsError)}
+impl From<AssetError> for PlaygroundError{fn from(e:AssetError)->Self{Self::Asset(e)}}
+impl From<WorldError> for PlaygroundError{fn from(e:WorldError)->Self{Self::World(e)}}
+impl From<PhysicsError> for PlaygroundError{fn from(e:PhysicsError)->Self{Self::Physics(e)}}
+
+/// Fixed-resolution unit-radius UV sphere. Pole degenerates omitted.
+pub fn sphere_mesh()->(Vec<Vertex>,Vec<u32>){
+    const RINGS:usize=12;
+    const SLICES:usize=20;
+    let mut vertices=Vec::with_capacity((RINGS+1)*(SLICES+1));
+    let mut indices=Vec::with_capacity(6*(RINGS-1)*SLICES);
+    for y in 0..=RINGS{
+        let v=y as f32/RINGS as f32;
+        let (s,c)=(v*std::f32::consts::PI).sin_cos();
+        for x in 0..=SLICES{
+            let u=x as f32/SLICES as f32;
+            let (a,b)=(u*std::f32::consts::TAU).sin_cos();
+            let position=if y==0{Vec3::new(0.,1.,0.)}else if y==RINGS{Vec3::new(0.,-1.,0.)}
+                else{Vec3::new(s*b,c,s*a)};
+            vertices.push(Vertex{position,uv:Vec2::new(u,v)});
+        }
+    }
+    for y in 0..RINGS{for x in 0..SLICES{
+        let a=(y*(SLICES+1)+x) as u32;
+        let b=a+(SLICES+1) as u32;
+        if y!=0{indices.extend_from_slice(&[a,a+1,b]);}
+        if y!=RINGS-1{indices.extend_from_slice(&[a+1,b+1,b]);}
+    }}
+    (vertices,indices)
+}
+/// Register two meshes and four opaque materials into a fresh namespace.
+pub fn add_assets(assets:&mut Assets)->Result<(),AssetError>{
+    let (v,i)=sphere_mesh();assets.add_mesh(BALL_MESH,&v,&i)?;
+    let (v,i)=cube();assets.add_mesh(FLOOR_MESH,&v,&i)?;
+    for (i,color) in [[235,145,40,255],[35,150,235,255],[70,210,130,255],[105,115,135,255]].into_iter().enumerate(){
+        assets.add_material(MaterialId(20+i as u64),Material{color,texture:None})?;
+    }
+    Ok(())
+}
+fn initial(i:usize)->(Transform,SphereBody){
+    let radius=0.32+(i%3) as f32*0.055;
+    let position=Vec3::new((i%4) as f32*0.9-1.35,
+        1.2+(i/4) as f32*1.05,(i/4) as f32*0.15-0.15);
+    let velocity=Vec3::new(if i%2==0{0.28}else{-0.28},0.,if i%3==0{0.12}else{-0.06});
+    (Transform{translation:position,scale:Vec3::ONE*radius,..Transform::default()},
+        SphereBody::with_mass(radius,velocity,0.62,1.+(i%3) as f32*0.5).expect("valid demo body"))
+}
+#[derive(Debug,Default,Clone,Copy)]
+pub struct PlaygroundReport{
+    pub steps:u32,pub dropped:Duration,pub floor_contacts:usize,pub sphere_contacts:usize,
+    pub sweep_checks:usize,pub pair_checks:usize,pub restarted:bool,
+}
+pub struct Playground{
+    world:World,
+    balls:[Entity;BALLS],
+    clock:FixedStep,
+    steps:u64,
+}
+impl Playground{
+    pub fn new()->Result<Self,PlaygroundError>{
+        let mut world=World::new(DRAWS);
+        let floor=world.spawn()?;
+        world.insert(floor,Transform{translation:Vec3::new(0.,-0.1,0.),
+            scale:Vec3::new(12.,0.2,12.),..Transform::default()})?;
+        world.insert(floor,Renderable{mesh:FLOOR_MESH,material:MaterialId(23),visible:true})?;
+        let mut ids=Vec::with_capacity(BALLS);
+        for i in 0..BALLS{
+            let e=world.spawn()?;
+            let (t,b)=initial(i);
+            world.insert(e,t)?;world.insert(e,b)?;
+            world.insert(e,Renderable{mesh:BALL_MESH,material:MaterialId(20+(i%3) as u64),visible:true})?;
+            ids.push(e);
+        }
+        Ok(Self{world,balls:ids.try_into().expect("fixed body count"),
+            clock:FixedStep::new(STEP,8).expect("valid clock"),steps:0})
+    }
+    pub fn world(&self)->&World{&self.world}
+    pub fn reset_clock(&mut self){self.clock=FixedStep::new(STEP,8).expect("valid clock");}
+    pub fn restart(&mut self){
+        for (i,&e) in self.balls.iter().enumerate(){
+            let (t,b)=initial(i);
+            *self.world.get_mut::<Transform>(e).expect("demo transform")=t;
+            *self.world.get_mut::<SphereBody>(e).expect("demo body")=b;
+        }
+        self.steps=0;
+    }
+    pub fn advance(&mut self,elapsed:Duration,budget:&Budget)->Result<PlaygroundReport,PlaygroundError>{
+        let plan=self.clock.advance(elapsed);
+        let mut r=PlaygroundReport{dropped:plan.dropped,..Default::default()};
+        for _ in 0..plan.steps{
+            if self.steps==RESET_STEPS{self.restart();r.restarted=true;}
+            let p=physics::step_spatial(&mut self.world,STEP,
+                PhysicsConfig{max_bodies:BALLS,..Default::default()},
+                SpatialConfig{iterations:4,max_sweep_checks:264,max_pair_checks:264},budget)?;
+            self.steps+=1;r.steps+=1;
+            r.floor_contacts+=p.collision.physics.floor_contacts;
+            r.sphere_contacts+=p.collision.sphere_contacts;
+            r.sweep_checks+=p.sweep_checks;r.pair_checks+=p.collision.pair_checks;
+        }
+        Ok(r)
+    }
+    pub fn extract(&self,out:&mut Vec<Draw>){
+        assert!(!render::extract(&self.world,DRAWS,out));
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn sphere_mesh_is_bounded_and_valid(){
+        let (v,i)=sphere_mesh();assert_eq!(v.len(),273);assert_eq!(i.len(),1320);
+        assert!(i.iter().all(|&n|(n as usize)<v.len()));
+        assert!(v.iter().all(|v|(v.position.length()-1.).abs()<1e-5));
+        for tri in i.chunks_exact(3){
+            let a=v[tri[0] as usize].position;
+            let b=v[tri[1] as usize].position;
+            let c=v[tri[2] as usize].position;
+            assert!((b-a).cross(c-a).length()>1e-5);
+        }
+    }
+    #[test]
+    fn scene_steps_contacts_and_restarts(){
+        let budget=Budget::new(128*1024);
+        let mut scene=Playground::new().unwrap();
+        let mut assets=Assets::new(budget.clone(),6);add_assets(&mut assets).unwrap();
+        let mut draws=Vec::new();scene.extract(&mut draws);assert_eq!(draws.len(),DRAWS);
+        let before=draws[1].model;
+        let baseline=budget.used();
+        let mut floor=0;let mut contacts=0;let mut restarted=false;
+        for _ in 0..1000{
+            let r=scene.advance(STEP,&budget).unwrap();
+            floor+=r.floor_contacts;contacts+=r.sphere_contacts;restarted|=r.restarted;
+            assert_eq!(budget.used(),baseline);
+        }
+        scene.extract(&mut draws);
+        assert_ne!(draws[1].model,before);
+        assert!(floor>0&&contacts>0&&restarted);
+        for (_,t,b) in scene.world().query2::<Transform,SphereBody>(){
+            assert!(t.translation.y>=b.radius());
+        }
+        scene.restart();scene.extract(&mut draws);assert_eq!(draws[1].model,before);
+        drop(assets);assert_eq!(budget.used(),0);
+    }
+    #[test]
+    fn stalls_have_bounded_catchup(){
+        let mut p=Playground::new().unwrap();
+        let r=p.advance(Duration::from_secs(1),&Budget::new(4096)).unwrap();
+        assert_eq!(r.steps,8);assert_eq!(r.dropped,Duration::from_millis(920));
+        p.reset_clock();
+        assert_eq!(p.advance(Duration::from_millis(1),&Budget::new(4096)).unwrap().steps,0);
+    }
+}

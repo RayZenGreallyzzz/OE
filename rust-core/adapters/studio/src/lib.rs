@@ -386,7 +386,8 @@ impl Studio{
                             ui.label(format!("{} {:.2} {}",lang.text("Peak"),stats.max_ms,lang.text("ms")));
                             ui.label(format!("{} {}",lang.text("Preview updates"),stats.updates));
                         });
-                        theme::sparkline(ui,&self.preview.metrics,AMBER,ui.available_width().max(1.),90.);
+                        let width=ui.available_width().max(1.);
+                        theme::sparkline(ui,&self.preview.metrics,AMBER,width,90.);
                         ui.label(lang.text("Last 64 preview updates; CPU work, not GPU or display FPS."));
                     }else{ui.label(lang.text("No preview measurements yet."));}
                     ui.separator();

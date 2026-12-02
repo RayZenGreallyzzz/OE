@@ -6,3 +6,4 @@ edition = "2021"
 [dependencies]
 oe-core = { path = "../.." }
 png = "=0.18.1"
+serde_json = "=1.0.145"

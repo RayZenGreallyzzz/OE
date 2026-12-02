@@ -3,7 +3,7 @@
 mod theme;
 mod brand;
 mod state;
-use eframe::egui::{self,Color32,RichText,Vec2,Stroke,TextureHandle,TextureOptions};
+use eframe::egui::{self,Color32,RichText,Vec2,TextureHandle,TextureOptions};
 use oe_core::{assets::Assets,budget::Budget,camera::Camera,ecs::Entity,math::{Quat,Transform,Vec3,Vec2 as CoreVec2},
     physics::SphereBody,picking::Ray,playground::{self,Playground},render::Draw,software::Frame};
 use state::{Dock,Playback,StudioState,Workspace,WORKSPACES};

@@ -1118,3 +1118,30 @@ coincident centers, pair limit and old API; physics_smoke now also checks
 eight independent unequal-mass pairs (16 spheres, 240 checks). CI pending.
 Stage 20–21 runs were still absent at inspection; no new APK or measured
 physics performance available. Core remains dependency-free.
+
+## Spatial collision engine (0.6, Stage 23)
+
+physics::step_spatial uses sweep-and-prune with f64 sphere AABBs rebuilt
+from proposed positions at each iteration. Chooses the longest extent axis,
+sorts by minimum endpoint with slot index tie-break, stops scanning when
+intervals separate, rejects non-overlapping other axes, then invokes the
+existing mass-weighted sphere solver. No candidate list is allocated.
+SpatialConfig separately limits total sweep comparisons (including the
+terminating comparison) and narrow-phase calls across 1..8 passes.
+Budget covers pending records plus one AABB per sphere. Exceeding either
+limit aborts without committing any ECS mutation. Original all-pairs and
+floor-only APIs remain. Sorting and body traversal are additional work
+bounded by body count, not counted as pair checks. Dense scenes remain
+quadratic; correction-created contacts may wait until the next pass;
+no guarantee of complete resolution in the final pass. Five new unit tests
+and a 256-sphere sparse smoke expect 1020 sweep checks and zero narrow-phase
+calls over four passes, versus 130560 exhaustive pair calls; these are
+algorithmic expected counts, not measured speedup. New CI pending.
+
+Stage 20 initial CI #350 passed all 13 jobs, including macOS, Windows,
+Linux software Vulkan directional-light checks and Android GPU build.
+APK v4 artifact 15636021155 extracted (8225218 bytes, SHA-256
+40007c62bbd74a8ce3ff52ad16ff3427682c6c0c63bf87082f9c5cea710699a8),
+archive and APK ZIP integrity checked. Actual 129x97 unlit/lit PPMs from
+artifact 15636935063 extracted and decoded. Physical v4 lighting check,
+Stage 20 QA extension and Stage 21–23 CI remain pending.

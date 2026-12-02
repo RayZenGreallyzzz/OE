@@ -147,3 +147,22 @@ pub fn metal_trim(ui:&mut Ui,accent:Color32){
     p.add(Shape::line(vec![r.left_bottom(),Pos2::new(r.right()-h-12.,r.bottom()),
         Pos2::new(r.right()-12.,r.top()),r.right_top()],Stroke::new(2.,accent)));
 }
+pub fn sparkline(ui:&mut Ui,metrics:&crate::metrics::PreviewMetrics,accent:Color32,width:f32,height:f32){
+    let (r,_)=ui.allocate_exact_size(Vec2::new(width.max(1.),height.max(1.)),Sense::hover());
+    let p=ui.painter().with_clip_rect(r);
+    p.rect_filled(r,2.,BG);
+    p.rect_stroke(r,2.,Stroke::new(1.,EDGE));
+    let stats=metrics.summary();
+    if stats.count==0{return;}
+    let peak=stats.max_ms.max(1.);
+    let chart=r.shrink(3.);
+    if chart.width()<=0.||chart.height()<=0.{return;}
+    let mut previous=None;
+    for (i,v) in metrics.ordered().enumerate(){
+        let point=Pos2::new(chart.left()+chart.width()*i as f32/(crate::metrics::CAPACITY-1) as f32,
+            chart.bottom()-chart.height()*(v/peak).clamp(0.,1.));
+        if let Some(last)=previous{p.line_segment([last,point],Stroke::new(1.5,accent));}
+        else{p.circle_filled(point,1.5,accent);}
+        previous=Some(point);
+    }
+}

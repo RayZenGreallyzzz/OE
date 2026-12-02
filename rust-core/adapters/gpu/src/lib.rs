@@ -1,6 +1,6 @@
 //! Native wgpu compute adapter. Synchronous reference implementation.
 #![forbid(unsafe_code)]
-use oe_core::{budget::{Budget,Reservation},compute::{ComputeBackend,ComputeError,DeviceKind},buffer::FloatBuffer,device_buffer::{BufferBackend,TransferError,checked_range,storage_bytes}};
+use oe_core::{budget::{Budget,Reservation},compute::{ComputeBackend,ComputeError,DeviceKind},buffer::FloatBuffer,device_buffer::{BufferBackend,PersistentCompute,TransferError,checked_range,storage_bytes}};
 use std::sync::{mpsc,Mutex,Arc};
 use wgpu::util::DeviceExt;
 
@@ -241,5 +241,60 @@ impl BufferBackend for Gpu {
         })?;
         output.copy_from_slice(scratch.as_slice());
         Ok(())
+    }
+}
+
+
+impl PersistentCompute for Gpu {
+    fn saxpy_buffer(&self, alpha: f32, x: &GpuBuffer, y: &mut GpuBuffer)
+        -> Result<(), TransferError>
+    {
+        self.check_owner(x)?;
+        self.check_owner(y)?;
+        if x.len != y.len { return Err(TransferError::LengthMismatch); }
+        let count = u32::try_from(x.len).map_err(|_| TransferError::DeviceLimit)?;
+        let groups = count.div_ceil(64);
+        let bytes = u64::from(count) * 4;
+        let limits = self.device.limits();
+        if bytes > limits.max_buffer_size
+            || bytes > u64::from(limits.max_storage_buffer_binding_size)
+            || groups > limits.max_compute_workgroups_per_dimension
+        {
+            return Err(TransferError::DeviceLimit);
+        }
+        // Existing x/y reservations remain live. Only the uniform payload
+        // needs an extra logical reservation; no host readback or staging.
+        let _params_budget = self.budget.reserve(16).map_err(TransferError::Budget)?;
+        self.transfer_scope(|| {
+            let params = [alpha.to_bits(), count, 0, 0];
+            let pb = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("oe persistent saxpy params"),
+                contents: bytemuck::cast_slice(&params),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("oe persistent saxpy bindings"),
+                layout: &self.pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: x.raw.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: y.raw.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: pb.as_entire_binding() },
+                ],
+            });
+            let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("oe persistent saxpy commands"),
+            });
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("oe persistent saxpy"), timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &bind, &[]);
+                pass.dispatch_workgroups(groups, 1, 1);
+            }
+            self.queue.submit(Some(enc.finish()));
+            self.device.poll(wgpu::Maintain::Wait);
+            Ok(())
+        })
     }
 }

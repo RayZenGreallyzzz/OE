@@ -100,6 +100,7 @@ jobs:
       - run: cargo +stable test --manifest-path adapters/ffi/Cargo.toml
       - run: cargo +stable build --manifest-path adapters/ffi/Cargo.toml --release
       - run: cargo +stable check --manifest-path adapters/gpu/Cargo.toml --all-targets
+      - run: cargo +stable test --manifest-path adapters/gpu/Cargo.toml --lib
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
       - run: cargo +stable run --manifest-path adapters/gpu/Cargo.toml --example smoke -- --software
         env:
@@ -154,6 +155,38 @@ jobs:
         with:
           name: graphics-benchmark-software-linux
           path: rust-core/graphics-benchmark.csv
+          if-no-files-found: error
+  desktop-window:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: rust-core
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: Install X11 and Vulkan software runtime
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth libx11-dev libxi-dev libxkbcommon-x11-0 mesa-vulkan-drivers libvulkan1
+      - run: cargo +stable check --manifest-path adapters/desktop/Cargo.toml --all-targets
+      - name: Build desktop smoke executable
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo +stable build --manifest-path adapters/desktop/Cargo.toml
+      - name: GPU surface smoke (Xvfb, software Vulkan)
+        if: matrix.os == 'ubuntu-latest'
+        run: timeout 60s xvfb-run -a -s "-screen 0 1024x768x24" adapters/desktop/target/debug/oe-desktop --software --smoke
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: /tmp
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: desktop-cargo-lock-linux-stable
+          path: rust-core/adapters/desktop/Cargo.lock
           if-no-files-found: error
   android-bridge:
     runs-on: ubuntu-latest

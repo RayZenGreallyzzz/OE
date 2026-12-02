@@ -125,7 +125,9 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 11: отдельный oe-import, PNG 0.18.1, bounded static PNG->RGBA8, Assets integration, chunk CRC/limits/APNG rejection, шесть тестов, desktop stable и ARM64 check в CI. Новый CI не подтверждён.
 - [x] Stage 11: CI #238 Linux/Windows, ARM64/APK и native adapters успешны; 80 core + 6 PNG tests Linux stable, macOS в очереди.
 - [x] Stage 12: ограниченный GLB 2.0 geometry importer (selected TRIANGLES primitive, float POSITION/UV, u8/u16/u32 или sequential indices, checked ranges, Budget, Assets). Семь новых тестов, включая GLB+PNG CPU render. CI публикует resolved Cargo.lock для последующей фиксации. Новый код ещё не подтверждён.
-- [ ] Подтвердить Stage 12; зафиксировать полученный Cargo.lock, проверить импортированную модель на GPU, затем расширение материалов/сцен, окно/Android и физический GPU benchmark.
+- [x] Stage 12: CI #252 80 core + 13 importer tests, Linux/Windows, ARM64/APK, native adapters success; macOS queued. Importer Cargo.lock из artifact 15618577550 сохранён, standalone CI --locked.
+- [x] Stage 13: import_scene example генерирует GLB+PNG, импортирует файлы в Assets, ECS extraction, CPU/GPU front quadrant checks, resident rotated frame, budget release. CI публикует исходные файлы и три PPM. Новый код не подтверждён. GPU example разрешает зависимости в своём lockfile отдельно.
+- [ ] Подтвердить Stage 13 и просмотреть артефакты; затем ограниченный импорт материалов/embedded PNG из GLB, окно/Android и физический GPU benchmark.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 

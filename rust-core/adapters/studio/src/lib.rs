@@ -81,7 +81,7 @@ struct Studio{
     mobile_page:MobilePage,
     preview_was_active:bool,
     language:Language,language_path:Option<PathBuf>,
-    smoke:bool,frames:usize,started:Instant,
+    smoke:bool,smoke_profiler:bool,frames:usize,started:Instant,
 }
 impl Studio{
     fn new(cc:&eframe::CreationContext<'_>,smoke:bool,profile:Profile,language:Language,language_path:Option<PathBuf>)->Self{
@@ -90,7 +90,7 @@ impl Studio{
         let asset_thumbnails=thumbnails::load(&cc.egui_ctx,&preview.assets,preview.draws[0],&preview.budget).ok();
         Self{state:StudioState::default(),preview,asset_thumbnails,filter:String::new(),brand:brand::load(&cc.egui_ctx),asset_selected:0,mobile_page:MobilePage::Scene,preview_was_active:false,language,language_path,
             logs:vec!["OE Core / physics playground ready".into(),"INFERNO UI foundation / experimental".into()],
-            smoke,frames:0,started:Instant::now()}
+            smoke,smoke_profiler:false,frames:0,started:Instant::now()}
     }
     fn accent(&self)->Color32{match self.state.workspace{Workspace::Ai=>VIOLET,Workspace::Hybrid=>AMBER,_=>FIRE}}
     fn log(&mut self,s:impl Into<String>){if self.logs.len()>=128{self.logs.remove(0);}self.logs.push(s.into());}
@@ -421,6 +421,7 @@ impl Studio{
 impl eframe::App for Studio{
     fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
         if self.smoke&&self.frames==0{self.state.play();self.started=Instant::now();}
+        if self.smoke_profiler&&self.started.elapsed()>Duration::from_secs(1){self.state.workspace=Workspace::Profiler;}
         self.header(ctx);
         let screen=ctx.screen_rect();
         let layout=layout_for(screen.width(),screen.height());
@@ -443,6 +444,7 @@ impl eframe::App for Studio{
         if visible_now!=active{ctx.request_repaint();}
         self.frames+=1;
         if self.smoke&&self.started.elapsed()>Duration::from_secs(6){
+            if self.smoke_profiler{assert_eq!(self.state.workspace,Workspace::Profiler);println!("OE Studio profiler smoke passed");}
             assert!(self.preview.texture.is_some());assert!(self.asset_thumbnails.is_some());assert!(self.preview.metrics.summary().count>0);assert_eq!(self.preview.draws.len(),playground::DRAWS);
             println!("OE Studio smoke passed: {} UI updates, live {} draws, layout={} locale={}",self.frames,self.preview.draws.len(),match layout{Layout::Compact=>"compact",Layout::Tablet=>"tablet",Layout::Wide=>"wide"},self.language.code());
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -455,15 +457,16 @@ pub fn run_desktop()->eframe::Result<()>{
     let portrait=args.iter().any(|a|a=="--smoke-portrait");
     let landscape=args.iter().any(|a|a=="--smoke-landscape");
     let tablet=args.iter().any(|a|a=="--smoke-tablet");
-    let smoke=portrait||landscape||tablet||args.iter().any(|a|a=="--smoke");
-    let profile=if args.iter().any(|a|a=="--eco")||tablet{Profile::Eco}else{Profile::for_host()};
+    let profiler=args.iter().any(|a|a=="--smoke-profiler");
+    let smoke=portrait||landscape||tablet||profiler||args.iter().any(|a|a=="--smoke");
+    let profile=if args.iter().any(|a|a=="--eco")||tablet||profiler{Profile::Eco}else{Profile::for_host()};
     let language_path=if smoke{None}else{locale::desktop_path()};
     let language=if args.iter().any(|a|a=="--ru"){Language::Russian}else{locale::load(language_path.as_deref())};
-    let size=if portrait{[390.,844.]}else if landscape{[844.,390.]}else if tablet{[960.,600.]}else{[1536.,864.]};
+    let size=if portrait{[390.,844.]}else if landscape{[844.,390.]}else if tablet{[960.,600.]}else if profiler{[1280.,800.]}else{[1536.,864.]};
     let options=eframe::NativeOptions{renderer:eframe::Renderer::Wgpu,
         viewport:egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([320.,320.]),
         ..Default::default()};
-    eframe::run_native("OE Orvetra Studio — INFERNO",options,Box::new(move|cc|Box::new(Studio::new(cc,smoke,profile,language,language_path))))
+    eframe::run_native("OE Orvetra Studio — INFERNO",options,Box::new(move|cc|{let mut app=Studio::new(cc,smoke,profile,language,language_path);app.smoke_profiler=profiler;Box::new(app)}))
 }
 #[cfg(target_os="android")]
 #[allow(unsafe_code)]

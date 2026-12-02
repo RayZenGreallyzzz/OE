@@ -23,6 +23,7 @@ pub mod adaptive;
 pub mod identity;
 pub mod resource_format;
 pub mod resource_manager;
+pub mod device_buffer;
 
 use std::{
     any::{type_name, Any, TypeId},

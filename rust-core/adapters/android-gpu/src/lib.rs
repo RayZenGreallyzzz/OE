@@ -6,7 +6,8 @@
 mod android {
     use oe_core::{assets::{Assets,Material,TextureId,cube},budget::Budget,camera::Camera,
         compute::ComputeBackend,ecs::World,math::{Vec2,Vec3,Quat,Transform},
-        input::{OrbitInput,PointerPhase,FrameMeter},
+        input::{OrbitInput,PointerPhase,FrameMeter,TapTracker},
+        picking::Ray,
         lighting::DirectionalLight,
         playground::{self,Playground},
         render::{Draw,MeshId,MaterialId,Renderable,extract}};
@@ -32,6 +33,9 @@ mod android {
         show_physics:bool,
         budget:Budget,
         input:OrbitInput,
+        tap:TapTracker,
+        touch_epoch:Instant,
+        last_camera:Option<Camera>,
         meter:FrameMeter,
         hud:HudText,
         last_frame:Instant,
@@ -68,7 +72,7 @@ mod android {
             drop(assets);
             log::info!("adapter={} kind={:?} surface={:?}",gpu.name(),gpu.kind(),presenter.format());
             let size=window.inner_size();
-            let mut scene=Self{target:None,resources,presenter,gpu,window,draws,cube,playground,show_physics:true,budget,input:OrbitInput::default(),meter:FrameMeter::default(),hud:HudText::telemetry(None),last_frame:Instant::now(),frames:0};
+            let mut scene=Self{target:None,resources,presenter,gpu,window,draws,cube,playground,show_physics:true,budget,input:OrbitInput::default(),tap:TapTracker::default(),touch_epoch:Instant::now(),last_camera:None,meter:FrameMeter::default(),hud:HudText::telemetry(None),last_frame:Instant::now(),frames:0};
             scene.resize(size)?;
             Ok(scene)
         }
@@ -87,6 +91,8 @@ mod android {
         }
         fn reset_gestures(&mut self){
             self.input.cancel_all();
+            self.tap.cancel();
+            self.last_camera=None;
             self.playground.reset_clock();
             self.meter.reset();
             self.hud=HudText::telemetry(None);
@@ -112,8 +118,29 @@ mod android {
                 return;
             }
             // Android can deliver stale contacts after focus/size changes.
-            let _=self.input.pointer(t.id,phase,Vec2::new(t.location.x as f32,t.location.y as f32),
-                Vec2::new(target.width() as f32,target.height() as f32));
+            let p=Vec2::new(t.location.x as f32,t.location.y as f32);
+            let viewport=Vec2::new(target.width() as f32,target.height() as f32);
+            let at=self.touch_epoch.elapsed();
+            let active=self.input.active_count();
+            let accepted=self.input.pointer(t.id,phase,p,viewport).is_ok();
+            if !accepted{self.tap.cancel();return;}
+            if !self.show_physics{return;}
+            match phase{
+                PointerPhase::Start if active==0=>self.tap.start(t.id,p,viewport,at),
+                PointerPhase::Start|PointerPhase::Cancel=>self.tap.cancel(),
+                PointerPhase::Move=>self.tap.moved(t.id,p),
+                PointerPhase::End=>{
+                    if let Some(point)=self.tap.finish(t.id,p,at){
+                        if let Some(ray)=self.last_camera.and_then(|c|Ray::from_screen(c,point,viewport)){
+                            match self.playground.kick(ray){
+                                Ok(Some(entity))=>log::info!("physics kick entity={entity:?}"),
+                                Ok(None)=>{},
+                                Err(e)=>log::warn!("physics kick rejected: {e:?}"),
+                            }
+                        }
+                    }
+                }
+            }
         }
         fn render(&mut self)->Result<(),Failure>{
             let Some(target)=self.target.as_mut() else{return Ok(());};
@@ -121,7 +148,8 @@ mod android {
             let dt=start.duration_since(self.last_frame);
             self.last_frame=start;
             let aspect=target.width() as f32/target.height() as f32;
-            let vp=if self.show_physics{
+            self.last_camera=None;
+            let camera=if self.show_physics{
                 let report=self.playground.advance(dt,&self.budget).map_err(fail)?;
                 if report.restarted{log::info!("physics playground restarted");}
                 if self.frames%120==0{
@@ -136,7 +164,7 @@ mod android {
                 let distance=(self.input.distance()*3.2).max(5.5)/aspect.min(1.);
                 let position=center+rotation.rotate(Vec3::new(0.,0.,distance));
                 Camera::perspective(position,rotation,0.9,aspect,0.1,100.)
-                    .ok_or("invalid physics camera")?.view_projection()
+                    .ok_or("invalid physics camera")?
             }else{
                 self.input.advance(dt);
                 self.draws.clear();
@@ -145,13 +173,14 @@ mod android {
                     rotation:self.input.rotation(),scale:Vec3::ONE}.matrix();
                 self.draws.push(cube);
                 Camera::perspective(Vec3::ZERO,Quat::IDENTITY,1.,aspect,0.1,100.)
-                    .ok_or("invalid cube camera")?.view_projection()
+                    .ok_or("invalid cube camera")?
             };
             let light=DirectionalLight::new(Vec3::new(-0.5,0.8,1.),0.28).ok_or("invalid light")?;
-            self.gpu.render_to_target_lit(&self.resources,target,&self.draws,vp,[18,24,36,255],RenderLimits::default(),Some(light)).map_err(fail)?;
+            self.gpu.render_to_target_lit(&self.resources,target,&self.draws,camera.view_projection(),[18,24,36,255],RenderLimits::default(),Some(light)).map_err(fail)?;
             let status=self.presenter.present_with_hud(&self.gpu,target,&self.hud).map_err(fail)?;
             match status{
                 PresentStatus::Presented=>{
+                    if self.show_physics{self.last_camera=Some(camera);}
                     self.frames=self.frames.saturating_add(1);
                     if self.frames==1||self.frames%120==0{log::info!("presented frames={}",self.frames);}
                 }

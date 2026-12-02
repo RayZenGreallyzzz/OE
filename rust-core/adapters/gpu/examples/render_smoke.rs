@@ -64,6 +64,40 @@ fn main() {
         assert_eq!(pixel(&lit,64,48),expected);
         assert_eq!(pixel(&lit,0,0),clear);
     }
+    // Reuse the same resources and target while changing the light, then
+    // restore the original unlit path. A rejected draw must preserve it.
+    gpu.render_to_target(&resources,&mut target,&draws,vp,clear,limits).unwrap();
+    let original=gpu.read_target(&target).unwrap();
+    assert_eq!(pixel(&original,64,48),red);
+    let mut invalid=draws[0];
+    invalid.model.cols[0][3]=0.25; // projective rather than affine
+    let light=DirectionalLight::new(Vec3::new(0.,0.,1.),0.25).unwrap();
+    assert!(gpu.render_to_target_lit(&resources,&mut target,&[invalid],vp,clear,limits,Some(light)).is_err());
+    assert!(target.has_frame());
+    let hold=budget.reserve(budget.available()).unwrap();
+    assert!(gpu.render_to_target_lit(&resources,&mut target,&draws,vp,clear,limits,Some(light)).is_err());
+    drop(hold);
+    let preserved=gpu.read_target(&target).unwrap();
+    assert_eq!(original.rgba(),preserved.rgba());
+    drop(preserved);drop(original);
+    // Tilt a nonuniformly scaled quad. Its center remains in view; the
+    // geometric normal should match a CPU reference in world space.
+    let mut tilted=draws[0];
+    // Select the red material explicitly rather than relying on draw order.
+    tilted.material=MaterialId(1);
+    let rotation=Quat::from_axis_angle(Vec3::new(0.,1.,0.),0.6).unwrap();
+    tilted.model=Transform{translation:Vec3::new(0.,0.,-2.),rotation,
+        scale:Vec3::new(1.4,0.8,0.6)}.matrix();
+    let expected=light.brightness(rotation.rotate(Vec3::new(0.,0.,1.))).unwrap();
+    gpu.render_to_target_lit(&resources,&mut target,&[tilted],vp,clear,limits,Some(light)).unwrap();
+    let tilted_image=gpu.read_target(&target).unwrap();
+    let actual=pixel(&tilted_image,64,48);
+    for i in 0..3{
+        assert!((i32::from(actual[i])-(f32::from(red[i])*expected).round() as i32).abs()<=1,
+            "tilted quad channel {i}: {:?}, reference brightness {expected}",actual);
+    }
+    assert_eq!(actual[3],255);
+    drop(tilted_image);
     drop(target);drop(resources);
     assert_eq!(budget.used(),baseline);
     // Actual cube scene, using extracted model and camera transforms.

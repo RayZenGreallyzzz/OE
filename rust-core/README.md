@@ -889,3 +889,38 @@ capacity rollback, texture budget failure and invalid/unsupported image or
 material. Stage 14 CI not yet verified. Stage 13 source and CI setup were
 committed before Stage 14; CI #265 was still running at time of writing.
 The standalone importer Cargo.lock blob matches CI #252 artifact byte-for-byte.
+
+## GPU Scene Runtime / reusable frame target (0.6, Stage 15)
+
+`Gpu::create_frame_target(width,height)` creates persistent RGBA8Unorm
+color and Depth32Float attachments (8 logical bytes/pixel). The target owns
+its reservation, device identity and validity flag; create a new target to
+resize. `render_to_target` uses an existing GraphicsResources snapshot,
+clears both attachments and synchronously submits/waits, without staging
+or host image allocation. Per-draw uniform/bind group creation remains.
+`read_target` explicitly allocates readback staging and an owning RGBA
+image, removes padded rows and returns it. It can be repeated, and a
+failed readback does not consume the frame. Unrendered/foreign targets
+are rejected; preflight render errors preserve the previous valid frame,
+backend errors invalidate it. No rollback guarantee on device loss.
+Compatibility render_prepared uses a temporary target and explicit readback.
+The split changes its timing/budget peaks, so do not compare new benchmark
+numbers directly against Stage 10 without noting this change.
+No window, surface, swapchain, asynchronous presentation or Android GPU yet.
+
+```sh
+cargo run --manifest-path rust-core/adapters/gpu/Cargo.toml --example import_scene -- --software --embedded --output embedded-scene
+```
+
+The existing example also runs without --embedded (separate GLB and PNG).
+Embedded mode generates one GLB with PNG in BIN bufferView and imports the
+opaque material through import_opaque_primitive. Both modes verify CPU/GPU
+front quadrants and rotated frame, retained targets, repeated readback,
+render with only uniform budget available, readback rejection, preserving
+prior frame after invalid draw, and reservation release. CI archives both
+scene directories, including original fixture files and PPM output.
+Stage 13 CI #265 passed software Vulkan scene validation; artifact
+15618069907 contains real images. Stage 14 CI #274 Linux stable passed
+80 core + 18 importer tests; Windows stable and ARM64 also passed. New
+Stage 15 code has not yet been verified by CI. Hardware GPU and Android
+runtime validation remain pending.

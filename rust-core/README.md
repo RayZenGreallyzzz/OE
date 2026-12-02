@@ -992,3 +992,35 @@ ADB: `adb logcat -s OE-GPU` should show resumed, presented frames,
 resize and released scene (logical bytes=0). Debug key is ephemeral in CI;
 upgrades may require uninstalling only game.oe.gpu.smoke first.
 Stage 16 CI #300 queued at first inspection; Stage 17 not yet verified.
+
+## Interactive 3D Engine (0.6, Stage 18)
+
+Core input::OrbitInput keeps two active pointer IDs in fixed storage;
+Start/Move/End/Cancel use physical positions normalized to the shorter
+viewport axis. Drag applies yaw/pitch via normalized quaternion composition.
+Two active pointers change object distance by pinch ratio, clamped to
+1.6..10; coincident contacts do not zoom. Extra contacts, duplicate starts,
+unknown moves and invalid coordinates rejected. No transition jump when
+returning from pinch to drag. Idle rotation pauses while touching and
+resumes on release, clamping time gaps to 100 ms. cancel_all preserves
+rotation/distance; reset restores defaults. No platform dependencies.
+FrameMeter uses constant storage and reports successful presentation count,
+wall-time rate and mean/max synchronous work time about once per second.
+Skipped presentations contribute time but not count; focus/resize resets
+measurement. This is submission cadence, not display scanout or GPU timing.
+Five core tests exercise drag, pinch, limits, pause gap and telemetry.
+Android diagnostic v2 routes winit touch events into OrbitInput, applies
+rotation/distance to the demo model, clears stale gestures and meter on
+focus loss/resize. View resets if NativeActivity scene is destroyed.
+Logcat tag OE-GPU reports present_fps, mean_work_ms, max_work_ms and
+logical_bytes. No on-screen FPS HUD yet. Redraw request interval remains
+33 ms; no claim of maximum throughput. Same package game.oe.gpu.smoke;
+new CI debug signature may require uninstalling v1 before installing v2.
+
+Device QA v1 (CI #318 APK): user confirmed rotating textured cube on
+physical Android and supplied portrait/landscape screenshots. Fast rotation
+screenshot contains an overlapping transition image; Android compositor
+animation versus renderer issue not determined. No device model, logcat,
+Home/resume or measured FPS evidence yet. Linux Xvfb CI #318 confirmed four
+presented frames, resize and suspension; Windows desktop build passed.
+Stage 18 source is new and pending CI/device verification.

@@ -55,6 +55,11 @@ impl Language{
             "OE Core / physics playground ready"=>"Ядро OE / физическая сцена готова",
             "INFERNO UI foundation / experimental"=>"Оболочка INFERNO / экспериментальная",
             "Language preference could not be saved"=>"Не удалось сохранить язык",
+            "Preview performance"=>"Производительность превью","Average"=>"Среднее","Peak"=>"Максимум",
+            "Preview updates"=>"Обновления превью",
+            "Last 64 preview updates; CPU work, not GPU or display FPS."=>"Последние 64 обновления превью: время CPU, не GPU и не FPS экрана.",
+            "No preview measurements yet."=>"Замеров превью пока нет.","Resource budget"=>"Бюджет ресурсов",
+            "Logical core memory only; excludes OS and GPU allocations."=>"Только учтённая память ядра; без памяти ОС и GPU.",
             _=>en,
         }
     }

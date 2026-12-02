@@ -44,3 +44,31 @@ optional and avoid continuous full-window redraw when idle.
 CI: Linux/Windows/macOS check, Linux state tests and Xvfb live smoke,
 Linux/Windows binary artifacts. Compilation and visual runtime verification
 pending. The software-rendered live scene is not the concept canyon.
+
+## UI-02.1 — verified build and reference artwork
+
+CI #420 (46959661088): Windows x64 release built; Linux check/build and
+2 UI state tests passed, Xvfb launch failed because libxkbcommon-x11.so
+was missing. macOS still queued. Windows executable artifact 15647893520
+extracted, ZIP CRC passed, PE x86-64 machine 0x8664, 9374720 bytes,
+SHA-256 e7dc6bcaabb59edff3dea76bf0ccfd37927af916ca33a722edfb61d3677454cc.
+This is the pre-artwork preview, not a tested native Windows session.
+
+The approved original PNG is 1672x941, SHA-256 already recorded above.
+The original brand crop is x=[0,780), y=[0,82). The embedded asset is a
+390x41 JPEG rendition of that crop (LANCZOS resize, quality 70), including
+the fire dragon, OE mark and wordmark. 4836 bytes, git blob
+bb53c9565b0145bc77414ccbcc56a730369cb560, SHA-256
+19f06cc58b4e705b7fcb0ee447e50aae4f6bedcc532175b8170e921d20abda3d.
+The Git blob SHA matches the locally derived rendition. CI checks SHA-256
+and decoder tests. Decode once, retain texture. JPEG-only image 0.24.9
+is a Studio dependency, not core. Only decorative artwork is sampled;
+all panels and viewport interaction are drawn independently. Full-resolution
+branding, bottom dragon and additional ornaments remain to be integrated.
+
+Panel ordering revised: navigation and inspector flank hierarchy/viewport
+and bottom dock, closer to the reference; viewport has angular accent
+brackets with optional low-cost layered strokes. Added X11 runtime/dev
+packages and Xvfb screenshot capture via xdotool/ImageMagick; archive only
+an actual window capture after smoke success, dimensions/color count
+checked. New CI and visual comparison pending. No screenshot claimed yet.

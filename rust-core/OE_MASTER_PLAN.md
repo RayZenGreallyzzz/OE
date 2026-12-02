@@ -111,7 +111,9 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 4: BufferBackend + CpuStorage и persistent GpuBuffer, синхронные частичные f32 transfers, проверка границ/владельца, логический Budget для storage/staging/scratch. Три CPU-теста и расширение software Vulkan smoke; новый CI не подтверждён.
 - [x] Stage 4: CI #163 success, все 9 заданий, Linux stable 74 теста и 2 FFI теста; persistent transfers проверены через llvmpipe, не физический GPU.
 - [x] Stage 5: PersistentCompute + CPU/GPU SAXPY на существующих f32 buffers, четыре последовательных dispatch без промежуточного readback, общий тест паритета, два CPU-теста, GPU smoke. Синхронные команды; CI нового кода ещё не подтверждён.
-- [ ] Подтвердить CI Stage 5; добавить persistent matmul и benchmark CPU/GPU backend на сопоставимых данных, затем графический GPU pipeline. Не обещать ускорение без замеров.
+- [ ] Подтвердить CI Stage 5 ([run #172](https://github.com/RayZenGreallyzzz/OE/actions/runs/46894526827)); ранее Stage 4 подтверждён.
+- [x] Stage 6: MatrixCompute CPU/GPU, проверяемые row-major прямоугольные матрицы, WGSL 8x8, цепочка matmul без промежуточного readback, три CPU-теста и GPU smoke. Benchmark CPU/wgpu с отдельным upload/kernel/download/total, CSV CI. Результат Stage 6 ещё не подтверждён.
+- [ ] Подтвердить CI Stage 6, прочитать реальные CSV; затем GPU graphics pipeline. Не обещать аппаратное ускорение без измерений.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 

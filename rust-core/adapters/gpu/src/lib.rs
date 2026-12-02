@@ -1,7 +1,7 @@
 //! Native wgpu compute adapter. Synchronous reference implementation.
 #![forbid(unsafe_code)]
-use oe_core::{budget::Budget,compute::{ComputeBackend,ComputeError,DeviceKind}};
-use std::sync::{mpsc,Mutex};
+use oe_core::{budget::{Budget,Reservation},compute::{ComputeBackend,ComputeError,DeviceKind},buffer::FloatBuffer,device_buffer::{BufferBackend,TransferError,checked_range,storage_bytes}};
+use std::sync::{mpsc,Mutex,Arc};
 use wgpu::util::DeviceExt;
 
 pub struct Gpu {
@@ -10,6 +10,7 @@ pub struct Gpu {
     pipeline:wgpu::ComputePipeline,
     budget:Budget,
     gate:Mutex<()>,
+    owner:Arc<()>,
     name:String,
     kind:DeviceKind,
 }
@@ -39,7 +40,7 @@ impl Gpu {
             label:Some("oe saxpy"),layout:None,module:&shader,entry_point:"main",
         });
         if let Some(e)=device.pop_error_scope().await {return Err(backend(e));}
-        Ok(Self{device,queue,pipeline,budget,gate:Mutex::new(()),name:info.name,kind})
+        Ok(Self{device,queue,pipeline,budget,gate:Mutex::new(()),owner:Arc::new(()),name:info.name,kind})
     }
     fn execute(&self,alpha:f32,x:&[f32],y:&[f32],bytes:u64,groups:u32)->Result<Vec<f32>,ComputeError> {
         use wgpu::BufferUsages as U;
@@ -116,6 +117,129 @@ impl ComputeBackend for Gpu {
         let oom=pollster::block_on(self.device.pop_error_scope());
         if let Some(e)=validation.or(oom){return Err(backend(e));}
         y.copy_from_slice(&result?);
+        Ok(())
+    }
+}
+
+
+/// Persistent device storage. No public raw handle: transfer operations
+/// are scoped to the creating Gpu instance and complete before returning.
+pub struct GpuBuffer {
+    raw: wgpu::Buffer,
+    len: usize,
+    owner: Arc<()>,
+    _reservation: Reservation,
+}
+
+fn transfer_backend(e: impl std::fmt::Display) -> TransferError {
+    TransferError::Backend(e.to_string())
+}
+
+impl Gpu {
+    fn check_owner(&self, buffer: &GpuBuffer) -> Result<(), TransferError> {
+        if !Arc::ptr_eq(&self.owner, &buffer.owner) {
+            return Err(TransferError::ForeignBuffer);
+        }
+        Ok(())
+    }
+
+    // Serialize error scopes with the existing SAXPY path. All commands
+    // issued by this module are synchronous.
+    fn transfer_scope<T>(&self, f: impl FnOnce() -> Result<T, TransferError>)
+        -> Result<T, TransferError>
+    {
+        let _guard = self.gate.lock().map_err(transfer_backend)?;
+        self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let result = f();
+        let validation = pollster::block_on(self.device.pop_error_scope());
+        let oom = pollster::block_on(self.device.pop_error_scope());
+        if let Some(error) = validation.or(oom) { return Err(transfer_backend(error)); }
+        result
+    }
+}
+
+impl BufferBackend for Gpu {
+    type Buffer = GpuBuffer;
+    fn buffer_device_kind(&self) -> DeviceKind { self.kind }
+    fn allocate(&self, len: usize) -> Result<GpuBuffer, TransferError> {
+        let bytes = storage_bytes(len)?;
+        let size = u64::try_from(bytes).map_err(|_| TransferError::SizeOverflow)?;
+        if size > self.device.limits().max_buffer_size {
+            return Err(TransferError::DeviceLimit);
+        }
+        let reservation = self.budget.reserve(bytes).map_err(TransferError::Budget)?;
+        let raw = self.transfer_scope(|| {
+            use wgpu::BufferUsages as U;
+            // WebGPU guarantees zero initialization of unread initialized storage.
+            Ok(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("oe persistent f32 buffer"), size,
+                usage: U::COPY_DST | U::COPY_SRC | U::STORAGE,
+                mapped_at_creation: false,
+            }))
+        })?;
+        Ok(GpuBuffer { raw, len, owner: self.owner.clone(), _reservation: reservation })
+    }
+    fn buffer_len(&self, buffer: &GpuBuffer) -> usize { buffer.len }
+
+    fn upload(&self, buffer: &mut GpuBuffer, offset: usize, values: &[f32])
+        -> Result<(), TransferError>
+    {
+        self.check_owner(buffer)?;
+        checked_range(buffer.len, offset, values.len())?;
+        if values.is_empty() { return Ok(()); }
+        let bytes = storage_bytes(values.len())?;
+        let start = u64::try_from(offset.checked_mul(4).ok_or(TransferError::SizeOverflow)?)
+            .map_err(|_| TransferError::SizeOverflow)?;
+        // Account for the requested upload staging payload.
+        let _staging = self.budget.reserve(bytes).map_err(TransferError::Budget)?;
+        self.transfer_scope(|| {
+            self.queue.write_buffer(&buffer.raw, start, bytemuck::cast_slice(values));
+            self.queue.submit(std::iter::empty());
+            self.device.poll(wgpu::Maintain::Wait);
+            Ok(())
+        })
+    }
+
+    fn download(&self, buffer: &GpuBuffer, offset: usize, output: &mut [f32])
+        -> Result<(), TransferError>
+    {
+        self.check_owner(buffer)?;
+        checked_range(buffer.len, offset, output.len())?;
+        if output.is_empty() { return Ok(()); }
+        let bytes = storage_bytes(output.len())?;
+        let size = u64::try_from(bytes).map_err(|_| TransferError::SizeOverflow)?;
+        let start = u64::try_from(offset.checked_mul(4).ok_or(TransferError::SizeOverflow)?)
+            .map_err(|_| TransferError::SizeOverflow)?;
+        let _staging = self.budget.reserve(bytes).map_err(TransferError::Budget)?;
+        // Preserve caller output if staging, map or validation fails.
+        let mut scratch = FloatBuffer::zeros(output.len(), &self.budget)
+            .map_err(TransferError::Host)?;
+        self.transfer_scope(|| {
+            use wgpu::BufferUsages as U;
+            let read = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("oe persistent readback"), size,
+                usage: U::COPY_DST | U::MAP_READ, mapped_at_creation: false,
+            });
+            let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("oe persistent download"),
+            });
+            enc.copy_buffer_to_buffer(&buffer.raw, start, &read, 0, size);
+            self.queue.submit(Some(enc.finish()));
+            let slice = read.slice(..);
+            let (tx,rx) = mpsc::sync_channel(1);
+            slice.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
+            self.device.poll(wgpu::Maintain::Wait);
+            rx.recv().map_err(transfer_backend)?.map_err(transfer_backend)?;
+            let mapped = slice.get_mapped_range();
+            for (dest, chunk) in scratch.as_mut_slice().iter_mut().zip(mapped.chunks_exact(4)) {
+                *dest = f32::from_ne_bytes(chunk.try_into().expect("four bytes"));
+            }
+            drop(mapped);
+            read.unmap();
+            Ok(())
+        })?;
+        output.copy_from_slice(scratch.as_slice());
         Ok(())
     }
 }

@@ -186,3 +186,30 @@ Android versionCode 4 (0.1-inferno-visual); new CI unconfirmed. Last checked
 Linux/Windows succeeded. Do not present v1 as the latest visual build.
 Main, existing editor and core untouched. Next verify screenshot and APK
 of the newest changes on A523 before further fidelity work.
+
+## UI-02.7 — resident asset thumbnails and verified localization
+
+CI #487 (46982174817): Android ARM64 APK v3 0.1-inferno-eco-i18n,
+artifact 15664185859, v2/v3 signatures passed, Windows/Linux builds passed,
+8 Studio tests and 6 live Xvfb layout/language captures passed, macOS queued.
+Downloaded APK: 12726717 bytes, SHA-256
+c77fcbbbfdc23d463ff27ceadbbb8f680912b297b2ae84ba9cea24fdfe6e6a36.
+Outer ZIP and APK CRC verified, ELF AArch64 verified locally. Screenshot
+artifact 15663613135: all six PNGs decoded, Russian tablet 960x600 inspected.
+User device v3 not yet verified. Debug signing keys are ephemeral; upgrades
+may require uninstall (deletes private app data). No release key committed.
+
+Visual pass 2: cache real sphere and floor mesh CPU reference thumbnails
+(96x64, unlit) and 4 actual material color swatches once during startup,
+using existing resident asset store and one 49,152-byte budgeted scratch
+frame. Three RGBA images total 73,728 bytes before UI/driver overhead;
+UI texture allocations are not charged to core Budget. No per-frame
+thumbnail work. Fall back to pictograms on raster failure; smoke requires
+all thumbnails. Test checks dimensions, distinct/nonempty output, actual
+palette and scratch budget release. Existing asset cards use these images.
+Center live viewport inside available space, preserve picking mapping;
+add diagonal metallic inspector trim and violet brain pictogram for AI
+placeholder. No fake assistant backend, no canyon scene, no high-resolution
+brand replacement yet. APK versionCode 5 0.1-inferno-assets. New CI pending;
+visual pass 1 v4 still awaiting result at last inspection. Core/main/editor
+unchanged. Next: verify v5 and refine reference artwork after actual capture.

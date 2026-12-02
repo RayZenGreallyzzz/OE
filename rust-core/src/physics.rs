@@ -14,7 +14,7 @@ pub struct SphereBody {
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum PhysicsError {
     InvalidBody,InvalidConfig,InvalidStep,MissingTransform(Entity),
-    NonFinite(Entity),Capacity,PairLimit,Overflow,Allocation,Budget(BudgetExceeded),
+    NonFinite(Entity),Capacity,PairLimit,SweepLimit,Overflow,Allocation,Budget(BudgetExceeded),
 }
 fn finite(v:Vec3)->bool{[v.x,v.y,v.z].iter().all(|x|x.is_finite())}
 impl SphereBody{
@@ -72,6 +72,66 @@ pub struct CollisionReport{
     /// Contact visits, not unique pairs (may repeat across iterations).
     pub sphere_contacts:usize,
 }
+/// Sweep-and-prune limits across all solver passes. Sweep checks include
+/// the terminating interval comparison; pair checks count narrow-phase calls.
+#[derive(Debug,Clone,Copy)]
+pub struct SpatialConfig{
+    pub iterations:u32,
+    pub max_sweep_checks:usize,
+    pub max_pair_checks:usize,
+}
+impl Default for SpatialConfig{
+    fn default()->Self{Self{iterations:4,max_sweep_checks:65_536,max_pair_checks:32_768}}
+}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct SpatialReport{
+    pub collision:CollisionReport,
+    pub sweep_checks:usize,
+}
+#[derive(Clone,Copy)]
+struct Bounds{index:usize,min:[f64;3],max:[f64;3]}
+fn bounds(index:usize,p:&Pending)->Bounds{
+    let v=[p.translation.x,p.translation.y,p.translation.z].map(f64::from);
+    let r=f64::from(p.body.radius);
+    Bounds{index,min:v.map(|x|x-r),max:v.map(|x|x+r)}
+}
+fn sweep_axis(bounds:&[Bounds])->usize{
+    if bounds.is_empty(){return 0;}
+    let mut min=bounds[0].min;let mut max=bounds[0].max;
+    for b in bounds{
+        for i in 0..3{min[i]=min[i].min(b.min[i]);max[i]=max[i].max(b.max[i]);}
+    }
+    let mut axis=0;
+    for i in 1..3{if max[i]-min[i]>max[axis]-min[axis]{axis=i;}}
+    axis
+}
+/// Snapshot bounds at the start of each pass, then solve candidates in
+/// sorted interval order. Contacts introduced by correction are discovered
+/// on the next pass, not guaranteed in the final pass.
+fn spatial_pass(pending:&mut [Pending],scratch:&mut Vec<Bounds>,c:SpatialConfig,
+    threshold:f32,report:&mut SpatialReport)->Result<(),PhysicsError>{
+    scratch.clear();
+    scratch.extend(pending.iter().enumerate().map(|(i,p)|bounds(i,p)));
+    let axis=sweep_axis(scratch);
+    scratch.sort_unstable_by(|a,b|a.min[axis].total_cmp(&b.min[axis]).then(a.index.cmp(&b.index)));
+    for i in 0..scratch.len(){
+        let a=scratch[i];
+        for &b in &scratch[i+1..]{
+            if report.sweep_checks==c.max_sweep_checks{return Err(PhysicsError::SweepLimit);}
+            report.sweep_checks+=1;
+            if b.min[axis]>a.max[axis]{break;}
+            if (0..3).any(|k|a.max[k]<b.min[k]||b.max[k]<a.min[k]){continue;}
+            if report.collision.pair_checks==c.max_pair_checks{return Err(PhysicsError::PairLimit);}
+            report.collision.pair_checks+=1;
+            let (lo,hi)=if a.index<b.index{(a.index,b.index)}else{(b.index,a.index)};
+            let (left,right)=pending.split_at_mut(hi);
+            if pair_contact(&mut left[lo],&mut right[0],threshold)?{
+                report.collision.sphere_contacts+=1;
+            }
+        }
+    }
+    Ok(())
+}
 struct Pending{
     entity:Entity,translation:Vec3,velocity:Vec3,
     body:SphereBody,floor_contact:bool,
@@ -125,7 +185,7 @@ fn pair_contact(a:&mut Pending,b:&mut Pending,threshold:f32)->Result<bool,Physic
 /// Original independent-sphere step, preserving the floor-only API.
 pub fn step(world:&mut World,dt:Duration,config:PhysicsConfig,budget:&Budget)
     ->Result<PhysicsReport,PhysicsError>{
-    Ok(step_impl(world,dt,config,None,budget)?.physics)
+    Ok(step_impl(world,dt,config,None,None,budget)?.collision.physics)
 }
 /// Integrate and solve sphere/plane and sphere/sphere contacts. Positive
 /// masses only; pair restitution is the lesser of the two coefficients.
@@ -134,10 +194,17 @@ pub fn step(world:&mut World,dt:Duration,config:PhysicsConfig,budget:&Budget)
 /// This is a small-scene reference solver, not a spatial broad phase.
 pub fn step_collisions(world:&mut World,dt:Duration,config:PhysicsConfig,
     collisions:CollisionConfig,budget:&Budget)->Result<CollisionReport,PhysicsError>{
-    step_impl(world,dt,config,Some(collisions),budget)
+    Ok(step_impl(world,dt,config,Some(collisions),None,budget)?.collision)
 }
-fn step_impl(world:&mut World,dt:Duration,config:PhysicsConfig,collisions:Option<CollisionConfig>,budget:&Budget)
-    ->Result<CollisionReport,PhysicsError>{
+/// Spatial solver for sparse scenes; bounds regenerated each iteration.
+/// No candidate list allocation. Both scan and narrow-phase limits abort
+/// transactionally. Worst-case dense overlap remains quadratic.
+pub fn step_spatial(world:&mut World,dt:Duration,config:PhysicsConfig,
+    spatial:SpatialConfig,budget:&Budget)->Result<SpatialReport,PhysicsError>{
+    step_impl(world,dt,config,None,Some(spatial),budget)
+}
+fn step_impl(world:&mut World,dt:Duration,config:PhysicsConfig,collisions:Option<CollisionConfig>,
+    spatial:Option<SpatialConfig>,budget:&Budget)->Result<SpatialReport,PhysicsError>{
     if !finite(config.gravity)||!config.floor_y.is_finite()
         ||!config.bounce_threshold.is_finite()||config.bounce_threshold<0.{
         return Err(PhysicsError::InvalidConfig);
@@ -153,7 +220,12 @@ fn step_impl(world:&mut World,dt:Duration,config:PhysicsConfig,collisions:Option
         if checks>c.max_pair_checks{return Err(PhysicsError::PairLimit);}
         checks
     }else{0};
-    let bytes=count.checked_mul(std::mem::size_of::<Pending>()).ok_or(PhysicsError::Overflow)?;
+    if spatial.is_some_and(|c|!(1..=8).contains(&c.iterations)){
+        return Err(PhysicsError::InvalidConfig);
+    }
+    let record=std::mem::size_of::<Pending>()+
+        if spatial.is_some(){std::mem::size_of::<Bounds>()}else{0};
+    let bytes=count.checked_mul(record).ok_or(PhysicsError::Overflow)?;
     let _reservation=budget.reserve(bytes).map_err(PhysicsError::Budget)?;
     let mut pending=Vec::new();
     pending.try_reserve_exact(count).map_err(|_|PhysicsError::Allocation)?;
@@ -166,6 +238,7 @@ fn step_impl(world:&mut World,dt:Duration,config:PhysicsConfig,collisions:Option
         pending.push(p);
     }
     let mut sphere_contacts=0;
+    let mut report=SpatialReport{collision:CollisionReport{physics:PhysicsReport{bodies:count,floor_contacts:0},pair_checks,sphere_contacts:0},sweep_checks:0};
     if let Some(c)=collisions{
         for _ in 0..c.iterations{
             for i in 0..pending.len(){
@@ -180,12 +253,22 @@ fn step_impl(world:&mut World,dt:Duration,config:PhysicsConfig,collisions:Option
             for p in &mut pending{floor_contact(p,config)?;}
         }
     }
+    report.collision.sphere_contacts=sphere_contacts;
+    if let Some(c)=spatial{
+        let mut scratch=Vec::new();
+        scratch.try_reserve_exact(count).map_err(|_|PhysicsError::Allocation)?;
+        for _ in 0..c.iterations{
+            spatial_pass(&mut pending,&mut scratch,c,config.bounce_threshold,&mut report)?;
+            for p in &mut pending{floor_contact(p,config)?;}
+        }
+    }
     let floor_contacts=pending.iter().filter(|p|p.floor_contact).count();
     for p in pending{
         world.get_mut::<Transform>(p.entity).expect("preflight transform").translation=p.translation;
         world.get_mut::<SphereBody>(p.entity).expect("preflight body").velocity=p.velocity;
     }
-    Ok(CollisionReport{physics:PhysicsReport{bodies:count,floor_contacts},pair_checks,sphere_contacts})
+    report.collision.physics.floor_contacts=floor_contacts;
+    Ok(report)
 }
 
 #[cfg(test)]

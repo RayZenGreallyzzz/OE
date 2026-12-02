@@ -7,6 +7,7 @@ mod android {
     use oe_core::{assets::{Assets,Material,TextureId,cube},budget::Budget,camera::Camera,
         compute::ComputeBackend,ecs::World,math::{Vec2,Vec3,Quat,Transform},
         input::{OrbitInput,PointerPhase,FrameMeter},
+        lighting::DirectionalLight,
         render::{Draw,MeshId,MaterialId,Renderable,extract}};
     use oe_gpu::{Gpu,graphics::{GraphicsResources,FrameTarget,RenderLimits},
         surface::{SurfacePresenter,PresentStatus},hud::HudText};
@@ -105,7 +106,8 @@ mod android {
             let vp=Camera::perspective(Vec3::ZERO,Quat::IDENTITY,1.,
                 target.width() as f32/target.height() as f32,0.1,100.)
                 .ok_or("invalid camera")?.view_projection();
-            self.gpu.render_to_target(&self.resources,target,&self.draws,vp,[18,24,36,255],RenderLimits::default()).map_err(fail)?;
+            let light=DirectionalLight::new(Vec3::new(-0.5,0.8,1.),0.28).ok_or("invalid light")?;
+            self.gpu.render_to_target_lit(&self.resources,target,&self.draws,vp,[18,24,36,255],RenderLimits::default(),Some(light)).map_err(fail)?;
             let status=self.presenter.present_with_hud(&self.gpu,target,&self.hud).map_err(fail)?;
             match status{
                 PresentStatus::Presented=>{

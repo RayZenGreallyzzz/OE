@@ -1,6 +1,8 @@
 //! INFERNO desktop foundation: real OE physics preview, UI-only workspace state.
 #![deny(unsafe_code)]
 mod theme;
+mod icons;
+use icons::Icon;
 mod brand;
 mod state;
 mod locale;
@@ -70,6 +72,7 @@ enum MobilePage{Scene,Hierarchy,Inspector,Resources,Assistant}
 struct Studio{
     state:StudioState,preview:Preview,filter:String,logs:Vec<String>,
     brand:TextureHandle,
+    asset_selected:usize,
     mobile_page:MobilePage,
     preview_was_active:bool,
     language:Language,language_path:Option<PathBuf>,
@@ -78,7 +81,7 @@ struct Studio{
 impl Studio{
     fn new(cc:&eframe::CreationContext<'_>,smoke:bool,profile:Profile,language:Language,language_path:Option<PathBuf>)->Self{
         theme::install(&cc.egui_ctx);
-        Self{state:StudioState::default(),preview:Preview::new(profile),filter:String::new(),brand:brand::load(&cc.egui_ctx),mobile_page:MobilePage::Scene,preview_was_active:false,language,language_path,
+        Self{state:StudioState::default(),preview:Preview::new(profile),filter:String::new(),brand:brand::load(&cc.egui_ctx),asset_selected:0,mobile_page:MobilePage::Scene,preview_was_active:false,language,language_path,
             logs:vec!["OE Core / physics playground ready".into(),"INFERNO UI foundation / experimental".into()],
             smoke,frames:0,started:Instant::now()}
     }
@@ -98,12 +101,12 @@ impl Studio{
                     ui.label(RichText::new(lang.text("RUST CORE")).color(GREEN));
                 });}
             });
-            ui.separator();
+            theme::ornament(ui,accent);
             egui::ScrollArea::horizontal().id_source("workspace_tabs").show(ui,|ui|{
                 ui.horizontal(|ui|{
                     for (mode,label,sub) in WORKSPACES{
-                        let c=match mode{Workspace::Game=>FIRE,Workspace::Ai=>VIOLET,Workspace::Hybrid=>AMBER,_=>accent};
-                        if theme::tab(ui,lang.text(label),sub,110.,self.state.workspace==mode,c,self.state.glow).clicked(){self.state.workspace=mode;}
+                        let c=match mode{Workspace::Game=>FIRE,Workspace::Ai=>VIOLET,Workspace::Hybrid=>AMBER,_=>MUTED};
+                        if theme::tab(ui,lang.text(label),sub,icons::workspace(mode),if lang==Language::Russian{146.}else{132.},self.state.workspace==mode,c,self.state.glow).clicked(){self.state.workspace=mode;}
                     }
                 });
             });
@@ -143,9 +146,10 @@ impl Studio{
                 });
                 ui.separator();
                 let size=if compact{[62.,40.]}else{[62.,26.]};
-                if ui.add_sized(size,egui::Button::new(RichText::new(lang.text("▶ PLAY")).color(GREEN))).clicked(){self.state.play();self.preview.reset_clock();}
-                if ui.add_sized(size,egui::Button::new(RichText::new(lang.text("Ⅱ PAUSE")).color(TEXT))).clicked(){self.state.pause();}
-                if ui.add_sized(size,egui::Button::new(RichText::new(lang.text("■ STOP")).color(RED))).clicked(){self.state.stop();self.preview.reset();}
+                let size=Vec2::new(size[0],size[1]);
+                if theme::action(ui,lang.text("▶ PLAY"),Icon::Play,GREEN,self.state.playback==Playback::Playing,size).clicked(){self.state.play();self.preview.reset_clock();}
+                if theme::action(ui,lang.text("Ⅱ PAUSE"),Icon::Pause,TEXT,self.state.playback==Playback::Paused,size).clicked(){self.state.pause();}
+                if theme::action(ui,lang.text("■ STOP"),Icon::Stop,RED,self.state.playback==Playback::Stopped,size).clicked(){self.state.stop();self.preview.reset();}
                 if !compact{
                     ui.label(lang.text(match self.state.playback{Playback::Stopped=>"Stopped",Playback::Playing=>"Playing",Playback::Paused=>"Paused"}));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
@@ -180,12 +184,13 @@ impl Studio{
                 (Workspace::Materials,lang.text("Materials")),(Workspace::Audio,lang.text("Audio")),
                 (Workspace::Ai,lang.text("AI models / agents")),(Workspace::Nodes,lang.text("Node graph")),
                 (Workspace::Code,lang.text("Code")),(Workspace::Profiler,lang.text("Profiler"))]{
-                if ui.selectable_label(self.state.workspace==mode,label).clicked(){self.state.workspace=mode;}
+                if theme::row(ui,label,icons::workspace(mode),self.state.workspace==mode,match mode{Workspace::Game=>FIRE,Workspace::Ai=>VIOLET,Workspace::Hybrid=>AMBER,_=>MUTED}).clicked(){self.state.workspace=mode;}
             }
             ui.separator();
             ui.checkbox(&mut self.state.hierarchy,lang.text("Hierarchy"));
             ui.checkbox(&mut self.state.inspector,lang.text("Inspector"));
             ui.checkbox(&mut self.state.bottom,lang.text("Bottom dock"));
+            theme::ornament(ui,FIRE);
         });
     }
     fn hierarchy(&mut self,ctx:&egui::Context,tablet:bool){
@@ -201,7 +206,7 @@ impl Studio{
                     for (i,d) in self.preview.draws.iter().enumerate(){
                         let name=if i==0{"Floor".into()}else{format!("Sphere_{:02}",i)};
                         if !filter.is_empty()&&!name.to_lowercase().contains(&filter){continue;}
-                        if ui.selectable_label(self.preview.selected==Some(d.entity),name).clicked(){
+                        if theme::row(ui,&name,if i==0{Icon::Layers}else{Icon::Box},self.preview.selected==Some(d.entity),FIRE).clicked(){
                             self.preview.selected=Some(d.entity);
                         }
                     }
@@ -235,6 +240,7 @@ impl Studio{
                     ui.label(format!("{} {:.2}",lang.text("Speed"),b.velocity().length()));
                 }
                 ui.label(RichText::new(lang.text("Read-only foundation")).color(MUTED));
+                theme::ornament(ui,FIRE);
             });
     }
     fn bottom(&mut self,ctx:&egui::Context,tablet:bool){
@@ -246,7 +252,7 @@ impl Studio{
                 ui.horizontal_wrapped(|ui|{
                     for (d,name) in [(Dock::Assets,lang.text("RESOURCES")),(Dock::Console,lang.text("CONSOLE")),(Dock::Tasks,lang.text("TASKS")),
                         (Dock::Timeline,lang.text("TIMELINE")),(Dock::AiLogs,lang.text("AI LOGS")),(Dock::Network,lang.text("NETWORK"))]{
-                        if ui.selectable_label(self.state.dock==d,name).clicked(){self.state.dock=d;}
+                        if ui.selectable_label(self.state.dock==d,RichText::new(name).color(if self.state.dock==d{FIRE}else{TEXT})).clicked(){self.state.dock=d;}
                     }
                 });
                 ui.separator();
@@ -262,11 +268,10 @@ impl Studio{
                     Dock::Assets=>{
                         theme::title(ui,lang.text("PROJECT / ASSETS"),accent);
                         ui.horizontal_wrapped(|ui|{
-                            for (label,sub) in [(lang.text("Sphere mesh"),lang.text("Procedural / 440 tris")),(lang.text("Floor mesh"),lang.text("Procedural / 12 tris")),
-                                (lang.text("Materials"),lang.text("4 resident colors"))]{
-                                ui.group(|ui|{
-                                    ui.label(RichText::new(label).strong().color(accent));ui.label(sub);
-                                });
+                            for (i,(label,detail,icon)) in [(lang.text("Sphere mesh"),lang.text("Procedural / 440 tris"),Icon::Box),
+                                (lang.text("Floor mesh"),lang.text("Procedural / 12 tris"),Icon::Layers),
+                                (lang.text("Materials"),lang.text("4 resident colors"),Icon::Layers)].into_iter().enumerate(){
+                                if theme::asset_card(ui,label,detail,icon,accent,self.asset_selected==i).clicked(){self.asset_selected=i;}
                             }
                         });
                         ui.label(lang.text("Importer baseline: PNG / limited GLB (registry pending)"));

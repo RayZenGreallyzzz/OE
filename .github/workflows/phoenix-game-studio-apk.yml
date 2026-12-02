@@ -42,6 +42,7 @@ jobs:
           node --check app/src/main/assets/engine.js
           node --check app/src/main/assets/studio.js
           node -e "require('./app/src/main/assets/engine.js'); const E=PhoenixEngine,m=E.makeMap(); E.validate(m); if(E.flood(m,'terrain',0,0,2).length!==576) process.exit(1);"
+          node tests/blend.test.js
       - name: Prepare shared branding
         run: |
           python3 -m venv /tmp/phoenix-studio-brand
@@ -60,7 +61,7 @@ jobs:
       - name: Upload test APK
         uses: actions/upload-artifact@v4
         with:
-          name: Phoenix-Game-Studio-v0.1-debug
+          name: Phoenix-Game-Studio-v0.4-debug
           path: phoenix-game-studio/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30

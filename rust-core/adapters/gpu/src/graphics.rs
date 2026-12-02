@@ -190,6 +190,14 @@ impl Gpu {
         width: u32, height: u32, clear: [u8;4], limits: RenderLimits)
         -> Result<RenderedImage, TransferError>
     {
+        let max=self.device.limits().max_texture_dimension_2d.min(4096);
+        if width==0 || height==0 || width>max || height>max {
+            return Err(TransferError::DeviceLimit);
+        }
+        if draws.len()>limits.max_draws || !finite(vp)
+            || draws.iter().any(|d|!finite(vp*d.model)) {
+            return Err(invalid("draw limit or invalid MVP"));
+        }
         let resources=self.prepare_graphics(assets,draws,limits)?;
         self.render_prepared(&resources,draws,vp,width,height,clear,limits)
     }

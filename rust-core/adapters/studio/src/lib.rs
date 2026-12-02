@@ -341,9 +341,12 @@ pub fn run_desktop()->eframe::Result<()>{
 #[allow(unsafe_code)]
 #[no_mangle]
 fn android_main(app:winit::platform::android::activity::AndroidApp){
+    use winit::platform::android::EventLoopBuilderExtAndroid;
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
     let options=eframe::NativeOptions{renderer:eframe::Renderer::Wgpu,
-        android_app:Some(app),run_and_return:false,..Default::default()};
+        // eframe 0.27.2 exposes the builder hook, not NativeOptions.android_app.
+        event_loop_builder:Some(Box::new(move|builder|{builder.with_android_app(app);})),
+        run_and_return:false,..Default::default()};
     if let Err(e)=eframe::run_native("OE Orvetra Studio — INFERNO",options,Box::new(|cc|Box::new(Studio::new(cc,false)))){
         log::error!("Studio startup failed: {e}");
     }

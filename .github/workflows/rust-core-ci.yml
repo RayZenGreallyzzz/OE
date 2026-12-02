@@ -139,6 +139,18 @@ jobs:
           name: embedded-scene-software-linux
           path: rust-core/embedded-scene/
           if-no-files-found: error
+      - name: Physics scene smoke (software Vulkan)
+        run: cargo +stable run --manifest-path adapters/gpu/Cargo.toml --example physics_scene -- --software
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: /tmp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: physics-scene-software-linux
+          path: |
+            rust-core/physics-start.ppm
+            rust-core/physics-after.ppm
+          if-no-files-found: error
       - name: Matrix benchmark (software Vulkan)
         run: cargo +stable run --release --manifest-path adapters/gpu/Cargo.toml --example matrix_benchmark -- --software > matrix-benchmark.csv
         env:

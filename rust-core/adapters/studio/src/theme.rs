@@ -47,7 +47,7 @@ pub fn tab(ui:&mut Ui,title:&str,sub:&str,icon:Icon,width:f32,active:bool,accent
                 Color32::from_rgba_unmultiplied(accent.r(),accent.g(),accent.b(),a))));
         }
     }
-    let edge=if active||response.hovered(){accent}else{EDGE};
+    let edge=if active||response.hovered(){accent}else if accent!=MUTED{Color32::from_rgb(accent.r()/2,accent.g()/2,accent.b()/2)}else{EDGE};
     let fill=if active{Color32::from_rgb(accent.r()/6,accent.g()/6,accent.b()/6)}else{PANEL};
     p.add(Shape::convex_polygon(cut(r,8.),fill,Stroke::new(if active{2.}else{1.},edge)));
     let inner=r.shrink(3.);
@@ -55,10 +55,11 @@ pub fn tab(ui:&mut Ui,title:&str,sub:&str,icon:Icon,width:f32,active:bool,accent
     p.line_segment([r.left_top()+Vec2::new(9.,1.),r.right_top()-Vec2::new(5.,-1.)],Stroke::new(1.,if active{accent}else{EDGE}));
     icons::paint(p,Rect::from_center_size(r.left_center()+Vec2::new(20.,0.),Vec2::splat(23.)),icon,accent);
     let label=r.left_top()+Vec2::new(37.,7.);
-    p.text(label,Align2::LEFT_TOP,title,FontId::proportional(12.),TEXT);
-    p.text(label+Vec2::new(0.,17.),Align2::LEFT_TOP,sub,FontId::proportional(10.),if active{accent}else{MUTED});
+    let text_painter=p.with_clip_rect(r.shrink(3.));
+    text_painter.text(label,Align2::LEFT_TOP,title,FontId::proportional(12.),TEXT);
+    text_painter.text(label+Vec2::new(0.,17.),Align2::LEFT_TOP,sub,FontId::proportional(10.),if active{accent}else{MUTED});
     if active{p.line_segment([r.left_bottom()+Vec2::new(8.,-3.),r.right_bottom()-Vec2::new(12.,3.)],Stroke::new(2.,accent));}
-    response
+    response.on_hover_text(title)
 }
 pub fn title(ui:&mut Ui,label:&str,accent:Color32){
     let (r,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),27.),Sense::hover());

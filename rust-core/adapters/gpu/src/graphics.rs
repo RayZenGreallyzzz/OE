@@ -30,6 +30,26 @@ fn mul(a: usize, b: usize) -> Result<usize, TransferError> {
 }
 fn finite(m: Mat4) -> bool { m.cols.iter().flatten().all(|v| v.is_finite()) }
 
+/// Reusable device-owned offscreen frame attachments. No native surface yet.
+/// Drop releases the logical color/depth reservation; recreate to resize.
+pub struct FrameTarget {
+    owner:Arc<()>,
+    width:u32,height:u32,
+    color:wgpu::Texture,
+    _depth:wgpu::Texture,
+    color_view:wgpu::TextureView,
+    depth_view:wgpu::TextureView,
+    valid:bool,
+    bytes:usize,
+    _reservation:Reservation,
+}
+impl FrameTarget{
+    pub fn width(&self)->u32{self.width}
+    pub fn height(&self)->u32{self.height}
+    pub fn resident_bytes(&self)->usize{self.bytes}
+    pub fn has_frame(&self)->bool{self.valid}
+}
+
 struct ResidentMesh {
     vertex: wgpu::Buffer,
     index: wgpu::Buffer,
@@ -202,40 +222,14 @@ impl Gpu {
         self.render_prepared(&resources,draws,vp,width,height,clear,limits)
     }
 
-    /// Render using existing GPU geometry, textures and pipeline.
-    /// Transforms may change; all mesh/material IDs must exist in the snapshot.
-    /// Per-frame uniform, color/depth and readback allocations remain.
-    pub fn render_prepared(&self, resources: &GraphicsResources, draws: &[Draw], vp: Mat4,
-        width: u32, height: u32, clear: [u8;4], limits: RenderLimits)
-        -> Result<RenderedImage, TransferError>
-    {
-        if !Arc::ptr_eq(&self.owner,&resources.owner) { return Err(TransferError::ForeignBuffer); }
-        let device_limits=self.device.limits();
-        let dim_limit=device_limits.max_texture_dimension_2d.min(4096);
-        if width==0 || height==0 || width>dim_limit || height>dim_limit { return Err(TransferError::DeviceLimit); }
-        if draws.len()>limits.max_draws || !finite(vp) { return Err(invalid("draw limit or invalid camera matrix")); }
-        let row=mul(width as usize,4)?;
-        let pitch=mul(add(row,255)?/256,256)?;
-        let image_bytes=mul(row,height as usize)?;
-        let staging_bytes=mul(pitch,height as usize)?;
-        if staging_bytes as u64>device_limits.max_buffer_size { return Err(TransferError::DeviceLimit); }
-        let working=add(add(mul(image_bytes,2)?,staging_bytes)?,mul(draws.len(),80)?)?;
-        let mut triangles=0usize;
-        for draw in draws {
-            let mesh=resources.meshes.get(&draw.mesh).ok_or_else(||invalid("mesh absent from snapshot"))?;
-            if !resources.materials.contains_key(&draw.material) { return Err(invalid("material absent from snapshot")); }
-            if !finite(vp*draw.model) { return Err(invalid("invalid MVP")); }
-            triangles=add(triangles,mesh.indices as usize/3)?;
-            if triangles>limits.max_triangles { return Err(invalid("triangle limit exceeded")); }
-        }
-        let output_reservation=self.budget.reserve(image_bytes).map_err(TransferError::Budget)?;
-        let _working=self.budget.reserve(working).map_err(TransferError::Budget)?;
-        let mut rgba=Vec::new();
-        rgba.try_reserve_exact(image_bytes).map_err(transfer_backend)?;
-        rgba.resize(image_bytes,0);
-        self.transfer_scope(|| {
-            use wgpu::{BufferUsages as B,TextureUsages as T};
-            use wgpu::util::DeviceExt;
+    /// Reusable color/depth attachments. No readback allocation until requested.
+    pub fn create_frame_target(&self,width:u32,height:u32)->Result<FrameTarget,TransferError>{
+        let max=self.device.limits().max_texture_dimension_2d.min(4096);
+        if width==0||height==0||width>max||height>max{return Err(TransferError::DeviceLimit);}
+        let bytes=mul(mul(width as usize,height as usize)?,8)?;
+        let reservation=self.budget.reserve(bytes).map_err(TransferError::Budget)?;
+        let (color,depth,color_view,depth_view)=self.transfer_scope(||{
+            use wgpu::TextureUsages as T;
             let extent = wgpu::Extent3d { width,height,depth_or_array_layers:1 };
             let color = self.device.create_texture(&wgpu::TextureDescriptor {
                 label:Some("oe offscreen color"),size:extent,mip_level_count:1,sample_count:1,
@@ -249,6 +243,34 @@ impl Gpu {
             });
             let color_view = color.create_view(&Default::default());
             let depth_view = depth.create_view(&Default::default());
+            Ok((color,depth,color_view,depth_view))
+        })?;
+        Ok(FrameTarget{owner:self.owner.clone(),width,height,color,_depth:depth,color_view,depth_view,
+            valid:false,bytes,_reservation:reservation})
+    }
+
+    /// Render directly into retained attachments, with no CPU readback.
+    /// A successful render marks the target readable. Preflight errors leave
+    /// prior contents valid; backend failures invalidate them.
+    pub fn render_to_target(&self,resources:&GraphicsResources,target:&mut FrameTarget,
+        draws:&[Draw],vp:Mat4,clear:[u8;4],limits:RenderLimits)->Result<(),TransferError>{
+        if !Arc::ptr_eq(&self.owner,&resources.owner)||!Arc::ptr_eq(&self.owner,&target.owner){
+            return Err(TransferError::ForeignBuffer);
+        }
+        if draws.len()>limits.max_draws||!finite(vp){return Err(invalid("draw limit or invalid camera matrix"));}
+        let mut triangles=0usize;
+        for draw in draws{
+            let mesh=resources.meshes.get(&draw.mesh).ok_or_else(||invalid("mesh absent from snapshot"))?;
+            if !resources.materials.contains_key(&draw.material){return Err(invalid("material absent from snapshot"));}
+            if !finite(vp*draw.model){return Err(invalid("invalid MVP"));}
+            triangles=add(triangles,mesh.indices as usize/3)?;
+            if triangles>limits.max_triangles{return Err(invalid("triangle limit exceeded"));}
+        }
+        let _working=self.budget.reserve(mul(draws.len(),80)?).map_err(TransferError::Budget)?;
+        target.valid=false;
+        self.transfer_scope(||{
+            use wgpu::BufferUsages as B;
+            use wgpu::util::DeviceExt;
             let layout=resources.pipeline.get_bind_group_layout(0);
             let mut prepared=Vec::new();
             prepared.try_reserve_exact(draws.len()).map_err(transfer_backend)?;
@@ -270,21 +292,17 @@ impl Gpu {
                 });
                 prepared.push(Prepared {mesh,_uniform:uniform,bind});
             }
-            let read = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label:Some("oe offscreen readback"),size:staging_bytes as u64,
-                usage:B::COPY_DST|B::MAP_READ,mapped_at_creation:false,
-            });
             let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {label:Some("oe render commands")});
             {
                 let [r,g,b,a] = clear.map(|x|x as f64/255.0);
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label:Some("oe flat render"),
                     color_attachments:&[Some(wgpu::RenderPassColorAttachment {
-                        view:&color_view,resolve_target:None,
+                        view:&target.color_view,resolve_target:None,
                         ops:wgpu::Operations {load:wgpu::LoadOp::Clear(wgpu::Color {r,g,b,a}),store:wgpu::StoreOp::Store},
                     })],
                     depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment {
-                        view:&depth_view,depth_ops:Some(wgpu::Operations {load:wgpu::LoadOp::Clear(1.0),store:wgpu::StoreOp::Discard}),
+                        view:&target.depth_view,depth_ops:Some(wgpu::Operations {load:wgpu::LoadOp::Clear(1.0),store:wgpu::StoreOp::Discard}),
                         stencil_ops:None,
                     }),timestamp_writes:None,occlusion_query_set:None,
                 });
@@ -296,8 +314,40 @@ impl Gpu {
                     pass.draw_indexed(0..p.mesh.indices,0,0..1);
                 }
             }
+            self.queue.submit(Some(enc.finish()));
+            self.device.poll(wgpu::Maintain::Wait);
+            Ok(())
+        })?;
+        target.valid=true;
+        Ok(())
+    }
+
+    /// Optional synchronous readback of the last successful frame.
+    /// Repeated reads do not consume the target; output owns its own budget.
+    pub fn read_target(&self,target:&FrameTarget)->Result<RenderedImage,TransferError>{
+        if !Arc::ptr_eq(&self.owner,&target.owner){return Err(TransferError::ForeignBuffer);}
+        if !target.valid{return Err(invalid("frame target has no valid rendered image"));}
+        let (width,height)=(target.width,target.height);
+        let row=mul(width as usize,4)?;
+        let pitch=mul(add(row,255)?/256,256)?;
+        let image_bytes=mul(row,height as usize)?;
+        let staging_bytes=mul(pitch,height as usize)?;
+        if staging_bytes as u64>self.device.limits().max_buffer_size{return Err(TransferError::DeviceLimit);}
+        let output_reservation=self.budget.reserve(image_bytes).map_err(TransferError::Budget)?;
+        let _staging=self.budget.reserve(staging_bytes).map_err(TransferError::Budget)?;
+        let mut rgba=Vec::new();
+        rgba.try_reserve_exact(image_bytes).map_err(transfer_backend)?;
+        rgba.resize(image_bytes,0);
+        self.transfer_scope(||{
+            use wgpu::BufferUsages as B;
+            let extent=wgpu::Extent3d{width,height,depth_or_array_layers:1};
+            let read = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label:Some("oe offscreen readback"),size:staging_bytes as u64,
+                usage:B::COPY_DST|B::MAP_READ,mapped_at_creation:false,
+            });
+            let mut enc=self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("oe frame readback")});
             enc.copy_texture_to_buffer(
-                wgpu::ImageCopyTexture {texture:&color,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
+                wgpu::ImageCopyTexture {texture:&target.color,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
                 wgpu::ImageCopyBuffer {buffer:&read,layout:wgpu::ImageDataLayout {
                     offset:0,bytes_per_row:Some(pitch as u32),rows_per_image:Some(height),
                 }},extent);
@@ -315,6 +365,15 @@ impl Gpu {
             read.unmap();
             Ok(())
         })?;
-        Ok(RenderedImage {width,height,rgba,_reservation:output_reservation})
+        Ok(RenderedImage{width,height,rgba,_reservation:output_reservation})
+    }
+
+    /// Compatibility API: temporary target plus explicit readback.
+    pub fn render_prepared(&self,resources:&GraphicsResources,draws:&[Draw],vp:Mat4,
+        width:u32,height:u32,clear:[u8;4],limits:RenderLimits)->Result<RenderedImage,TransferError>{
+        if !Arc::ptr_eq(&self.owner,&resources.owner){return Err(TransferError::ForeignBuffer);}
+        let mut target=self.create_frame_target(width,height)?;
+        self.render_to_target(resources,&mut target,draws,vp,clear,limits)?;
+        self.read_target(&target)
     }
 }

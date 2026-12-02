@@ -119,7 +119,9 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 8: GPU RGBA8 textures, UV, nearest clamp, integer tint, opaque-only; Budget для texture/staging, один core-тест и расширенный render_smoke (6 texel, alpha rejection, textured cube PPM). Новый код не подтверждён CI.
 - [x] Stage 8: CI #213 Linux/Windows 1.75/stable, ARM64/APK, native adapters успешны, Linux stable 80 core tests, Vulkan texture smoke успешно; macOS в очереди. [PPM artifact](https://github.com/RayZenGreallyzzz/OE/actions/runs/46897856111/artifacts/15615016681).
 - [x] Stage 9: GraphicsResources — явный неизменяемый снимок mesh/material/texture, дедупликация, retained pipeline, Budget, повторные кадры без повторного upload ресурсов. Расширен render_smoke; новый CI не подтверждён.
-- [ ] Подтвердить Stage 9; benchmark временного и постоянного графического набора, затем GLB/PNG import, поверхность окна/Android и физический GPU benchmark. Синхронный offscreen readback пока сохраняется.
+- [ ] Подтвердить Stage 9 ([CI #222](https://github.com/RayZenGreallyzzz/OE/actions/runs/46899513942)); Linux stable 80 core tests, 0 ошибок, графическая проверка ещё выполняется при записи.
+- [x] Stage 10: graphics_benchmark — 36 анимированных кубов, 11 парных замеров temporary/persistent, 2 прогрева, чередование порядка, точное сравнение RGBA, отдельные prepare/frame/total и логические резервы, CSV artifact. Новый CI ещё не подтверждён; не FPS окна и не измерение VRAM.
+- [ ] Подтвердить Stage 10 и сохранить реальные замеры, затем GLB/PNG import, поверхность окна/Android и физический GPU benchmark. Синхронный offscreen readback пока сохраняется.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 

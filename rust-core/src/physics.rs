@@ -264,6 +264,89 @@ mod tests{
         assert_eq!(w.get::<SphereBody>(e).unwrap().velocity(),Vec3::ZERO);
         assert_eq!(b.used(),0);
     }
+    fn pair_world(ma:f32,mb:f32,va:f32,vb:f32)->(World,Entity,Entity){
+        let mut w=World::new(2);
+        let a=spawn(&mut w,5.,Vec3::new(va,0.,0.),1.);
+        let b=spawn(&mut w,5.,Vec3::new(vb,0.,0.),1.);
+        w.get_mut::<Transform>(a).unwrap().translation.x=-0.5;
+        w.get_mut::<Transform>(b).unwrap().translation.x=0.5;
+        w.insert(a,SphereBody::with_mass(0.5,Vec3::new(va,0.,0.),1.,ma).unwrap()).unwrap();
+        w.insert(b,SphereBody::with_mass(0.5,Vec3::new(vb,0.,0.),1.,mb).unwrap()).unwrap();
+        (w,a,b)
+    }
+    fn no_gravity()->PhysicsConfig{PhysicsConfig{gravity:Vec3::ZERO,..PhysicsConfig::default()}}
+    fn one_pass()->CollisionConfig{CollisionConfig{iterations:1,max_pair_checks:1}}
+    #[test]
+    fn equal_mass_elastic_collision(){
+        let (mut w,a,b)=pair_world(1.,1.,1.,-1.);
+        let budget=Budget::new(1024);
+        let r=step_collisions(&mut w,Duration::from_millis(10),no_gravity(),one_pass(),&budget).unwrap();
+        assert_eq!((r.pair_checks,r.sphere_contacts),(1,1));
+        assert_eq!(w.get::<SphereBody>(a).unwrap().velocity().x,-1.);
+        assert_eq!(w.get::<SphereBody>(b).unwrap().velocity().x,1.);
+        let distance=w.get::<Transform>(b).unwrap().translation.x-w.get::<Transform>(a).unwrap().translation.x;
+        assert!((distance-1.).abs()<1e-6);
+        assert_eq!(budget.used(),0);
+    }
+    #[test]
+    fn unequal_mass_conserves_momentum_and_energy(){
+        let (mut w,a,b)=pair_world(1.,3.,2.,0.);
+        let budget=Budget::new(1024);
+        step_collisions(&mut w,Duration::from_millis(10),no_gravity(),one_pass(),&budget).unwrap();
+        let u=w.get::<SphereBody>(a).unwrap().velocity().x;
+        let v=w.get::<SphereBody>(b).unwrap().velocity().x;
+        assert!((u+1.).abs()<1e-6);assert!((v-1.).abs()<1e-6);
+        assert!((u+3.*v-2.).abs()<1e-6);
+        assert!((u*u+3.*v*v-4.).abs()<1e-6);
+    }
+    #[test]
+    fn separating_overlap_corrected_without_impulse(){
+        let (mut w,a,b)=pair_world(1.,1.,-1.,1.);
+        w.get_mut::<Transform>(a).unwrap().translation.x=-0.1;
+        w.get_mut::<Transform>(b).unwrap().translation.x=0.1;
+        step_collisions(&mut w,Duration::from_millis(10),no_gravity(),one_pass(),&Budget::new(1024)).unwrap();
+        assert_eq!(w.get::<SphereBody>(a).unwrap().velocity().x,-1.);
+        assert_eq!(w.get::<SphereBody>(b).unwrap().velocity().x,1.);
+        assert_eq!(w.get::<Transform>(a).unwrap().translation.x,-0.5);
+        assert_eq!(w.get::<Transform>(b).unwrap().translation.x,0.5);
+    }
+    #[test]
+    fn coincident_centers_and_floor_constraint(){
+        let (mut w,a,b)=pair_world(1.,1.,0.,0.);
+        for e in [a,b]{w.get_mut::<Transform>(e).unwrap().translation=Vec3::new(0.,0.5,0.);}
+        let r=step_collisions(&mut w,Duration::from_millis(10),no_gravity(),
+            CollisionConfig{iterations:4,max_pair_checks:4},&Budget::new(1024)).unwrap();
+        assert_eq!(r.pair_checks,4);assert_eq!(r.physics.floor_contacts,2);
+        assert_eq!(w.get::<Transform>(a).unwrap().translation,Vec3::new(-0.5,0.5,0.));
+        assert_eq!(w.get::<Transform>(b).unwrap().translation,Vec3::new(0.5,0.5,0.));
+    }
+    #[test]
+    fn pair_limit_and_invalid_iterations_are_transactional(){
+        let (mut w,a,_)=pair_world(1.,1.,1.,-1.);
+        let before=*w.get::<Transform>(a).unwrap();
+        let budget=Budget::new(1024);
+        for (c,error) in [(CollisionConfig{iterations:4,max_pair_checks:3},PhysicsError::PairLimit),
+            (CollisionConfig{iterations:0,max_pair_checks:100},PhysicsError::InvalidConfig),
+            (CollisionConfig{iterations:9,max_pair_checks:100},PhysicsError::InvalidConfig)]{
+            assert_eq!(step_collisions(&mut w,Duration::from_millis(10),no_gravity(),c,&budget),Err(error));
+            assert_eq!(*w.get::<Transform>(a).unwrap(),before);
+            assert_eq!(w.get::<SphereBody>(a).unwrap().velocity().x,1.);
+            assert_eq!(budget.used(),0);
+        }
+        assert!(matches!(step_collisions(&mut w,Duration::from_millis(10),no_gravity(),one_pass(),&Budget::new(0)),
+            Err(PhysicsError::Budget(_))));
+        assert_eq!(*w.get::<Transform>(a).unwrap(),before);
+    }
+    #[test]
+    fn legacy_step_does_not_enable_pairs(){
+        let (mut w,a,b)=pair_world(1.,1.,1.,-1.);
+        step(&mut w,Duration::from_millis(10),no_gravity(),&Budget::new(1024)).unwrap();
+        assert_eq!(w.get::<SphereBody>(a).unwrap().velocity().x,1.);
+        assert_eq!(w.get::<SphereBody>(b).unwrap().velocity().x,-1.);
+        for m in [0.,-1.,f32::NAN,f32::INFINITY]{
+            assert!(SphereBody::with_mass(1.,Vec3::ZERO,0.5,m).is_err());
+        }
+    }
     #[test]
     fn rejects_invalid_body_and_config(){
         assert!(SphereBody::new(0.,Vec3::ZERO,0.).is_err());

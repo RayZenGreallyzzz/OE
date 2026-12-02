@@ -1,5 +1,5 @@
 use oe_core::{assets::{Assets,Material,TextureId,quad,cube},budget::Budget,camera::Camera,
-    compute::ComputeBackend,ecs::World,math::{Vec3,Quat,Transform},
+    compute::ComputeBackend,lighting::DirectionalLight,ecs::World,math::{Vec3,Quat,Transform},
     render::{extract,Renderable,MeshId,MaterialId}};
 use oe_gpu::{Gpu,graphics::{RenderLimits,RenderedImage}};
 use std::io::Write;
@@ -51,6 +51,20 @@ fn main() {
     let hold=budget.reserve(budget.available()).unwrap();
     assert!(gpu.render_offscreen(&assets,&draws,vp,129,97,clear,limits).is_err());
     drop(hold);
+    assert_eq!(budget.used(),baseline);
+    // Known +Z-facing quad: viewer-facing geometric normal and exact
+    // ambient-only color when the light is behind the plane.
+    let resources=gpu.prepare_graphics(&assets,&draws,limits).unwrap();
+    let mut target=gpu.create_frame_target(129,97).unwrap();
+    for (direction,expected) in [(Vec3::new(0.,0.,1.),red),
+        (Vec3::new(0.,0.,-1.),[55,10,15,255])]{
+        let light=DirectionalLight::new(direction,0.25).unwrap();
+        gpu.render_to_target_lit(&resources,&mut target,&draws,vp,clear,limits,Some(light)).unwrap();
+        let lit=gpu.read_target(&target).unwrap();
+        assert_eq!(pixel(&lit,64,48),expected);
+        assert_eq!(pixel(&lit,0,0),clear);
+    }
+    drop(target);drop(resources);
     assert_eq!(budget.used(),baseline);
     // Actual cube scene, using extracted model and camera transforms.
     draws.truncate(1);
@@ -130,6 +144,29 @@ fn main() {
         drop(cached);
         assert_eq!(budget.used(),baseline);
     }
+    let mut target=gpu.create_frame_target(129,97).unwrap();
+    let light=DirectionalLight::new(Vec3::new(-0.5,0.8,1.),0.22).unwrap();
+    gpu.render_to_target_lit(&snapshot,&mut target,&draws,vp,clear,limits,Some(light)).unwrap();
+    let lit=gpu.read_target(&target).unwrap();
+    assert_eq!(pixel(&lit,0,0),clear);
+    let mut darkened=0usize;
+    for (a,b) in image.rgba().chunks_exact(4).zip(lit.rgba().chunks_exact(4)){
+        if a==clear{assert_eq!(b,clear);}
+        else{
+            assert_eq!(a[3],b[3]);
+            assert!(b[..3].iter().zip(&a[..3]).all(|(x,y)|x<=y));
+            if a!=b{darkened+=1;}
+        }
+    }
+    assert!(darkened>100);
+    let lit_path=format!("{path}.lit.ppm");
+    let mut lit_file=std::io::BufWriter::new(std::fs::File::create(&lit_path).unwrap());
+    write!(lit_file,"P6\n{} {}\n255\n",lit.width(),lit.height()).unwrap();
+    for p in lit.rgba().chunks_exact(4){lit_file.write_all(&p[..3]).unwrap();}
+    lit_file.flush().unwrap();
+    drop(lit);drop(target);
+    assert_eq!(budget.used(),baseline);
+    println!("Directional lighting checks passed: exact front/back lighting and textured cube; wrote {lit_path}");
     let mut absent=draws[0];
     absent.mesh=MeshId(999);
     assert!(gpu.render_prepared(&snapshot,&[absent],vp,129,97,clear,limits).is_err());

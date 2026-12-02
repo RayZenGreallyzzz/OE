@@ -30,6 +30,7 @@ pub mod physics;
 pub mod playground;
 pub mod picking;
 pub mod actions;
+pub mod task_runtime;
 
 use std::{
     any::{type_name, Any, TypeId},

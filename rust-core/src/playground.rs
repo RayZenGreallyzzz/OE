@@ -1,7 +1,7 @@
 //! Small reproducible physics/render integration scene, no platform dependencies.
 use crate::{assets::{Assets,AssetError,Material,Vertex,cube},budget::Budget,
     ecs::{World,Entity,WorldError},fixed_step::FixedStep,math::{Vec2,Vec3,Transform},
-    physics::{self,SphereBody,PhysicsConfig,SpatialConfig,PhysicsError},
+    physics::{self,SphereBody,PhysicsConfig,SpatialConfig,PhysicsError},picking::Ray,
     render::{self,Draw,MeshId,MaterialId,Renderable}};
 use std::time::Duration;
 
@@ -90,6 +90,38 @@ impl Playground{
             clock:FixedStep::new(STEP,8).expect("valid clock"),steps:0})
     }
     pub fn world(&self)->&World{&self.world}
+    /// Find the nearest analytic sphere, excluding hits behind the floor.
+    /// The visual mesh approximates the collider; no GPU readback is used.
+    pub fn pick(&self,ray:Ray)->Option<Entity>{
+        let o=ray.origin();let d=ray.direction();
+        // Occlusion by the visible floor box (12x0.2x12), not the infinite
+        // physics plane. Suppress picking entirely from below the ground.
+        if o.y<0.{return None;}
+        let mut closest=100_f32;
+        if d.y<0.{
+            let t=-o.y/d.y;
+            let p=o+d*t;
+            if p.x.abs()<=6.&&p.z.abs()<=6.{closest=closest.min(t);}
+        }
+        let mut hit=None;
+        for (e,t,b) in self.world.query2::<Transform,SphereBody>(){
+            if let Some(distance)=ray.sphere(t.translation,b.radius(),closest){
+                if hit.is_none()||distance<closest{closest=distance;hit=Some(e);}
+            }
+        }
+        hit
+    }
+    /// Tap kick: same bounded upward/forward impulse for all masses.
+    /// Ignore a kick that would push speed beyond the demo limit.
+    pub fn kick(&mut self,ray:Ray)->Result<Option<Entity>,PhysicsError>{
+        let Some(e)=self.pick(ray)else{return Ok(None);};
+        let mut body=*self.world.get::<SphereBody>(e).expect("picked sphere");
+        let d=ray.direction();
+        body.apply_impulse(Vec3::new(d.x*1.5,4.0,d.z*1.5))?;
+        if body.velocity().length()>8.{return Ok(None);}
+        *self.world.get_mut::<SphereBody>(e).expect("picked sphere")=body;
+        Ok(Some(e))
+    }
     pub fn reset_clock(&mut self){self.clock=FixedStep::new(STEP,8).expect("valid clock");}
     pub fn restart(&mut self){
         for (i,&e) in self.balls.iter().enumerate(){
@@ -156,6 +188,24 @@ mod tests{
         }
         scene.restart();scene.extract(&mut draws);assert_eq!(draws[1].model,before);
         drop(assets);assert_eq!(budget.used(),0);
+    }
+    #[test]
+    fn pick_nearest_and_kick_changes_velocity_not_position(){
+        let mut p=Playground::new().unwrap();
+        let near=p.balls[0];let far=p.balls[1];
+        for (e,t) in [(near,Vec3::new(0.,2.,0.)),(far,Vec3::new(0.,2.,-2.))]{
+            p.world.get_mut::<Transform>(e).unwrap().translation=t;
+        }
+        let ray=Ray::new(Vec3::new(0.,2.,5.),Vec3::new(0.,0.,-1.)).unwrap();
+        assert_eq!(p.pick(ray),Some(near));
+        let before=*p.world.get::<Transform>(near).unwrap();
+        let old=p.world.get::<SphereBody>(near).unwrap().velocity();
+        assert_eq!(p.kick(ray).unwrap(),Some(near));
+        assert_eq!(*p.world.get::<Transform>(near).unwrap(),before);
+        assert_eq!(p.world.get::<SphereBody>(near).unwrap().velocity(),old+Vec3::new(0.,4.,-1.5));
+        let miss=Ray::new(Vec3::new(0.,10.,5.),Vec3::new(0.,1.,0.)).unwrap();
+        assert_eq!(p.kick(miss).unwrap(),None);
+        assert_eq!(p.kick(ray).unwrap(),None); // second kick exceeds speed cap
     }
     #[test]
     fn stalls_have_bounded_catchup(){

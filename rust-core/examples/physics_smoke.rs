@@ -36,4 +36,29 @@ fn main(){
     assert!(contacts>0);
     assert_eq!(budget.used(),0);
     println!("Physics smoke passed: 32 spheres, {steps} fixed steps, {contacts} floor contacts, scratch released.");
+    // Independent bounded collision scene: eight head-on pairs, far apart
+    // so each pair has an analytic elastic-collision result.
+    let mut world=World::new(16);
+    let mut pairs=Vec::new();
+    for i in 0..8{
+        let mut ids=Vec::new();
+        for (x,v,m) in [(-0.5,2.,1.),(0.5,0.,3.)]{
+            let e=world.spawn().unwrap();
+            world.insert(e,Transform{translation:Vec3::new(x,5.,i as f32*4.),..Transform::default()}).unwrap();
+            world.insert(e,SphereBody::with_mass(0.5,Vec3::new(v,0.,0.),1.,m).unwrap()).unwrap();
+            ids.push(e);
+        }
+        pairs.push((ids[0],ids[1]));
+    }
+    let report=physics::step_collisions(&mut world,Duration::from_millis(10),
+        PhysicsConfig{gravity:Vec3::ZERO,max_bodies:16,..PhysicsConfig::default()},
+        physics::CollisionConfig{iterations:2,max_pair_checks:240},&budget).unwrap();
+    assert_eq!(report.pair_checks,240);
+    assert!(report.sphere_contacts>=8);
+    for (a,b) in pairs{
+        assert!((world.get::<SphereBody>(a).unwrap().velocity().x+1.).abs()<1e-6);
+        assert!((world.get::<SphereBody>(b).unwrap().velocity().x-1.).abs()<1e-6);
+    }
+    assert_eq!(budget.used(),0);
+    println!("Collision smoke passed: 16 spheres, 240 bounded pair checks, eight elastic pairs, scratch released.");
 }

@@ -443,6 +443,100 @@ mod tests{
         assert_eq!(&frame.rgba()[..4],&clear);
         drop(frame);drop(assets);assert_eq!(b.used(),0);
     }
+    fn embedded_fixture(alpha:u8)->(Value,Vec<u8>){
+        let (mut j,mut bin)=fixture();
+        while bin.len()%4!=0{bin.push(0);}
+        let start=bin.len();
+        let mut png=Vec::new();
+        {
+            let mut enc=png::Encoder::new(&mut png,1,1);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&[20,180,90,alpha]).unwrap();
+        }
+        j["bufferViews"].as_array_mut().unwrap().push(json!({"buffer":0,"byteOffset":start,"byteLength":png.len()}));
+        bin.extend_from_slice(&png);
+        j["buffers"][0]["byteLength"]=json!(bin.len());
+        j["images"]=json!([{"bufferView":2,"mimeType":"image/png"}]);
+        j["textures"]=json!([{"source":0}]);
+        j["materials"]=json!([{"pbrMetallicRoughness":{"baseColorFactor":[0.5,1.0,0.25,1.0],"baseColorTexture":{"index":0}}}]);
+        j["meshes"][0]["primitives"][0]["material"]=json!(0);
+        (j,bin)
+    }
+    fn ids()->PrimitiveIds{
+        PrimitiveIds{mesh:MeshId(1),material:oe_core::render::MaterialId(1),
+            texture:Some(oe_core::assets::TextureId(1))}
+    }
+    fn png_limits()->crate::PngLimits{crate::PngLimits{decoder_bytes:1024*1024,..crate::PngLimits::default()}}
+    #[test]
+    fn embedded_base_color_and_texture(){
+        let (j,bin)=embedded_fixture(255);let b=budget();
+        let mut assets=Assets::new(b.clone(),3);
+        import_opaque_primitive(&mut assets,ids(),&pack(&j,&bin),0,0,limits(),png_limits(),&b).unwrap();
+        assert_eq!(assets.len(),3);
+        assert_eq!(assets.mesh(ids().mesh).unwrap().indices(),&[0,1,2]);
+        let mat=assets.material(ids().material).unwrap();
+        assert_eq!(mat.color,[128,255,64,255]);assert_eq!(mat.texture,ids().texture);
+        assert_eq!(assets.texture(ids().texture.unwrap()).unwrap().rgba(),&[20,180,90,255]);
+        assert_eq!(b.used(),3*std::mem::size_of::<Vertex>()+12+4);
+        drop(assets);assert_eq!(b.used(),0);
+    }
+    #[test]
+    fn default_material_and_flat_factor(){
+        let (mut j,bin)=fixture();let b=budget();
+        let mut assets=Assets::new(b.clone(),2);
+        let mut keys=ids();keys.texture=None;
+        import_opaque_primitive(&mut assets,keys,&pack(&j,&bin),0,0,limits(),png_limits(),&b).unwrap();
+        assert_eq!(assets.material(keys.material).unwrap().color,[255;4]);
+        assert_eq!(assets.material(keys.material).unwrap().texture,None);
+        drop(assets);
+        let mut assets=Assets::new(b.clone(),2);
+        j["materials"]=json!([{"pbrMetallicRoughness":{"baseColorFactor":[0.0,0.5,1.0,1.0]}}]);
+        j["meshes"][0]["primitives"][0]["material"]=json!(0);
+        import_opaque_primitive(&mut assets,keys,&pack(&j,&bin),0,0,limits(),png_limits(),&b).unwrap();
+        assert_eq!(assets.material(keys.material).unwrap().color,[0,128,255,255]);
+        drop(assets);assert_eq!(b.used(),0);
+    }
+    #[test]
+    fn grouped_import_rolls_back_capacity_and_preserves_existing(){
+        let (j,bin)=embedded_fixture(255);let bytes=pack(&j,&bin);let b=budget();
+        for cap in [1,2]{
+            let mut assets=Assets::new(b.clone(),cap);
+            assert!(matches!(import_opaque_primitive(&mut assets,ids(),&bytes,0,0,limits(),png_limits(),&b),
+                Err(PrimitiveImportError::Asset(AssetError::Capacity))));
+            assert!(assets.is_empty());assert_eq!(b.used(),0);
+        }
+        let mut assets=Assets::new(b.clone(),4);
+        assets.add_texture(ids().texture.unwrap(),1,1,&[1,2,3,255]).unwrap();
+        assert!(matches!(import_opaque_primitive(&mut assets,ids(),&bytes,0,0,limits(),png_limits(),&b),
+            Err(PrimitiveImportError::Asset(AssetError::Duplicate))));
+        assert_eq!(assets.len(),1);assert_eq!(b.used(),4);
+        assert_eq!(assets.texture(ids().texture.unwrap()).unwrap().rgba(),&[1,2,3,255]);
+    }
+    #[test]
+    fn unsupported_materials_and_bad_image_leave_store_empty(){
+        let b=budget();let mut assets=Assets::new(b.clone(),3);
+        let (j,bin)=embedded_fixture(128);
+        assert!(matches!(import_opaque_primitive(&mut assets,ids(),&pack(&j,&bin),0,0,limits(),png_limits(),&b),
+            Err(PrimitiveImportError::Geometry(GlbError::Unsupported))));
+        let (j,bin)=embedded_fixture(255);
+        for bad in ["jpeg","uri","uv","blend","range"]{
+            let mut j=j.clone();
+            match bad{
+                "jpeg"=>j["images"][0]["mimeType"]=json!("image/jpeg"),
+                "uri"=>j["images"][0]["uri"]=json!("external.png"),
+                "uv"=>j["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["texCoord"]=json!(1),
+                "blend"=>j["materials"][0]["alphaMode"]=json!("BLEND"),
+                _=>j["bufferViews"][2]["byteLength"]=json!(bin.len()+1),
+            }
+            assert!(import_opaque_primitive(&mut assets,ids(),&pack(&j,&bin),0,0,limits(),png_limits(),&b).is_err());
+            assert!(assets.is_empty());assert_eq!(b.used(),0);
+        }
+        let mut damaged=bin.clone();damaged[68]^=1;
+        assert!(matches!(import_opaque_primitive(&mut assets,ids(),&pack(&j,&damaged),0,0,limits(),png_limits(),&b),
+            Err(PrimitiveImportError::Png(_))));
+        assert!(assets.is_empty());assert_eq!(b.used(),0);
+    }
     #[test]
     fn assets_insertion_and_duplicate(){
         let (j,bin)=fixture();let b=budget();let bytes=pack(&j,&bin);

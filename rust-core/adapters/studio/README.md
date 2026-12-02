@@ -213,3 +213,45 @@ placeholder. No fake assistant backend, no canyon scene, no high-resolution
 brand replacement yet. APK versionCode 5 0.1-inferno-assets. New CI pending;
 visual pass 1 v4 still awaiting result at last inspection. Core/main/editor
 unchanged. Next: verify v5 and refine reference artwork after actual capture.
+
+## UI-02.8 — Original-dragon launcher icon and measured preview profiler
+
+The user explicitly requires keeping the approved dragon art unchanged.
+The original 1672x941 concept remains the visual target. Extracted the
+exact original dragon header crop x=[0,165), y=[0,80) as lossless PNG
+(pixel equality verified), SHA-256
+6637efa60fc2138ffb7902c5864bde6bda9ec651131c9068309d710958fa2413.
+The OE mark crop is x=[165,291), y=[8,70). Composed a separate 512x512
+launcher master by proportionally resizing these original crops onto a
+dark square, no generative redraw, no changes to source artwork. Master
+PNG and original crops delivered separately as a brand asset ZIP.
+The repository contains a 192x192 JPEG launcher derivative (5436 bytes),
+base64 text asset, Git blob verified against local original derivative:
+f6d58e7876ddebffeca0371e2114d4313bb4b5ca, SHA-256
+c3e5fed7261bd2ae541fa359dd4bbd2d5e3053561f170fe778e28d71f3491953.
+This is a resized/compressed derivative, not a lossless master. Packaging
+decodes and checks SHA-256, compiles drawable-nodpi through aapt2, sets
+application icon and roundIcon in manifest, checks APK resource presence
+and badging. Legacy launcher icon, adaptive masking on actual device
+still to be checked. Header art unchanged in this pass. VersionCode 6,
+0.1-inferno-brand. V6 build and device QA pending.
+
+PreviewMetrics stores last 64 successful diagnostic preview CPU update
+times in a fixed ring (no dynamic history allocations); mean, max, total
+updates, sparkline and core logical budget progress in real Profiler
+workspace, localized English/Russian. Includes physics/raster/CPU texture
+preparation, not GPU completion, display FPS, process RAM or OS CPU/GPU
+utilization. History reset when profile changes, preserved when leaving
+viewport. No polling or additional simulation when hidden. Unit test for
+ring wrap and order, smoke assertion for measured samples. CI pending.
+No fabricated system telemetry; core/main/editor unaffected.
+
+QA: CI #501 V4 Android, Linux, Windows succeeded; macOS queued.
+CI #511 V5 Android succeeded (15666365613), signed v2/v3, ARM64,
+versionCode 5 0.1-inferno-assets. Downloaded outer ZIP and APK CRC passed,
+ELF AArch64 verified. APK 12755389 bytes, SHA-256
+d1fde4fbfd1a5cb4acdc24c69ff4f400996fd421b621af3517f44768381d42e0.
+V5 desktop and device QA pending at inspection; this APK predates the
+launcher icon and profiler. Next check V6 build, launcher masking and
+screenshots on A523; improve original header art quality and complete
+reference ornament/layout. Never claim complete reference parity yet.

@@ -140,7 +140,9 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 17 physical Android basic QA: user confirmed rotating textured cube, portrait and landscape screenshots. Fast rotation screenshot shows overlapping transition frame; compositor animation vs renderer defect not established. No device model, driver log or measured FPS provided.
 - [ ] Stage 17 remaining QA: Home/resume, repeat rotation outside transition, logcat and Budget release; pin android-gpu/desktop lockfiles. No assumption of full lifecycle success.
 - [x] Stage 18: core OrbitInput (2 bounded contacts, drag quaternion, pinch distance clamp, idle rotation, cancel/reset), FrameMeter (successful present cadence and mean/max synchronous work), 5 tests. Android v2 touch integration, focus/resize cancellation, logcat telemetry. New CI/device verification pending; no HUD, no asynchronous render scheduling.
-- [ ] Confirm Stage 18, obtain interactive APK and test gestures/telemetry; then general input actions, on-screen diagnostics, async scheduling and lighting.
+- [ ] Confirm Stage 18 gesture tests and Android touch interaction; initial CI lookup returned no registered runs.
+- [x] Stage 19: bounded HudText bitmap glyphs (144-byte uniform), GPU surface-only overlay, optional present_with_hud, Android v3 FPS/mean work ms display, desktop smoke exercises overlay, two encoding tests. No new dependencies. CI/device verification pending.
+- [ ] Confirm Stage 18–19, obtain interactive HUD APK, verify gestures and displayed metrics on device; then directional lighting, general input actions and asynchronous scheduling.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 

@@ -1,5 +1,6 @@
 //! Native wgpu compute adapter. Synchronous reference implementation.
 #![forbid(unsafe_code)]
+pub mod graphics;
 use oe_core::{budget::{Budget,Reservation},compute::{ComputeBackend,ComputeError,DeviceKind},buffer::FloatBuffer,device_buffer::{BufferBackend,PersistentCompute,MatrixCompute,MatmulShape,TransferError,checked_range,storage_bytes}};
 use std::sync::{mpsc,Mutex,Arc};
 use wgpu::util::DeviceExt;

@@ -92,6 +92,14 @@ mod tests{
         assert_eq!(Language::English.text("Settings"),"Settings");
         assert_eq!(Language::Russian.text("Ruins_Gate.glb"),"Ruins_Gate.glb");
     }
+    #[test]fn cyrillic_glyphs_available(){
+        let ctx=eframe::egui::Context::default();
+        let _=ctx.run(eframe::egui::RawInput::default(),|ctx|{
+            let font=eframe::egui::FontId::proportional(14.);
+            assert!(ctx.fonts(|f|f.has_glyphs(&font,
+                "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюя")));
+        });
+    }
     #[test]fn preference_roundtrip(){
         let dir=std::env::temp_dir().join(format!("oe-studio-locale-{}",std::process::id()));
         let path=dir.join("language.txt");

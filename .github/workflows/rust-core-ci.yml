@@ -377,7 +377,10 @@ jobs:
         run: cargo +stable build --release --manifest-path adapters/studio/Cargo.toml
       - name: Live Studio smoke (Xvfb)
         if: matrix.os == 'ubuntu-latest'
-        run: timeout 60s xvfb-run -a -s "-screen 0 1600x1000x24" bash adapters/studio/capture-smoke.sh
+        run: |
+          for mode in wide portrait landscape; do
+            timeout 60s xvfb-run -a -s "-screen 0 1600x1000x24" bash adapters/studio/capture-smoke.sh "$mode"
+          done
         env:
           WGPU_BACKEND: vulkan
           XDG_RUNTIME_DIR: /tmp
@@ -393,7 +396,10 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         with:
           name: oe-studio-inferno-runtime-screenshot
-          path: rust-core/studio-inferno-runtime.png
+          path: |
+            rust-core/studio-inferno-runtime.png
+            rust-core/studio-inferno-portrait.png
+            rust-core/studio-inferno-landscape.png
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: matrix.os == 'windows-latest'

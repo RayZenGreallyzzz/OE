@@ -5,12 +5,13 @@
 #[cfg(target_os="android")]
 mod android {
     use oe_core::{assets::{Assets,Material,TextureId,cube},budget::Budget,camera::Camera,
-        compute::ComputeBackend,ecs::World,math::{Vec3,Quat,Transform},
+        compute::ComputeBackend,ecs::World,math::{Vec2,Vec3,Quat,Transform},
+        input::{OrbitInput,PointerPhase,FrameMeter},
         render::{Draw,MeshId,MaterialId,Renderable,extract}};
     use oe_gpu::{Gpu,graphics::{GraphicsResources,FrameTarget,RenderLimits},
         surface::{SurfacePresenter,PresentStatus}};
     use std::{sync::Arc,time::{Duration,Instant}};
-    use winit::{dpi::PhysicalSize,event::{Event,WindowEvent},
+    use winit::{dpi::PhysicalSize,event::{Event,WindowEvent,Touch,TouchPhase},
         event_loop::{EventLoopBuilder,ControlFlow},
         platform::android::{activity::AndroidApp,EventLoopBuilderExtAndroid},
         window::{Window,WindowBuilder}};
@@ -25,7 +26,9 @@ mod android {
         window:Arc<Window>,
         draws:Vec<Draw>,
         budget:Budget,
-        started:Instant,
+        input:OrbitInput,
+        meter:FrameMeter,
+        last_frame:Instant,
         frames:u64,
     }
     type Failure=String;
@@ -54,12 +57,13 @@ mod android {
             drop(assets);
             log::info!("adapter={} kind={:?} surface={:?}",gpu.name(),gpu.kind(),presenter.format());
             let size=window.inner_size();
-            let mut scene=Self{target:None,resources,presenter,gpu,window,draws,budget,started:Instant::now(),frames:0};
+            let mut scene=Self{target:None,resources,presenter,gpu,window,draws,budget,input:OrbitInput::default(),meter:FrameMeter::default(),last_frame:Instant::now(),frames:0};
             scene.resize(size)?;
             Ok(scene)
         }
         fn resize(&mut self,size:PhysicalSize<u32>)->Result<(),Failure>{
             if self.presenter.size()==Some((size.width,size.height))&&self.target.is_some(){return Ok(());}
+            self.reset_gestures();
             self.target=None;
             self.presenter.resize(&self.gpu,size.width,size.height).map_err(fail)?;
             if size.width!=0&&size.height!=0{
@@ -70,23 +74,48 @@ mod android {
             log::info!("resize {}x{} resident={expected}",size.width,size.height);
             Ok(())
         }
+        fn reset_gestures(&mut self){
+            self.input.cancel_all();
+            self.meter.reset();
+            self.last_frame=Instant::now();
+        }
+        fn touch(&mut self,t:Touch){
+            let Some(target)=self.target.as_ref() else{return;};
+            let phase=match t.phase{
+                TouchPhase::Started=>PointerPhase::Start,
+                TouchPhase::Moved=>PointerPhase::Move,
+                TouchPhase::Ended=>PointerPhase::End,
+                TouchPhase::Cancelled=>PointerPhase::Cancel,
+            };
+            // Android can deliver stale contacts after focus/size changes.
+            let _=self.input.pointer(t.id,phase,Vec2::new(t.location.x as f32,t.location.y as f32),
+                Vec2::new(target.width() as f32,target.height() as f32));
+        }
         fn render(&mut self)->Result<(),Failure>{
             let Some(target)=self.target.as_mut() else{return Ok(());};
-            let angle=self.started.elapsed().as_secs_f32()%6.283185;
-            self.draws[0].model=Transform{translation:Vec3::new(0.,0.,-3.),
-                rotation:Quat::from_axis_angle(Vec3::new(0.4,1.,0.),angle).ok_or("invalid rotation")?,
+            let start=Instant::now();
+            let dt=start.duration_since(self.last_frame);
+            self.last_frame=start;
+            self.input.advance(dt);
+            self.draws[0].model=Transform{translation:Vec3::new(0.,0.,-self.input.distance()),
+                rotation:self.input.rotation(),
                 scale:Vec3::new(1.0,1.0,1.0)}.matrix();
             let vp=Camera::perspective(Vec3::ZERO,Quat::IDENTITY,1.,
                 target.width() as f32/target.height() as f32,0.1,100.)
                 .ok_or("invalid camera")?.view_projection();
             self.gpu.render_to_target(&self.resources,target,&self.draws,vp,[18,24,36,255],RenderLimits::default()).map_err(fail)?;
-            match self.presenter.present(&self.gpu,target).map_err(fail)?{
+            let status=self.presenter.present(&self.gpu,target).map_err(fail)?;
+            match status{
                 PresentStatus::Presented=>{
                     self.frames=self.frames.saturating_add(1);
                     if self.frames==1||self.frames%120==0{log::info!("presented frames={}",self.frames);}
                 }
                 PresentStatus::Reconfigured=>log::info!("surface reconfigured"),
                 PresentStatus::Timeout|PresentStatus::Suspended=>{}
+            }
+            if let Some(r)=self.meter.sample(dt,(status==PresentStatus::Presented).then(||start.elapsed())){
+                log::info!("present_fps={:.1} mean_work_ms={:.2} max_work_ms={:.2} presented={} logical_bytes={}",
+                    r.fps,r.mean_work_ms,r.max_work_ms,r.presented,self.budget.used());
             }
             Ok(())
         }
@@ -130,8 +159,9 @@ mod android {
                         if s.window.id()!=window_id{return;}
                         let result=match event{
                             WindowEvent::CloseRequested=>{elwt.exit();Ok(())}
-                            WindowEvent::Focused(f)=>{focused=f;next=Instant::now();Ok(())}
+                            WindowEvent::Focused(f)=>{focused=f;s.reset_gestures();next=Instant::now();Ok(())}
                             WindowEvent::Resized(size)=>s.resize(size),
+                            WindowEvent::Touch(t) if focused=>{s.touch(t);Ok(())}
                             WindowEvent::RedrawRequested if focused=>s.render(),
                             _=>Ok(()),
                         };

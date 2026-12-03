@@ -211,9 +211,14 @@ pub fn value_chip(ui:&mut Ui,label:&str,value:&str,accent:Color32){
 }
 pub fn axes(ui:&mut Ui,label:&str,v:oe_core::math::Vec3){
     ui.label(egui::RichText::new(label).size(11.).color(MUTED));
-    ui.columns(3,|columns|{
-        for (i,(axis,n,c)) in [("X",v.x,RED),("Y",v.y,GREEN),("Z",v.z,CYAN)].into_iter().enumerate(){
-            value_chip(&mut columns[i],axis,&format!("{n:.2}"),c);
-        }
-    });
+    let entries=[("X",v.x,RED),("Y",v.y,GREEN),("Z",v.z,CYAN)];
+    if ui.available_width()<195.{
+        for (axis,n,c) in entries{value_chip(ui,axis,&format!("{n:.2}"),c);}
+    }else{
+        ui.columns(3,|columns|{
+            for (i,(axis,n,c)) in entries.into_iter().enumerate(){
+                value_chip(&mut columns[i],axis,&format!("{n:.2}"),c);
+            }
+        });
+    }
 }

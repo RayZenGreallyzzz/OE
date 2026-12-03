@@ -584,7 +584,7 @@ impl eframe::App for Studio{
         let assets_visible=self.state.workspace==Workspace::Assets;
         #[cfg(not(target_os="android"))]
         if assets_visible{
-            let dropped=ctx.input(|i|i.raw.dropped_files.iter().filter_map(|f|f.path.clone()).take(65).collect::<Vec<_>>());
+            let dropped=ctx.input(|i|i.raw.dropped_files.iter().filter_map(|f|f.path.clone()).collect::<Vec<_>>());
             if !dropped.is_empty(){self.imports.enqueue(dropped);}
         }
         self.imports.poll(ctx,assets_visible);

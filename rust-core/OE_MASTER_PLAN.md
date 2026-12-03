@@ -162,7 +162,9 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 27 QA: CI #407 (46955393052), Linux stable 122 core + 18 importer tests; six task runtime tests passed, smoke 8 completions/7 applied/1 stale rejected/27 host polls, budget released. Ten jobs successful, three macOS jobs queued at inspection.
 - [x] Stage 28 code: opt-in ContactConfig (uniform Coulomb friction 0..1, optional four arena walls), step_spatial_contacts, ContactReport with wall-body visits; normal-impulse-limited tangent correction, mass-weighted pair friction, static contact constraints after each solver pass. Existing APIs keep zero friction/no walls. Five added unit tests (floor friction/no reversal, pair momentum/energy, arena corner bounce, invalid settings/oversized sphere rollback, limit rollback), 16-body/500-step contact arena smoke wired into core CI. New CI pending. Discrete translational model only; no angular inertia/rolling/static-vs-kinetic distinction, ceiling, CCD or stacking guarantee. Playground remains on prior API; Stage 28 not yet connected to Studio controls.
 - [x] Stage 28 core QA: CI #563 all 17 jobs successful; all five tests and 16-body/500-step arena smoke passed. Playground and Studio contact controls added in V9; integration CI/device QA pending.
-- [ ] Verify V9 integration and proceed with Stage 29 animation.
+- [ ] Verify V9 integration CI and physical device launch.
+- [x] Stage 29.1 code: bounded local transform animation clips and player; seven unit tests and 64-entity smoke wired into core CI.
+- [ ] Stage 29.1 QA, separate animation preview and interactive Studio timeline; skeletal animation/clip import follow.
 - [ ] Remaining macOS checks for current head and physical v6 interactions remain open.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
@@ -464,3 +466,30 @@ checks validation, kick selection, wall hit, bounds, budget and reset;
 Studio smoke exercises selected impulse and checks contact defaults.
 Android versionCode 9 (0.1-inferno-physics). New integration CI and physical
 device QA pending; Stage 29 animation remains next core milestone.
+
+
+## Stage 29.1 — bounded transform animation foundation
+
+Added core animation module: immutable budgeted Clip with 2..65536 strictly
+increasing time keys starting at zero; validated finite local translation
+and scale (signed/zero scale accepted), unit quaternion rotations; Step or
+Linear interpolation per clip, f64 translation/scale interpolation and
+shortest-arc spherical rotation (near-parallel nlerp). Binary-search
+sampling, no sampling allocation; key storage charged to logical Budget.
+Borrowed Player has independent cursor, Once/Loop, play/pause/stop/seek,
+integer nanosecond wrap/clamp even for huge elapsed time. ECS application
+checks live Transform before advancing; stale/missing target leaves
+cursor/world unchanged. Host owns time and writer ordering (do not
+animate dynamic physics-owned transforms without an explicit policy).
+Seven unit tests for endpoints, interpolation, antipodal quaternion,
+validation, budget release, large finite values, playback boundaries,
+stale entities. New animation_smoke uses one clip, 64 independent
+players, 300 fixed 10ms updates (19200 poses), ECS draw extraction and
+logical clip budget release; wired into existing core CI.
+No dependencies added. New CI pending; no local Rust toolchain available.
+Stage 29.1 is local object animation, not skeletal animation, skinning,
+blend trees, animation events, import/export or Studio timeline yet.
+Next verify CI, then integrate a dedicated non-physics animation preview
+and timeline with scrubbing, followed by skeletal/clip import.
+V9 CI #573 (47081147297) queued at inspection; no V9 APK claim.
+Core main and existing editor untouched; INFERNO brand unchanged.

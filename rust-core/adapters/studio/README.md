@@ -330,3 +330,53 @@ checks validation, kick selection, wall hit, bounds, budget and reset;
 Studio smoke exercises selected impulse and checks contact defaults.
 Android versionCode 9 (0.1-inferno-physics). New integration CI and physical
 device QA pending; Stage 29 animation remains next core milestone.
+
+## Release signing and workspace completion gate (user request 2026-12-03)
+
+V9 integration CI #573 (47081147297) all 17 jobs succeeded. Stage 29.1 CI
+#580 (47081931647): at inspection 13 jobs succeeded, four macOS jobs not
+complete; all seven animation tests and 64-entity/300-step/19200-pose smoke
+passed on Linux stable. V8 and V9 APKs have the same game.oe.studio package
+but distinct debug certificate fingerprints. Neither debug signature can
+be replaced in place by an unrelated key. Existing debug installs require
+one-time removal (private app data lost) before installing permanent-key
+release. Keep game.oe.studio and monotonically increasing versionCode.
+
+Created and validated a password-encrypted RSA3072 PKCS12 signing key,
+alias oe-studio, certificate valid until 2066-12-03. Public SHA256 pin:
+d514e4735518c938244319e6a41897767439a6e1f0c1458f387fcfec21d95a28.
+Private keystore and password provided separately to the project owner,
+NOT committed. Owner must configure repository Actions secrets
+OE_STUDIO_KEYSTORE_B64 (base64 of PKCS12 bytes) and OE_STUDIO_KEY_PASSWORD.
+GitHub integration cannot create secrets. On trusted branch pushes/manual
+runs, CI signs release using secrets, verifies single signer and pin,
+uploads only APK, cleans temporary key. Without both secrets, only
+explicitly named debug-smoke artifact is available; partial secret setup
+fails. Never deliver debug-smoke artifact as an upgrade. New signing CI
+and actual two-version Android update test pending. Key backup and password
+must remain private and recoverable; no secrets in logs/artifacts/git.
+For production distribution reassess owner-controlled signing custody.
+
+User notes many incomplete tabs. Stop adding placeholder workspaces;
+complete existing tabs in vertical slices through real core APIs, with
+EN/RU, touch/desktop layout and CI/device checks. Keep approved INFERNO
+artwork, original dragon, ECO, main and existing editor unchanged.
+
+| Workspace | Current actual function | Next acceptance gate |
+|---|---|---|
+| Game | Bounded CPU physics scene, read-only inspector | Editable scene/project save/load; GPU viewport later |
+| Hybrid | Same physics preview, no combined AI runtime | Real game/agent integration with explicit permissions |
+| Profiler | CPU preview times and logical budget | Measured process/GPU telemetry where supported |
+| Assets | Resident mesh/material previews in dock/mobile; central workspace placeholder | Registry, file picker, bounded background PNG/GLB import, visible errors |
+| Animation / Timeline | Core local TRS clips verified on Linux; UI placeholder | Separate non-physics preview, playback, seek/scrub, loop, real keyframes |
+| Materials | Inspector swatch only; workspace placeholder | Edit real material, preview and save |
+| Audio | Workspace placeholder | Stage 30 playback/mixer and asset integration |
+| AI | Placeholder; backend not connected | Safe model registry, real local backend, permissions/tools |
+| Code | Placeholder | Project text editing, validation and explicit execution policy |
+| Nodes | Placeholder | Typed graph, validation and bounded execution |
+
+Priority: verify permanent signing and upgrade; Stage 29.2 Animation/Timeline,
+then project/assets/inspector/material workflow, Stage 30 audio, Stage 31
+navigation, and AI/code/nodes/hybrid integration as dependencies permit.
+Core and editor work proceed in dependency order; do not mark placeholder
+tabs complete merely because they display a panel.

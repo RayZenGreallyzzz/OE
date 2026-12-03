@@ -6,3 +6,9 @@ local.properties
 .idea/
 *.iml
 .DS_Store
+
+# Private Studio signing material (never commit)
+**/oe-signing-private/
+**/oe-studio-release.p12
+**/oe-studio-release.jks
+**/oe-studio-debug.jks

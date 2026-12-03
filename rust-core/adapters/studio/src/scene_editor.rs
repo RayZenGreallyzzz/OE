@@ -5,7 +5,7 @@ use oe_core::{assets::{Assets,Material,Vertex,TextureId,cube,quad},budget::Budge
     math::{Quat,Transform,Vec3},render::{self,Draw,MeshId,MaterialId,Renderable},camera::Camera,software::Frame};
 use oe_import::glb::ImportedMesh;
 use crate::{locale::Language,gpu_preview::GpuPreview};
-use oe_gpu::graphics::{RenderLimits,PbrSurface,PbrView};
+use oe_gpu::graphics::{RenderLimits,PbrSurface,PbrView,ShadowView};
 use oe_core::lighting::DirectionalLight;
 
 pub const MAX_OBJECTS:usize=4096; // runtime ECS slot capacity, not import count
@@ -55,14 +55,14 @@ pub struct SceneEditor{
     world:World,assets:Assets,budget:Budget,objects:Vec<Object>,meshes:BTreeMap<String,MeshId>,textures:BTreeMap<String,TextureId>,
     next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
     draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,
-    gpu:Option<GpuPreview>,lit:bool,pbr:bool,ambient:f32,backend_notice:String,
+    gpu:Option<GpuPreview>,lit:bool,pbr:bool,shadows:bool,ambient:f32,backend_notice:String,
 }
 impl SceneEditor{
     pub fn new(budget:Budget)->Self{
         let assets=Assets::new(budget.clone(),MAX_OBJECTS*3+1);
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
             next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,
-            gpu:None,lit:true,pbr:true,ambient:0.25,backend_notice:String::new()}
+            gpu:None,lit:true,pbr:true,shadows:false,ambient:0.25,backend_notice:String::new()}
     }
     pub fn records(&self)->Vec<Record>{self.objects.iter().map(|o|o.record.clone()).collect()}
     fn ensure_mesh(&mut self,source:&str,mesh:Option<&ImportedMesh>,image:Option<&oe_import::ImportedImage>)->Result<MeshId,String>{
@@ -272,7 +272,9 @@ impl SceneEditor{
             }else{HashMap::new()};
             let pbr=if self.pbr&&self.lit{
                 Some(PbrView{eye:camera.position,light:DirectionalLight::new(Vec3::new(-0.5,0.8,1.),self.ambient)
-                    .ok_or("Invalid ambient light")?,surfaces:&surfaces})
+                    .ok_or("Invalid ambient light")?,surfaces:&surfaces,
+                    shadow:self.shadows.then_some(ShadowView{center:Vec3::new(0.,1.,0.),radius:self.camera_distance.max(8.),
+                        resolution:match profile{crate::state::Profile::Eco=>256,crate::state::Profile::Balanced=>512,_=>1024}})})
             }else{None};
             match gpu.render(&self.assets,&self.draws,vp,(w,h),limits,self.lit,self.ambient,pbr){
                 Ok(image)=>gpu_image=Some(image),
@@ -316,6 +318,7 @@ impl SceneEditor{
             if self.gpu.is_some(){
                 if ui.checkbox(&mut self.lit,lang.text("Directional light")).changed(){self.dirty=true;}
                 if self.lit&&ui.checkbox(&mut self.pbr,lang.text("PBR direct light")).changed(){self.dirty=true;}
+                if self.lit&&self.pbr&&ui.checkbox(&mut self.shadows,lang.text("Directional shadows")).changed(){self.dirty=true;}
                 if self.lit&&ui.add(egui::Slider::new(&mut self.ambient,0.0..=1.).text(lang.text("Ambient"))).changed(){self.dirty=true;}
             }
         });

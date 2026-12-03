@@ -40,5 +40,8 @@ fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
         diffuse = clamp(dot(n * inverseSqrt(len2), params.light.xyz), 0.0, 1.0);
     }
     let shade = params.light.w + (1.0 - params.light.w) * diffuse;
-    return vec4<f32>(base.rgb * shade,base.a);
+    // Opaque snapshots always contain alpha=255. Opt-in cutout snapshots
+    // discard after derivative evaluation and write opaque surviving pixels.
+    if base.a < (128.0 / 255.0) { discard; }
+    return vec4<f32>(base.rgb * shade,1.0);
 }

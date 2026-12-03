@@ -1,5 +1,5 @@
 //! Bounded in-memory mesh, RGBA8 texture and material store.
-use crate::{budget::{Budget,Reservation},math::{Vec2,Vec3},render::{MeshId,MaterialId}};
+use crate::{budget::{Budget,Reservation},math::{Vec2,Vec3,Mat4},render::{MeshId,MaterialId}};
 use std::{collections::HashMap,mem::size_of};
 #[derive(Debug,Clone,Copy)]
 pub struct Vertex {pub position:Vec3,pub uv:Vec2}
@@ -9,8 +9,28 @@ pub struct TextureId(pub u64);
 pub struct Material {pub color:[u8;4],pub texture:Option<TextureId>}
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum AssetError {Invalid,Duplicate,Capacity,Budget,Allocation,InUse}
-pub struct Mesh {vertices:Vec<Vertex>,indices:Vec<u32>,_reservation:Reservation}
+/// Local axis-aligned bounds; conservative homogeneous clip-plane rejection.
+#[derive(Debug,Clone,Copy)]
+pub struct Bounds{pub min:Vec3,pub max:Vec3}
+impl Bounds{
+    pub fn visible(self,m:Mat4)->bool{
+        let mut outside=0b111111u8;
+        for x in [self.min.x,self.max.x]{for y in [self.min.y,self.max.y]{for z in [self.min.z,self.max.z]{
+            let [x,y,z,w]=m.transform([x,y,z,1.]);
+            if ![x,y,z,w].iter().all(|v|v.is_finite()){return true;}
+            let mut mask=0u8;
+            for (i,(v,limit)) in [(x,-w),(-x,-w),(y,-w),(-y,-w),(z,0.),(-z,-w)].into_iter().enumerate(){
+                if v<limit{mask|=1<<i;}
+            }
+            outside &= mask;
+            if outside==0{return true;}
+        }}}
+        outside==0
+    }
+}
+pub struct Mesh {vertices:Vec<Vertex>,indices:Vec<u32>,bounds:Bounds,_reservation:Reservation}
 impl Mesh{
+    pub fn bounds(&self)->Bounds{self.bounds}
     pub fn vertices(&self)->&[Vertex]{&self.vertices}
     pub fn indices(&self)->&[u32]{&self.indices}
 }
@@ -49,7 +69,13 @@ impl Assets{
         }
         let bytes=vertices.len().checked_mul(size_of::<Vertex>()).and_then(|n|indices.len().checked_mul(4).and_then(|m|n.checked_add(m))).ok_or(AssetError::Invalid)?;
         let reservation=self.budget.reserve(bytes).map_err(|_|AssetError::Budget)?;
-        let mesh=Mesh{vertices:copied(vertices)?,indices:copied(indices)?,_reservation:reservation};
+        let mut min=vertices[0].position;let mut max=min;
+        for v in vertices{
+            let p=v.position;
+            min=Vec3::new(min.x.min(p.x),min.y.min(p.y),min.z.min(p.z));
+            max=Vec3::new(max.x.max(p.x),max.y.max(p.y),max.z.max(p.z));
+        }
+        let mesh=Mesh{vertices:copied(vertices)?,indices:copied(indices)?,bounds:Bounds{min,max},_reservation:reservation};
         self.meshes.insert(id,mesh);Ok(())
     }
     pub fn add_texture(&mut self,id:TextureId,width:u32,height:u32,rgba:&[u8])->Result<(),AssetError>{
@@ -123,5 +149,20 @@ mod texture_view_tests {
         assert_eq!(budget.used(),24);
         drop(assets);
         assert_eq!(budget.used(),0);
+    }
+}
+
+#[cfg(test)]
+mod bounds_tests{
+    use super::*;
+    use crate::math::Transform;
+    #[test]fn conservative_clip_bounds(){
+        let b=Bounds{min:Vec3::new(-0.5,-0.5,0.2),max:Vec3::new(0.5,0.5,0.8)};
+        assert!(b.visible(Mat4::IDENTITY));
+        for t in [Vec3::new(4.,0.,0.),Vec3::new(-4.,0.,0.),Vec3::new(0.,4.,0.),
+            Vec3::new(0.,-4.,0.),Vec3::new(0.,0.,-3.),Vec3::new(0.,0.,3.)]{
+            assert!(!b.visible(Transform{translation:t,..Transform::default()}.matrix()));
+        }
+        assert!(b.visible(Transform{translation:Vec3::new(1.2,0.,0.),..Transform::default()}.matrix()));
     }
 }

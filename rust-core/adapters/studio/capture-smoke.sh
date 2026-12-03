@@ -11,6 +11,7 @@ case "$mode" in
   tablet-ru) flag=--smoke-tablet; output=studio-inferno-tablet-ru.png; expected=tablet; min_w=900; min_h=560; locale=ru; extra=(--ru) ;;
   portrait-ru) flag=--smoke-portrait; output=studio-inferno-portrait-ru.png; expected=compact; min_w=320; min_h=700; locale=ru; extra=(--ru) ;;
   profiler-ru) flag=--smoke-profiler; output=studio-inferno-profiler-ru.png; expected=wide; min_w=1200; min_h=700; locale=ru; extra=(--ru) ;;
+  animation-ru) flag=--smoke-animation; output=studio-inferno-animation-ru.png; expected=wide; min_w=1200; min_h=700; locale=ru; extra=(--ru) ;;
   *) exit 2 ;;
 esac
 adapters/studio/target/release/oe-studio "$flag" "${extra[@]}" > studio-smoke.log 2>&1 &
@@ -31,4 +32,5 @@ esac
 wait "$pid"
 grep -q "OE Studio smoke passed:.*layout=$expected locale=$locale" studio-smoke.log
 if [[ "$mode" == profiler-ru ]]; then grep -q "OE Studio profiler smoke passed" studio-smoke.log; fi
+if [[ "$mode" == animation-ru ]]; then grep -q "OE Studio animation smoke passed" studio-smoke.log; fi
 echo "Captured real Studio $mode window: ${width}x${height}, ${colors} colors."

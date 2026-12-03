@@ -380,3 +380,38 @@ then project/assets/inspector/material workflow, Stage 30 audio, Stage 31
 navigation, and AI/code/nodes/hybrid integration as dependencies permit.
 Core and editor work proceed in dependency order; do not mark placeholder
 tabs complete merely because they display a panel.
+
+## Stage 29.3 / UI-02.12 — V11 local project persistence foundation
+
+V10 CI #602 (47096013904) not yet complete: at inspection Android core
+and Windows Rust 1.75 tests passed; Studio Android and Linux UI still
+queued. Permanent V9 installation reported by owner. No debug APK
+distributed as an upgrade; key file available in current local session,
+not in repository. V10/V11 signed upgrade still needs actual build/device QA.
+
+Added DemoSnapshot in core playground: stable ordered positions and
+velocities of 12 demo spheres, friction and arena flag, finite/range
+validation and reconstruction of a fresh scene. No serialized ECS handles.
+V11 Studio uses three local slots (project-1.oep through project-3.oep)
+in projects/ under app-private data on Android and user config on desktop.
+Versioned OEPROJ01 fixed 447-byte little-endian format, exact-size read,
+strict boolean/float bounds, FNV-1a corruption checksum (not authentication).
+Saves use a process-specific exclusive temp file, sync and rename;
+failed validation/write does not intentionally replace existing slot.
+A crash may leave an unused temporary file. No general project archive,
+arbitrary scene graph, external asset path, user scripts or format migration.
+Load constructs both validated scene and budgeted animation clip before
+swapping either; clears selection and pauses simulation, returns to Game.
+Saves current sphere positions/velocities, contact settings, five fixed
+animation key poses (XYZ position/scale, Z rotation), interpolation and
+looping. Does not save simulation clock, playback cursor, imported assets
+or project UI state. New demo, save, load with confirmation; EN/RU labels
+and status. No automatic save or external file picker. Three slots are
+private to installation; uninstall deletes them. UI still needs device QA.
+Added five tests covering core scene restoration, key reconstruction,
+codec corruption/truncation, slot replacement/failure and integrated
+real scene + animation file roundtrip. Android versionCode 11,
+0.1-inferno-projects, same package and certificate policy. No new
+dependencies or placeholder workspaces. New CI pending. Next verify
+V10/V11 and permanent-key update; then general project/resource model,
+import/export via platform file picker, Assets and editable inspector.

@@ -4,6 +4,8 @@ mod theme;
 mod timeline;
 mod project;
 mod imports;
+mod library;
+mod model_preview;
 #[cfg(target_os="android")]
 mod android_picker;
 use imports::Imports;

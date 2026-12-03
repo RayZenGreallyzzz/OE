@@ -252,7 +252,8 @@ impl Studio{
                         }
                     }
                 });
-                if self.state.workspace!=Workspace::Animation{ui.menu_button(lang.text("Physics"),|ui|{
+                let static_scene=self.state.workspace==Workspace::Game&&self.editable;
+                if !static_scene&&self.state.workspace!=Workspace::Animation{ui.menu_button(lang.text("Physics"),|ui|{
                     let c=self.preview.scene.contacts();
                     let mut friction=c.friction;let mut arena=c.arena.is_some();
                     let a=ui.add(egui::Slider::new(&mut friction,0.0..=1.0).text(lang.text("Contact friction"))).changed();
@@ -270,6 +271,7 @@ impl Studio{
                     ui.label(format!("{}: {}",lang.text("Sphere contact visits"),self.preview.contacts.sphere_contacts));
                 });}
                 ui.separator();
+                if static_scene{ui.label(lang.text("Editable scene"));}else{
                 let size=if compact{[62.,40.]}else{[62.,26.]};
                 let size=Vec2::new(size[0],size[1]);
                 let animation=self.state.workspace==Workspace::Animation;
@@ -290,7 +292,7 @@ impl Studio{
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                         ui.label(RichText::new(lang.text("OE CPU reference / wgpu UI")).color(MUTED));
                     });
-                }
+                }}
             });
         });
     }

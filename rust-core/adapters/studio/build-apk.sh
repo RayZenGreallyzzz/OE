@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package an already linked native ARM64 library. No Java bytecode or Gradle.
+# Package native ARM64 library and small SAF bridge without Gradle.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
@@ -20,8 +20,12 @@ base64 -d "$here/assets/inferno-launcher.jpg.b64" > "$work/res/drawable-nodpi/in
 (cd "$work/res/drawable-nodpi" && echo 'c3e5fed7261bd2ae541fa359dd4bbd2d5e3053561f170fe778e28d71f3491953  inferno_icon.jpg' | sha256sum -c -)
 "$tools/aapt2" compile --dir "$work/res" -o "$work/compiled.zip"
 "$tools/aapt2" link -I "$android" --manifest "$here/AndroidManifest.xml" -o "$work/base.apk" "$work/compiled.zip"
+mkdir -p "$work/classes"
+javac -encoding UTF-8 -source 8 -target 8 -classpath "$android" -d "$work/classes" "$here/android/game/oe/studio/StudioActivity.java"
+"$tools/d8" --min-api 26 --lib "$android" --output "$work/package" "$work/classes/game/oe/studio/"*.class
+test -s "$work/package/classes.dex"
 cp "$so" "$work/package/lib/arm64-v8a/liboe_studio.so"
-(cd "$work/package" && zip -q -0 "$work/base.apk" lib/arm64-v8a/liboe_studio.so)
+(cd "$work/package" && zip -q -0 "$work/base.apk" lib/arm64-v8a/liboe_studio.so classes.dex)
 "$tools/zipalign" -P 16 -f 4 "$work/base.apk" "$work/aligned.apk"
 mode="${OE_STUDIO_SIGNING:-debug}"
 apk="$out/oe-studio-inferno-arm64.apk"
@@ -57,5 +61,6 @@ fi
 "$tools/aapt2" dump badging "$out/oe-studio-inferno-arm64.apk" | tee "$work/badging.txt"
 grep -q "application-icon-.*inferno_icon" "$work/badging.txt"
 unzip -Z1 "$out/oe-studio-inferno-arm64.apk" | grep -q "inferno_icon.jpg"
+unzip -Z1 "$out/oe-studio-inferno-arm64.apk" | grep -Fxq "classes.dex"
 unzip -l "$out/oe-studio-inferno-arm64.apk"
 echo "Built $out/oe-studio-inferno-arm64.apk"

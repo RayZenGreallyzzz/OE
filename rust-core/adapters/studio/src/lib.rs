@@ -159,7 +159,8 @@ impl Studio{
                 if theme::action(ui,lang.text("Ⅱ PAUSE"),Icon::Pause,TEXT,self.state.playback==Playback::Paused,size).clicked(){self.state.pause();}
                 if theme::action(ui,lang.text("■ STOP"),Icon::Stop,RED,self.state.playback==Playback::Stopped,size).clicked(){self.state.stop();self.preview.reset();}
                 if !compact{
-                    ui.label(lang.text(match self.state.playback{Playback::Stopped=>"Stopped",Playback::Playing=>"Playing",Playback::Paused=>"Paused"}));
+                    let visible=preview_active(self.state.workspace,!compact||self.mobile_page==MobilePage::Scene,ctx.input(|i|i.focused)||self.smoke);
+                    ui.label(lang.text(match self.state.playback{Playback::Stopped=>"Stopped",Playback::Playing if !visible=>"Preview suspended",Playback::Playing=>"Playing",Playback::Paused=>"Paused"}));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                         ui.label(RichText::new(lang.text("OE CPU reference / wgpu UI")).color(MUTED));
                     });
@@ -230,27 +231,52 @@ impl Studio{
             .frame(theme::frame()).show(ctx,|ui|{
                 theme::title(ui,lang.text("INSPECTOR"),self.accent());
                 let Some(e)=self.preview.selected else{ui.label(lang.text("Select a scene object"));theme::metal_trim(ui,FIRE);return;};
-                ui.label(RichText::new(format!("{e:?}")).color(CYAN));
-                if let Some(t)=self.preview.scene.world().get::<Transform>(e){
-                    ui.separator();ui.strong(lang.text("Transform"));
-                    for (name,v) in [(lang.text("Position"),t.translation),(lang.text("Scale"),t.scale)]{
-                        ui.label(name);
-                        ui.horizontal(|ui|{
-                            for (name,n,c) in [("X",v.x,RED),("Y",v.y,GREEN),("Z",v.z,CYAN)]{
-                                ui.label(RichText::new(format!("{name} {n:.2}")).color(c));
-                            }
-                        });
-                    }
-                }
-                if let Some(b)=self.preview.scene.world().get::<SphereBody>(e){
-                    ui.separator();ui.strong(lang.text("Physics"));
-                    ui.label(format!("{} {:.2}",lang.text("Mass"),b.mass()));ui.label(format!("{} {:.3}",lang.text("Radius"),b.radius()));
-                    ui.label(format!("{} {:.2}",lang.text("Restitution"),b.restitution()));
-                    ui.label(format!("{} {:.2}",lang.text("Speed"),b.velocity().length()));
-                }
-                ui.label(RichText::new(lang.text("Read-only foundation")).color(MUTED));
-                theme::ornament(ui,FIRE);
-                theme::metal_trim(ui,FIRE);
+                egui::ScrollArea::vertical().show(ui,|ui|{
+                    if let Some((i,d))=self.preview.draws.iter().enumerate().find(|(_,d)|d.entity==e){
+                        let name=if i==0{"Floor".into()}else{format!("Sphere_{i:02}")};
+                        ui.label(RichText::new(name).size(15.).strong().color(CYAN)).on_hover_text(format!("{e:?}"));
+                        if let Some(t)=self.preview.scene.world().get::<Transform>(e){
+                            egui::CollapsingHeader::new(lang.text("Transform")).id_source("inspector_transform").default_open(true).show(ui,|ui|{
+                                theme::axes(ui,lang.text("Position"),t.translation);
+                                theme::axes(ui,lang.text("Scale"),t.scale);
+                            });
+                        }
+                        if let Some(mesh)=self.preview.assets.mesh(d.mesh){
+                            egui::CollapsingHeader::new(lang.text("Mesh")).id_source("inspector_mesh").default_open(true).show(ui,|ui|{
+                                ui.horizontal(|ui|{
+                                    if let Some(tex)=&self.asset_thumbnails{
+                                        let idx=if d.mesh==playground::FLOOR_MESH{1}else{0};
+                                        ui.add(egui::Image::new((tex[idx].id(),Vec2::new(48.,32.))));
+                                    }
+                                    ui.vertical(|ui|{
+                                        ui.label(format!("Mesh #{}",d.mesh.0));
+                                        ui.label(format!("{} {}",mesh.indices().len()/3,lang.text("Triangles")));
+                                    });
+                                });
+                            });
+                        }
+                        if let Some(mat)=self.preview.assets.material(d.material){
+                            egui::CollapsingHeader::new(lang.text("Material")).id_source("inspector_material").default_open(true).show(ui,|ui|{
+                                ui.horizontal(|ui|{
+                                    let (r,_)=ui.allocate_exact_size(Vec2::splat(30.),egui::Sense::hover());
+                                    ui.painter().rect_filled(r,3.,Color32::from_rgba_unmultiplied(mat.color[0],mat.color[1],mat.color[2],mat.color[3]));
+                                    ui.label(format!("Material #{}",d.material.0));
+                                });
+                                theme::value_chip(ui,"RGBA",&format!("{:02X}{:02X}{:02X}{:02X}",mat.color[0],mat.color[1],mat.color[2],mat.color[3]),AMBER);
+                            });
+                        }
+                        if let Some(b)=self.preview.scene.world().get::<SphereBody>(e){
+                            egui::CollapsingHeader::new(lang.text("Physics")).id_source("inspector_physics").default_open(true).show(ui,|ui|{
+                                for (label,v) in [("Mass",b.mass()),("Radius",b.radius()),("Restitution",b.restitution()),("Speed",b.velocity().length())]{
+                                    theme::value_chip(ui,lang.text(label),&format!("{v:.3}"),FIRE);
+                                }
+                            });
+                        }
+                    }else{ui.label(lang.text("Select a scene object"));}
+                    ui.label(RichText::new(lang.text("Read-only foundation")).color(MUTED));
+                    theme::ornament(ui,FIRE);
+                    theme::metal_trim(ui,FIRE);
+                });
             });
     }
     fn bottom(&mut self,ctx:&egui::Context,tablet:bool){
@@ -259,11 +285,14 @@ impl Studio{
         let accent=self.accent();
         egui::TopBottomPanel::bottom("dock").resizable(true).default_height(if tablet{136.}else{174.}).min_height(90.)
             .frame(theme::frame()).show(ctx,|ui|{
-                ui.horizontal_wrapped(|ui|{
-                    for (d,name) in [(Dock::Assets,lang.text("RESOURCES")),(Dock::Console,lang.text("CONSOLE")),(Dock::Tasks,lang.text("TASKS")),
-                        (Dock::Timeline,lang.text("TIMELINE")),(Dock::AiLogs,lang.text("AI LOGS")),(Dock::Network,lang.text("NETWORK"))]{
-                        if ui.selectable_label(self.state.dock==d,RichText::new(name).color(if self.state.dock==d{FIRE}else{TEXT})).clicked(){self.state.dock=d;}
-                    }
+                egui::ScrollArea::horizontal().id_source("dock_tab_scroll").show(ui,|ui|{
+                    ui.horizontal(|ui|{
+                        for (d,name,icon) in [(Dock::Assets,"RESOURCES",Icon::Folder),(Dock::Console,"CONSOLE",Icon::Terminal),
+                            (Dock::Tasks,"TASKS",Icon::Clock),(Dock::Timeline,"TIMELINE",Icon::Film),
+                            (Dock::AiLogs,"AI LOGS",Icon::Brain),(Dock::Network,"NETWORK",Icon::Network)]{
+                            if theme::dock_tab(ui,lang.text(name),icon,self.state.dock==d,if d==Dock::AiLogs{VIOLET}else{FIRE}).clicked(){self.state.dock=d;}
+                        }
+                    });
                 });
                 ui.separator();
                 if self.state.assistant&&!tablet{
@@ -420,7 +449,7 @@ impl Studio{
 }
 impl eframe::App for Studio{
     fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
-        if self.smoke&&self.frames==0{self.state.play();self.started=Instant::now();}
+        if self.smoke&&self.frames==0{self.state.play();self.started=Instant::now();self.preview.selected=self.preview.draws.get(3).map(|d|d.entity);}
         if self.smoke_profiler&&self.started.elapsed()>Duration::from_secs(1){self.state.workspace=Workspace::Profiler;}
         self.header(ctx);
         let screen=ctx.screen_rect();

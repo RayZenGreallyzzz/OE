@@ -1,6 +1,7 @@
 //! Bounded fixed-step translational physics foundation.
 //! Dynamic spheres against a horizontal static plane, optionally each other.
-//! No angular dynamics, friction or continuous collision detection.
+//! Optional translational Coulomb friction and horizontal arena bounds.
+//! No angular dynamics, rolling friction or continuous collision detection.
 use crate::{budget::{Budget,BudgetExceeded},ecs::{Entity,World},math::{Transform,Vec3}};
 use std::time::Duration;
 
@@ -96,6 +97,34 @@ pub struct SpatialReport{
     pub collision:CollisionReport,
     pub sweep_checks:usize,
 }
+/// Optional four vertical, inward-facing arena walls, in world units.
+#[derive(Debug,Clone,Copy,PartialEq)]
+pub struct ArenaBounds{pub min_x:f32,pub max_x:f32,pub min_z:f32,pub max_z:f32}
+/// Uniform dimensionless Coulomb coefficient for all contacts, 0..=1.
+/// Friction is impulse-limited, never proportional to solver iteration count.
+#[derive(Debug,Default,Clone,Copy,PartialEq)]
+pub struct ContactConfig{pub friction:f32,pub arena:Option<ArenaBounds>}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct ContactReport{
+    pub spatial:SpatialReport,
+    /// Unique bodies touching at least one wall during this step.
+    pub wall_bodies:usize,
+}
+fn valid_contacts(c:ContactConfig)->bool{
+    (0.0..=1.0).contains(&c.friction)&&c.arena.map_or(true,|a|
+        [a.min_x,a.max_x,a.min_z,a.max_z].iter().all(|v|v.is_finite())&&
+        a.min_x<a.max_x&&a.min_z<a.max_z)
+}
+/// Center range for a sphere. Reject impossible/overflowing arena geometry
+/// before commit. Strictly positive room avoids conflicting opposing walls.
+fn center_range(min:f32,max:f32,r:f32)->Result<(f32,f32),PhysicsError>{
+    let lo=min+r;let hi=max-r;
+    if !lo.is_finite()||!hi.is_finite()||lo>=hi||
+        f64::from(max)-f64::from(min)<=2.*f64::from(r){
+        return Err(PhysicsError::InvalidConfig);
+    }
+    Ok((lo,hi))
+}
 #[derive(Clone,Copy)]
 struct Bounds{index:usize,min:[f64;3],max:[f64;3]}
 fn bounds(index:usize,p:&Pending)->Bounds{
@@ -117,7 +146,7 @@ fn sweep_axis(bounds:&[Bounds])->usize{
 /// sorted interval order. Contacts introduced by correction are discovered
 /// on the next pass, not guaranteed in the final pass.
 fn spatial_pass(pending:&mut [Pending],scratch:&mut Vec<Bounds>,c:SpatialConfig,
-    threshold:f32,report:&mut SpatialReport)->Result<(),PhysicsError>{
+    threshold:f32,friction:f32,report:&mut SpatialReport)->Result<(),PhysicsError>{
     scratch.clear();
     scratch.extend(pending.iter().enumerate().map(|(i,p)|bounds(i,p)));
     let axis=sweep_axis(scratch);
@@ -133,7 +162,7 @@ fn spatial_pass(pending:&mut [Pending],scratch:&mut Vec<Bounds>,c:SpatialConfig,
             report.collision.pair_checks+=1;
             let (lo,hi)=if a.index<b.index{(a.index,b.index)}else{(b.index,a.index)};
             let (left,right)=pending.split_at_mut(hi);
-            if pair_contact(&mut left[lo],&mut right[0],threshold)?{
+            if pair_contact(&mut left[lo],&mut right[0],threshold,friction)?{
                 report.collision.sphere_contacts+=1;
             }
         }
@@ -142,9 +171,19 @@ fn spatial_pass(pending:&mut [Pending],scratch:&mut Vec<Bounds>,c:SpatialConfig,
 }
 struct Pending{
     entity:Entity,translation:Vec3,velocity:Vec3,
-    body:SphereBody,floor_contact:bool,
+    body:SphereBody,floor_contact:bool,wall_contact:bool,
 }
-fn floor_contact(p:&mut Pending,config:PhysicsConfig)->Result<(),PhysicsError>{
+/// Remove at most mu times normal velocity change from tangent speed.
+fn reduce_tangent(v:&mut [f32;3],axis:usize,normal_delta:f64,mu:f32){
+    if mu==0.||normal_delta<=0.{return;}
+    let a=(axis+1)%3;let b=(axis+2)%3;
+    let speed=f64::from(v[a]).hypot(f64::from(v[b]));
+    if speed==0.{return;}
+    let keep=(1.-f64::from(mu)*normal_delta/speed).max(0.);
+    v[a]=(f64::from(v[a])*keep) as f32;
+    v[b]=(f64::from(v[b])*keep) as f32;
+}
+fn floor_contact(p:&mut Pending,config:PhysicsConfig,friction:f32)->Result<(),PhysicsError>{
     let floor=config.floor_y+p.body.radius;
     if !finite(p.translation)||!finite(p.velocity)||!floor.is_finite(){
         return Err(PhysicsError::NonFinite(p.entity));
@@ -153,13 +192,41 @@ fn floor_contact(p:&mut Pending,config:PhysicsConfig)->Result<(),PhysicsError>{
         p.floor_contact=true;
         p.translation.y=floor;
         if p.velocity.y<0.{
+            let before=p.velocity.y;
             p.velocity.y=if -p.velocity.y<=config.bounce_threshold{0.}
                 else{-p.velocity.y*p.body.restitution};
+            let mut v=[p.velocity.x,p.velocity.y,p.velocity.z];
+            let normal_delta=f64::from(v[1])-f64::from(before);
+            reduce_tangent(&mut v,1,normal_delta,friction);
+            p.velocity=Vec3::new(v[0],v[1],v[2]);
         }
     }
     Ok(())
 }
-fn pair_contact(a:&mut Pending,b:&mut Pending,threshold:f32)->Result<bool,PhysicsError>{
+fn static_contacts(p:&mut Pending,config:PhysicsConfig,c:ContactConfig)->Result<(),PhysicsError>{
+    floor_contact(p,config,c.friction)?;
+    if let Some(arena)=c.arena{
+        let mut pos=[p.translation.x,p.translation.y,p.translation.z];
+        let mut vel=[p.velocity.x,p.velocity.y,p.velocity.z];
+        for (axis,min,max) in [(0,arena.min_x,arena.max_x),(2,arena.min_z,arena.max_z)]{
+            let (lo,hi)=center_range(min,max,p.body.radius)?;
+            let inward=if pos[axis]<=lo{pos[axis]=lo;1.}
+                else if pos[axis]>=hi{pos[axis]=hi;-1.}else{continue;};
+            p.wall_contact=true;
+            if vel[axis]*inward<0.{
+                let before=vel[axis];
+                vel[axis]=if before.abs()<=config.bounce_threshold{0.}
+                    else{-before*p.body.restitution};
+                let delta=(f64::from(vel[axis])-f64::from(before)).abs();
+                reduce_tangent(&mut vel,axis,delta,c.friction);
+            }
+        }
+        p.translation=Vec3::new(pos[0],pos[1],pos[2]);
+        p.velocity=Vec3::new(vel[0],vel[1],vel[2]);
+    }
+    Ok(())
+}
+fn pair_contact(a:&mut Pending,b:&mut Pending,threshold:f32,friction:f32)->Result<bool,PhysicsError>{
     // f64 intermediates keep squared distances, relative velocities and
     // mass ratios finite even for extreme finite f32 inputs.
     let xyz=|v:Vec3|[f64::from(v.x),f64::from(v.y),f64::from(v.z)];
@@ -183,8 +250,15 @@ fn pair_contact(a:&mut Pending,b:&mut Pending,threshold:f32)->Result<bool,Physic
     let to_vec=|v:[f64;3]|Vec3::new(v[0] as f32,v[1] as f32,v[2] as f32);
     let pa=to_vec(std::array::from_fn(|i|ap[i]-n[i]*penetration*wa));
     let pb=to_vec(std::array::from_fn(|i|bp[i]+n[i]*penetration*wb));
-    let va=to_vec(std::array::from_fn(|i|av[i]-n[i]*impulse*wa));
-    let vb=to_vec(std::array::from_fn(|i|bv[i]+n[i]*impulse*wb));
+    // Tangential relative velocity is independent of the normal impulse.
+    // Apply opposite mass-weighted corrections; clamp to avoid reversing slip.
+    let tangent:[f64;3]=std::array::from_fn(|i|bv[i]-av[i]-n[i]*relative);
+    let speed=tangent[0].hypot(tangent[1]).hypot(tangent[2]);
+    let ratio=if speed>0.&&impulse>0.&&friction>0.{
+        (f64::from(friction)*impulse/speed).min(1.)
+    }else{0.};
+    let va=to_vec(std::array::from_fn(|i|av[i]-n[i]*impulse*wa+tangent[i]*ratio*wa));
+    let vb=to_vec(std::array::from_fn(|i|bv[i]+n[i]*impulse*wb-tangent[i]*ratio*wb));
     if !finite(pa)||!finite(va){return Err(PhysicsError::NonFinite(a.entity));}
     if !finite(pb)||!finite(vb){return Err(PhysicsError::NonFinite(b.entity));}
     a.translation=pa;a.velocity=va;b.translation=pb;b.velocity=vb;
@@ -193,7 +267,7 @@ fn pair_contact(a:&mut Pending,b:&mut Pending,threshold:f32)->Result<bool,Physic
 /// Original independent-sphere step, preserving the floor-only API.
 pub fn step(world:&mut World,dt:Duration,config:PhysicsConfig,budget:&Budget)
     ->Result<PhysicsReport,PhysicsError>{
-    Ok(step_impl(world,dt,config,None,None,budget)?.collision.physics)
+    Ok(step_impl(world,dt,config,None,None,ContactConfig::default(),budget)?.spatial.collision.physics)
 }
 /// Integrate and solve sphere/plane and sphere/sphere contacts. Positive
 /// masses only; pair restitution is the lesser of the two coefficients.
@@ -202,18 +276,24 @@ pub fn step(world:&mut World,dt:Duration,config:PhysicsConfig,budget:&Budget)
 /// This is a small-scene reference solver, not a spatial broad phase.
 pub fn step_collisions(world:&mut World,dt:Duration,config:PhysicsConfig,
     collisions:CollisionConfig,budget:&Budget)->Result<CollisionReport,PhysicsError>{
-    Ok(step_impl(world,dt,config,Some(collisions),None,budget)?.collision)
+    Ok(step_impl(world,dt,config,Some(collisions),None,ContactConfig::default(),budget)?.spatial.collision)
 }
 /// Spatial solver for sparse scenes; bounds regenerated each iteration.
 /// No candidate list allocation. Both scan and narrow-phase limits abort
 /// transactionally. Worst-case dense overlap remains quadratic.
 pub fn step_spatial(world:&mut World,dt:Duration,config:PhysicsConfig,
     spatial:SpatialConfig,budget:&Budget)->Result<SpatialReport,PhysicsError>{
-    step_impl(world,dt,config,None,Some(spatial),budget)
+    Ok(step_impl(world,dt,config,None,Some(spatial),ContactConfig::default(),budget)?.spatial)
+}
+/// Opt-in spatial solver with uniform translational friction and static walls.
+/// No torque, static/kinetic distinction, stacking guarantee or CCD.
+pub fn step_spatial_contacts(world:&mut World,dt:Duration,config:PhysicsConfig,
+    spatial:SpatialConfig,contacts:ContactConfig,budget:&Budget)->Result<ContactReport,PhysicsError>{
+    step_impl(world,dt,config,None,Some(spatial),contacts,budget)
 }
 fn step_impl(world:&mut World,dt:Duration,config:PhysicsConfig,collisions:Option<CollisionConfig>,
-    spatial:Option<SpatialConfig>,budget:&Budget)->Result<SpatialReport,PhysicsError>{
-    if !finite(config.gravity)||!config.floor_y.is_finite()
+    spatial:Option<SpatialConfig>,contacts:ContactConfig,budget:&Budget)->Result<ContactReport,PhysicsError>{
+    if !valid_contacts(contacts)||!finite(config.gravity)||!config.floor_y.is_finite()
         ||!config.bounce_threshold.is_finite()||config.bounce_threshold<0.{
         return Err(PhysicsError::InvalidConfig);
     }
@@ -241,8 +321,8 @@ fn step_impl(world:&mut World,dt:Duration,config:PhysicsConfig,collisions:Option
         let transform=world.get::<Transform>(entity).ok_or(PhysicsError::MissingTransform(entity))?;
         let velocity=body.velocity+config.gravity*dt;
         let translation=transform.translation+velocity*dt;
-        let mut p=Pending{entity,translation,velocity,body:*body,floor_contact:false};
-        floor_contact(&mut p,config)?;
+        let mut p=Pending{entity,translation,velocity,body:*body,floor_contact:false,wall_contact:false};
+        static_contacts(&mut p,config,contacts)?;
         pending.push(p);
     }
     let mut sphere_contacts=0;
@@ -253,12 +333,12 @@ fn step_impl(world:&mut World,dt:Duration,config:PhysicsConfig,collisions:Option
                 let (left,right)=pending.split_at_mut(i+1);
                 let a=&mut left[i];
                 for b in right{
-                    if pair_contact(a,b,config.bounce_threshold)?{sphere_contacts+=1;}
+                    if pair_contact(a,b,config.bounce_threshold,contacts.friction)?{sphere_contacts+=1;}
                 }
             }
             // Pair correction can move a sphere into the ground. Reapply
             // the plane constraint after every pass, including the last.
-            for p in &mut pending{floor_contact(p,config)?;}
+            for p in &mut pending{static_contacts(p,config,contacts)?;}
         }
     }
     report.collision.sphere_contacts=sphere_contacts;
@@ -266,17 +346,18 @@ fn step_impl(world:&mut World,dt:Duration,config:PhysicsConfig,collisions:Option
         let mut scratch=Vec::new();
         scratch.try_reserve_exact(count).map_err(|_|PhysicsError::Allocation)?;
         for _ in 0..c.iterations{
-            spatial_pass(&mut pending,&mut scratch,c,config.bounce_threshold,&mut report)?;
-            for p in &mut pending{floor_contact(p,config)?;}
+            spatial_pass(&mut pending,&mut scratch,c,config.bounce_threshold,contacts.friction,&mut report)?;
+            for p in &mut pending{static_contacts(p,config,contacts)?;}
         }
     }
     let floor_contacts=pending.iter().filter(|p|p.floor_contact).count();
+    let wall_bodies=pending.iter().filter(|p|p.wall_contact).count();
     for p in pending{
         world.get_mut::<Transform>(p.entity).expect("preflight transform").translation=p.translation;
         world.get_mut::<SphereBody>(p.entity).expect("preflight body").velocity=p.velocity;
     }
     report.collision.physics.floor_contacts=floor_contacts;
-    Ok(report)
+    Ok(ContactReport{spatial:report,wall_bodies})
 }
 
 #[cfg(test)]
@@ -491,7 +572,7 @@ mod tests{
             let body=SphereBody::new(0.2+(i%4) as f32*0.25,Vec3::ZERO,0.).unwrap();
             snapshot.push(Pending{entity:e,translation:Vec3::new(
                 (i%5) as f32*0.7,5.+(i%3) as f32*0.5,(i%7) as f32*0.4),
-                velocity:Vec3::ZERO,body,floor_contact:false});
+                velocity:Vec3::ZERO,body,floor_contact:false,wall_contact:false});
         }
         let mut boxes:Vec<_>=snapshot.iter().enumerate().map(|(i,p)|bounds(i,p)).collect();
         let overlaps=|a:Bounds,b:Bounds|(0..3).all(|k|a.max[k]>=b.min[k]&&b.max[k]>=a.min[k]);
@@ -538,6 +619,83 @@ mod tests{
         assert_eq!(tiny.velocity(),Vec3::ZERO);
         assert!(b.apply_impulse(Vec3::new(f32::NAN,0.,0.)).is_err());
         assert_eq!(b.velocity(),Vec3::new(2.,1.,0.));
+    }
+    #[test]
+    fn friction_on_floor_is_impulse_limited_and_never_reverses(){
+        let mut w=World::new(1);let budget=Budget::new(4096);
+        let e=spawn(&mut w,0.5,Vec3::new(3.,-2.,4.),0.);
+        let c=ContactConfig{friction:0.5,arena:None};
+        let r=step_spatial_contacts(&mut w,Duration::from_millis(10),no_gravity(),SpatialConfig::default(),c,&budget).unwrap();
+        let v=w.get::<SphereBody>(e).unwrap().velocity();
+        assert!((v.x-2.4).abs()<1e-6&&(v.z-3.2).abs()<1e-6);
+        assert_eq!(v.y,0.);assert_eq!(r.spatial.collision.physics.floor_contacts,1);
+        // No inward normal impulse in a subsequent zero-gravity step.
+        step_spatial_contacts(&mut w,Duration::from_millis(10),no_gravity(),SpatialConfig::default(),c,&budget).unwrap();
+        assert_eq!(w.get::<SphereBody>(e).unwrap().velocity(),v);
+        w.get_mut::<SphereBody>(e).unwrap().set_velocity(Vec3::new(0.1,-2.,0.)).unwrap();
+        step_spatial_contacts(&mut w,Duration::from_millis(10),no_gravity(),SpatialConfig::default(),c,&budget).unwrap();
+        assert_eq!(w.get::<SphereBody>(e).unwrap().velocity(),Vec3::ZERO);
+        assert_eq!(budget.used(),0);
+    }
+    #[test]
+    fn pair_friction_preserves_momentum_and_reduces_energy(){
+        let (mut w,a,b)=pair_world(1.,3.,2.,-1.);
+        w.get_mut::<SphereBody>(a).unwrap().set_velocity(Vec3::new(2.,1.,0.)).unwrap();
+        let mut reference=World::new(2);
+        let ra=spawn(&mut reference,5.,Vec3::ZERO,0.);
+        let rb=spawn(&mut reference,5.,Vec3::ZERO,0.);
+        for (src,dst) in [(a,ra),(b,rb)]{
+            reference.insert(dst,*w.get::<SphereBody>(src).unwrap()).unwrap();
+            reference.insert(dst,*w.get::<Transform>(src).unwrap()).unwrap();
+        }
+        let budget=Budget::new(4096);
+        let dt=Duration::from_millis(10);
+        let spatial=SpatialConfig{iterations:1,..SpatialConfig::default()};
+        step_spatial(&mut reference,dt,no_gravity(),spatial,&budget).unwrap();
+        let r=step_spatial_contacts(&mut w,dt,no_gravity(),spatial,ContactConfig{friction:0.5,arena:None},&budget).unwrap();
+        assert_eq!(r.spatial.collision.sphere_contacts,1);
+        let u=w.get::<SphereBody>(a).unwrap().velocity();let v=w.get::<SphereBody>(b).unwrap().velocity();
+        let ru=reference.get::<SphereBody>(ra).unwrap().velocity();let rv=reference.get::<SphereBody>(rb).unwrap().velocity();
+        assert!((u+v*3.-Vec3::new(-1.,1.,0.)).length()<1e-5);
+        assert!(u.dot(u)+3.*v.dot(v)<ru.dot(ru)+3.*rv.dot(rv));
+        assert_eq!(budget.used(),0);
+    }
+    fn arena()->ArenaBounds{ArenaBounds{min_x:-2.,max_x:2.,min_z:-2.,max_z:2.}}
+    #[test]
+    fn arena_clamps_and_bounces_inward(){
+        let mut w=World::new(1);let e=spawn(&mut w,5.,Vec3::new(10.,0.,-10.),0.5);
+        w.get_mut::<Transform>(e).unwrap().translation=Vec3::new(1.45,5.,-1.45);
+        let r=step_spatial_contacts(&mut w,Duration::from_millis(10),no_gravity(),SpatialConfig::default(),
+            ContactConfig{friction:0.,arena:Some(arena())},&Budget::new(4096)).unwrap();
+        assert_eq!(r.wall_bodies,1);
+        assert_eq!(w.get::<Transform>(e).unwrap().translation,Vec3::new(1.5,5.,-1.5));
+        assert_eq!(w.get::<SphereBody>(e).unwrap().velocity(),Vec3::new(-5.,0.,5.));
+    }
+    #[test]
+    fn invalid_contact_config_and_oversized_body_roll_back(){
+        let mut w=World::new(2);let a=spawn(&mut w,5.,Vec3::new(2.,0.,0.),0.);
+        let b=spawn(&mut w,5.,Vec3::ZERO,0.);
+        w.insert(b,SphereBody::new(2.,Vec3::ZERO,0.).unwrap()).unwrap();
+        let old=*w.get::<Transform>(a).unwrap();let budget=Budget::new(4096);
+        for c in [ContactConfig{friction:f32::NAN,arena:None},ContactConfig{friction:1.1,arena:None},
+            ContactConfig{friction:0.3,arena:Some(arena())}]{
+            assert_eq!(step_spatial_contacts(&mut w,Duration::from_millis(10),no_gravity(),SpatialConfig::default(),c,&budget),Err(PhysicsError::InvalidConfig));
+            assert_eq!(*w.get::<Transform>(a).unwrap(),old);
+            assert_eq!(w.get::<SphereBody>(a).unwrap().velocity(),Vec3::new(2.,0.,0.));
+            assert_eq!(budget.used(),0);
+        }
+    }
+    #[test]
+    fn contact_solver_limit_is_transactional(){
+        let (mut w,a,b)=pair_world(1.,1.,1.,-1.);
+        let old=*w.get::<Transform>(a).unwrap();let budget=Budget::new(4096);
+        let r=step_spatial_contacts(&mut w,Duration::from_millis(10),no_gravity(),
+            SpatialConfig{iterations:2,max_sweep_checks:1,max_pair_checks:2},
+            ContactConfig{friction:0.5,arena:Some(arena())},&budget);
+        assert_eq!(r,Err(PhysicsError::SweepLimit));
+        assert_eq!(*w.get::<Transform>(a).unwrap(),old);
+        assert_eq!(w.get::<SphereBody>(b).unwrap().velocity().x,-1.);
+        assert_eq!(budget.used(),0);
     }
     #[test]
     fn rejects_invalid_body_and_config(){

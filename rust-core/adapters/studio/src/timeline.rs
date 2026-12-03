@@ -22,6 +22,26 @@ pub(crate) struct Timeline{
 impl Timeline{
     pub fn new(budget:&Budget)->Self{Self{clip:demo_clip(budget),cursor:Duration::ZERO,
         playing:false,repeat:Repeat::Loop,dirty:true,selected:0,angles:[0.,1.2,2.4,1.2,0.],last:Instant::now(),texture:None,renders:0}}
+    pub fn export_keys(&self)->[[f32;7];5]{
+        std::array::from_fn(|i|{
+            let t=self.clip.keys()[i].transform;
+            [t.translation.x,t.translation.y,t.translation.z,t.scale.x,t.scale.y,t.scale.z,self.angles[i]]
+        })
+    }
+    pub fn linear(&self)->bool{self.clip.interpolation()==Interpolation::Linear}
+    pub fn looping(&self)->bool{self.repeat==Repeat::Loop}
+    pub fn from_project(p:&crate::project::Project,budget:&Budget)->Result<Self,String>{
+        if !p.valid(){return Err("invalid project".into());}
+        let keys=std::array::from_fn::<_,5,_>(|i|{
+            let k=p.keys[i];
+            Keyframe{time:Duration::from_secs(i as u64),transform:Transform{
+                translation:Vec3::new(k[0],k[1],k[2]),scale:Vec3::new(k[3],k[4],k[5]),
+                rotation:Quat::from_axis_angle(Vec3::new(0.,0.,1.),k[6]).expect("validated finite angle")}}
+        });
+        let clip=Clip::new(&keys,if p.linear{Interpolation::Linear}else{Interpolation::Step},5,budget).map_err(|e|format!("{e:?}"))?;
+        Ok(Self{clip,cursor:Duration::ZERO,playing:false,repeat:if p.looping{Repeat::Loop}else{Repeat::Once},
+            dirty:true,selected:0,angles:p.keys.map(|k|k[6]),last:Instant::now(),texture:None,renders:0})
+    }
     pub fn playing(&self)->bool{self.playing}
     pub fn renders(&self)->u64{self.renders}
     pub fn at_start(&self)->bool{self.cursor==Duration::ZERO}
@@ -86,7 +106,7 @@ impl Timeline{
                 }
             });
             if ui.add(egui::Slider::new(&mut angle,-std::f32::consts::TAU..=std::f32::consts::TAU).text(lang.text("Rotation Z (rad)"))).changed(){
-                key.transform.rotation=Quat::from_axis_angle(Vec3::new(0.,0.,1.),angle).unwrap();changed=true;
+                if let Some(q)=Quat::from_axis_angle(Vec3::new(0.,0.,1.),angle){key.transform.rotation=q;changed=true;}else{angle=self.angles[self.selected];}
             }
             ui.horizontal(|ui|{
                 ui.selectable_value(&mut mode,Interpolation::Linear,lang.text("Linear"));
@@ -143,6 +163,16 @@ mod tests{
         assert_eq!(t.clip.sample(Duration::from_secs(1)).translation.x,2.);
         assert_eq!(t.clip.sample(Duration::from_millis(500)),keys[0].transform);
         assert_eq!(b.used(),before);drop(t);assert_eq!(b.used(),0);
+    }
+    #[test]fn project_rebuild_preserves_edited_keys(){
+        let budget=Budget::new(4096);let t=Timeline::new(&budget);
+        let mut p=crate::project::Project{scene:oe_core::playground::Playground::new().unwrap().snapshot(),
+            keys:t.export_keys(),linear:false,looping:false};
+        p.keys[2][0]=2.7;
+        let loaded=Timeline::from_project(&p,&budget).unwrap();
+        assert_eq!(loaded.export_keys(),p.keys);assert!(!loaded.linear());assert!(!loaded.looping());
+        assert_eq!(loaded.clip.sample(Duration::from_secs(2)).translation.x,2.7);
+        assert!(Timeline::from_project(&p,&Budget::new(0)).is_err());
     }
     #[test]fn timeline_cursor_and_budget(){
         let b=Budget::new(4096);

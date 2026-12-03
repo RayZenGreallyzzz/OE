@@ -124,6 +124,33 @@ fn main() {
         assert_eq!(pixel(&lit,100,48),pixel(&shaded,100,48));
         println!("PBR/shadow checks: metallic and roughness pixels {images:?}, {darkened} darkened receiver pixels");
     }
+    // Opposite tangent-space normals must produce visibly different lighting.
+    {
+        let baseline=budget.used();
+        let mut mapped=Assets::new(budget.clone(),4);
+        let (v,i)=quad();mapped.add_mesh(MeshId(1),&v,&i).unwrap();
+        mapped.add_material(MaterialId(1),Material{color:[200,200,200,255],texture:None}).unwrap();
+        mapped.add_texture(TextureId(1),1,1,&[255,128,128,255]).unwrap();
+        mapped.add_texture(TextureId(2),1,1,&[0,128,128,255]).unwrap();
+        let mut draw=draws[0];draw.material=MaterialId(1);
+        draw.model=Transform{translation:Vec3::new(0.,0.,-2.),..Transform::default()}.matrix();
+        let light=DirectionalLight::new(Vec3::new(1.,0.,0.25),0.05).unwrap();
+        let surfaces=std::collections::HashMap::new();
+        let mut samples=Vec::new();
+        for id in [TextureId(1),TextureId(2)]{
+            mapped.set_normal_map(MaterialId(1),Some(id)).unwrap();
+            let snapshot=gpu.prepare_graphics(&mapped,&[draw],limits).unwrap();
+            assert_eq!(snapshot.texture_count(),2);
+            gpu.render_to_target_pbr(&snapshot,&mut target,&[draw],vp,clear,limits,
+                PbrView{eye:Vec3::ZERO,light,surfaces:&surfaces,shadow:None}).unwrap();
+            let image=gpu.read_target(&target).unwrap();
+            samples.push(pixel(&image,64,48));
+            assert_eq!(pixel(&image,0,0),clear);
+        }
+        assert!(i32::from(samples[0][0])-i32::from(samples[1][0])>40,"normal response: {samples:?}");
+        drop(mapped);assert_eq!(budget.used(),baseline);
+        println!("Tangent normal texture checks: {samples:?}");
+    }
     // Tilt a nonuniformly scaled quad. Its center remains in view; the
     // geometric normal should match a CPU reference in world space.
     let mut tilted=draws[0];

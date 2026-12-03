@@ -527,3 +527,46 @@ original brand and ECO retained. New CI and physical QA pending.
 Next V15: general scene model and stable resource references, insert,
 delete/duplicate objects, save scene with resource IDs. Then inspector
 and materials. XR requirements retained in master plan.
+
+## V14 QA / V15 — editable static scene and project V2
+
+V14 CI #675 (47147318560): 13 jobs successful, four macOS queued at
+inspection. Linux Studio 21 tests passed, eight live layout captures;
+Windows and Android Studio successful. Artifact 15750092731 re-signed
+locally with permanent certificate pin
+d514e4735518c938244319e6a41897767439a6e1f0c1458f387fcfec21d95a28.
+V14 release APK 13385341 bytes SHA256
+9d94a11d57e2bd918a82737777c096921f9adc6dbc100a9dcd7668b976f22299.
+Verified v2/v3 cryptographically, identical non-signature ZIP payload,
+CRC, dex and aligned AArch64 library. Official apksigner unavailable
+locally; in-place device update still unconfirmed.
+
+V15 adds an editable static ECS world in Game, independent of the existing
+auto-reset physics demo. Actual imported first-primitive GLB geometry
+and procedural cubes can be inserted; duplicate instances share a mesh
+inside the editor; delete releases unused scene meshes. Stable local
+object IDs and sanitized library basenames, not serialized ECS handles
+or external paths. Scene owns full render meshes under the existing
+256 MiB import budget; copying or restoring may fail safely for
+insufficient memory. Object list, XYZ position/scale and Y-axis rotation,
+CPU unlit 320x180 preview refreshed on edits, EN/RU. CPU preview refuses
+over 60000 triangles rather than truncating geometry; this is not an
+import limit. ECS slot capacity 4096 objects. Static scene does not yet
+support physics, arbitrary parent hierarchy, mesh picking, editor gizmos,
+full glTF materials or lighting. Global physics transport hidden while
+editing. Separate preview not yet GPU accelerated.
+
+Single atomic OEPROJ02 file embeds V1 demo data plus scene mode and
+validated object records; backwards reads OEPROJ01. Both new scene and
+old demo/timeline rebuilt before replacement. Scene load reads referenced
+GLB originals from library, missing/invalid resource rejects load;
+synchronous restoration can take time and temporarily require double
+memory. References remain local to installed library, not portable
+archives. No resource duplication when reopening library originals.
+Four new tests: create/duplicate/delete/restore, reject path/missing
+asset, V2 roundtrip and old-format compatibility/corruption, and real
+GLB insertion/shared mesh/restoration. V15 versionCode 15, unchanged
+package, signing and artwork. Source committed; new CI/device QA pending.
+Next: verify, improve inspector transforms/picking/scene hierarchy,
+material editing, project portability and background loading. XR remains
+mandatory optional direction; no new placeholder workspaces.

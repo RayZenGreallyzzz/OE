@@ -7,12 +7,24 @@ assert(a.length>0);assert.equal(E.heightAt(m,32.5,32.5),500);assert.equal(E.deta
 assert.equal(E.heightAt(m,32,32.5),0);assert.equal(E.heightAt(m,33,32.5),0);
 assert.equal(E.coarseHeight(m,32.5,32.5),0);assert(E.slope(m,32.5,32.5)>.8);
 E.apply(m,a,true);assert.equal(E.heightAt(m,32.5,32.5),0);E.apply(m,a,false);assert.equal(E.heightAt(m,32.5,32.5),500);
-const packed=E.packChunks(m);assert.equal(packed.world.version,2);const r=E.unpackChunks(packed.world,packed.records,true);assert.equal(E.heightAt(r,32.5,32.5),500);
+const packed=E.packChunks(m);assert.equal(packed.world.version,3);const r=E.unpackChunks(packed.world,packed.records,true);assert.equal(E.heightAt(r,32.5,32.5),500);
 assert.equal(E.chunkBounds(m,E.chunkLayout(m).find(c=>c.id==='1_1')).max,500);
 const small=E.makeSparseMap(64,64,'iso',5);E.detailDab(small,32.5,32.5,.01,500,'raise',0,0,new Map());const grown=E.expandMap(small,128,96);assert.equal(E.heightAt(grown,32.5,32.5),500);assert.equal(grown.width,128);assert.equal(grown.height,96);
 const cam={x:0,y:0,zoom:20},pt=E.surfaceScreen(m,cam,32.5,32.5),q=E.pickSurface(m,cam,pt.x,pt.y);assert(Math.abs(q.x-32.5)<1e-6&&Math.abs(q.y-32.5)<1e-6);
 const b=E.detailDab(m,32.5,32.5,.01,500,'erase',0,0,new Map());assert(b.length>0);assert.equal(E.heightAt(m,32.5,32.5),0);
 const bad=JSON.parse(JSON.stringify(packed));bad.records.find(c=>c.details).details[0][2][0]=100;assert.throws(()=>E.unpackChunks(bad.world,bad.records,true));
-const boundary=E.makeMap(24,24,'iso',5);E.detailDab(boundary,5,5.5,.05,200,'raise',0,0,new Map());assert.equal(E.heightAt(boundary,5,5.5),0);assert(E.heightAt(boundary,4.99,5.5)>0);assert(E.heightAt(boundary,5.01,5.5)>0);
+const boundary=E.makeMap(24,24,'iso',5);E.detailDab(boundary,5,5.5,.05,200,'raise',0,0,new Map());assert.equal(E.heightAt(boundary,5,5.5),200);assert(E.heightAt(boundary,4.99,5.5)>0);assert(E.heightAt(boundary,5.01,5.5)>0);
 const seam=E.makeMap(24,24,'iso',5);seam.heightmap[5*(seam.width+1)+5]=150;E.detailDab(seam,5.4,5.5,.05,100,'raise',.5,0,new Map());for(let i=0;i<=100;i++)assert(Math.abs(E.heightAt(seam,5,5+i/100)-E.coarseHeight(seam,5,5+i/100))<1e-6);
-console.log('Detail tests passed: 5 cm lattice, fixed shared edges, picking, slope, undo, erase, persistence, bounds and validation');
+console.log('Detail tests passed: 5 cm lattice, shared editable edges, picking, slope, undo, erase, persistence, bounds and validation');
+const cross=E.makeSparseMap(64,64,'iso',5),st=new Map(),edge=E.detailDab(cross,32,32,.025,250,'raise',0,0,st);
+assert.equal(E.heightAt(cross,32,32),250);assert.equal(Object.keys(cross.details).length,4);
+assert.equal(E.detailVertex(cross,31,31,100,100),250);assert.equal(E.detailVertex(cross,32,31,0,100),250);assert.equal(E.detailVertex(cross,31,32,100,0),250);assert.equal(E.detailVertex(cross,32,32,0,0),250);
+assert.equal(E.detailDab(cross,32,32,.025,250,'raise',0,0,st).length,0);
+const cpack=E.packChunks(cross);assert.equal(cpack.records.length,4);
+const cback=E.unpackChunks(cpack.world,cpack.records,true);for(let i=0;i<=100;i++){assert(Math.abs(E.detailVertex(cback,31,31,100,i)-E.detailVertex(cback,32,31,0,i))<1e-8);assert(Math.abs(E.detailVertex(cback,31,31,i,100)-E.detailVertex(cback,31,32,i,0))<1e-8)}
+E.apply(cross,edge,true);assert.equal(E.heightAt(cross,32,32),0);E.apply(cross,edge,false);E.validate(cross);assert.equal(E.heightAt(cross,32,32),250);
+const lifted=E.detailDab(cross,32,32,.025,250,'erase',0,0,new Map());assert(lifted.length>0);assert.equal(E.heightAt(cross,32,32),0);E.validate(cross);
+const mismatch=JSON.parse(JSON.stringify(cpack));const corner=mismatch.records.find(c=>c.id==='1_1').details[0][2];delete corner[0];assert.throws(()=>E.unpackChunks(mismatch.world,mismatch.records,true));
+const legacy=E.makeMap(24,24,'iso',5);E.detailDab(legacy,4.5,4.5,.01,100,'raise',0,0,new Map());const lp=E.packChunks(legacy);lp.world.version=2;assert.equal(E.heightAt(E.unpackChunks(lp.world,lp.records),4.5,4.5),100);
+const outer=E.makeMap(24,24,'iso',5);E.detailDab(outer,0,3,.03,100,'raise',0,0,new Map());assert.equal(E.heightAt(outer,0,3),0);assert.equal(E.heightAt(E.expandMap(outer,32,32),0,3),0);E.validate(outer);
+console.log('Shared-edge tests passed: four-cell corner, chunk seams, undo, erase, v2 migration, perimeter and invalid seam rejection');

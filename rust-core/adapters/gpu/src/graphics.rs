@@ -8,7 +8,7 @@ use std::{collections::{HashMap,HashSet},sync::{mpsc,Arc}};
 #[derive(Debug, Clone, Copy)]
 pub struct RenderLimits { pub max_draws: usize, pub max_triangles: usize }
 /// Uniform bytes per draw, including model and lighting parameters.
-pub const DRAW_UNIFORM_BYTES:usize=192;
+pub const DRAW_UNIFORM_BYTES:usize=256;
 /// Quantized metallic/roughness values (0..255).
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub struct PbrSurface{pub metallic:u8,pub roughness:u8}
@@ -16,6 +16,27 @@ impl Default for PbrSurface{fn default()->Self{Self{metallic:0,roughness:128}}}
 pub struct PbrView<'a>{
     pub eye:Vec3,pub light:DirectionalLight,
     pub surfaces:&'a HashMap<MaterialId,PbrSurface>,
+    pub shadow:Option<ShadowView>,
+}
+/// Fixed directional-light orthographic region, with a bounded depth map.
+/// Geometry beyond this region remains lit. Resolution is chosen by the host.
+#[derive(Debug,Clone,Copy)]
+pub struct ShadowView{pub center:Vec3,pub radius:f32,pub resolution:u32}
+impl ShadowView{
+    fn matrix(self,light:DirectionalLight)->Option<Mat4>{
+        if ![self.center.x,self.center.y,self.center.z,self.radius].iter().all(|x|x.is_finite())
+            || !(0.5..=1000.).contains(&self.radius)||!(128..=2048).contains(&self.resolution){return None;}
+        let z=light.toward_light();
+        let up=if z.y.abs()>0.98{Vec3::new(1.,0.,0.)}else{Vec3::new(0.,1.,0.)};
+        let x=up.cross(z).normalized()?;let y=z.cross(x).normalized()?;
+        let eye=self.center+z*(self.radius+1.);
+        let view=Mat4{cols:[[x.x,y.x,z.x,0.],[x.y,y.y,z.y,0.],[x.z,y.z,z.z,0.],
+            [-x.dot(eye),-y.dot(eye),-z.dot(eye),1.]]};
+        let r=self.radius;let near=0.1;let far=2.*r+2.;let d=1./(near-far);
+        let proj=Mat4{cols:[[1./r,0.,0.,0.],[0.,1./r,0.,0.],[0.,0.,d,0.],[0.,0.,near*d,1.]]};
+        let m=proj*view;
+        if finite(m){Some(m)}else{None}
+    }
 }
 impl Default for RenderLimits {
     fn default() -> Self { Self { max_draws: 256, max_triangles: 100_000 } }
@@ -76,6 +97,7 @@ struct ResidentTexture {
 pub struct GraphicsResources {
     owner: Arc<()>,
     pipeline: wgpu::RenderPipeline,
+    shadow_pipeline:wgpu::RenderPipeline,
     meshes: HashMap<MeshId,ResidentMesh>,
     materials: HashMap<MaterialId,Material>,
     textures: HashMap<Option<TextureId>,ResidentTexture>,
@@ -94,6 +116,8 @@ struct Prepared<'a> {
     mesh: &'a ResidentMesh,
     _uniform: wgpu::Buffer,
     bind: wgpu::BindGroup,
+    shadow_bind:Option<wgpu::BindGroup>,
+    visible:bool,
 }
 
 impl Gpu {
@@ -168,7 +192,7 @@ impl Gpu {
         let mut textures=HashMap::new();
         meshes.try_reserve(mesh_ids.len()).map_err(transfer_backend)?;
         textures.try_reserve(texture_ids.len()).map_err(transfer_backend)?;
-        let pipeline=self.transfer_scope(|| {
+        let (pipeline,shadow_pipeline)=self.transfer_scope(|| {
             use wgpu::{BufferUsages as B,TextureUsages as T};
             use wgpu::util::DeviceExt;
             let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -192,6 +216,23 @@ impl Gpu {
                     Some(wgpu::ColorTargetState {format:wgpu::TextureFormat::Rgba8Unorm,
                         blend:None,write_mask:wgpu::ColorWrites::ALL})
                 ]}),multiview:None,
+            });
+            let shadow_pipeline=self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
+                label:Some("oe directional depth pipeline"),layout:None,
+                vertex:wgpu::VertexState{module:&shader,entry_point:"vs_shadow",buffers:&[
+                    wgpu::VertexBufferLayout{array_stride:20,step_mode:wgpu::VertexStepMode::Vertex,
+                        attributes:&[
+                            wgpu::VertexAttribute{format:wgpu::VertexFormat::Float32x3,offset:0,shader_location:0},
+                            wgpu::VertexAttribute{format:wgpu::VertexFormat::Float32x2,offset:12,shader_location:1},
+                        ]}
+                ]},
+                primitive:wgpu::PrimitiveState{cull_mode:None,..Default::default()},
+                depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled:true,depth_compare:wgpu::CompareFunction::Less,stencil:Default::default(),
+                    bias:wgpu::DepthBiasState{constant:1,slope_scale:1.,clamp:0.}}),
+                multisample:Default::default(),
+                fragment:Some(wgpu::FragmentState{module:&shader,entry_point:"fs_shadow",targets:&[]}),
+                multiview:None,
             });
             for id in mesh_ids {
                 let mesh=assets.mesh(id).expect("preflight mesh");
@@ -226,9 +267,9 @@ impl Gpu {
             }
             self.queue.submit(std::iter::empty());
             self.device.poll(wgpu::Maintain::Wait);
-            Ok(pipeline)
+            Ok((pipeline,shadow_pipeline))
         })?;
-        Ok(GraphicsResources {owner:self.owner.clone(),pipeline,meshes,materials,textures,bytes:resident,_reservation:reservation})
+        Ok(GraphicsResources {owner:self.owner.clone(),pipeline,shadow_pipeline,meshes,materials,textures,bytes:resident,_reservation:reservation})
     }
 
     /// Compatibility API: prepares a temporary snapshot for one frame.
@@ -320,20 +361,36 @@ impl Gpu {
             triangles=add(triangles,mesh.indices as usize/3)?;
             if triangles>limits.max_triangles{return Err(invalid("triangle limit exceeded"));}
         }
-        let _working=self.budget.reserve(mul(draws.len(),DRAW_UNIFORM_BYTES)?).map_err(TransferError::Budget)?;
+        let shadow=match pbr.as_ref().and_then(|v|v.shadow.map(|s|(s,v.light))){
+            Some((s,l))=>Some((s.matrix(l).ok_or_else(||invalid("invalid shadow region"))?,s.resolution)),
+            None=>None,
+        };
+        let shadow_size=shadow.map_or(1,|(_,size)|size);
+        if shadow_size>self.device.limits().max_texture_dimension_2d{return Err(TransferError::DeviceLimit);}
+        let shadow_bytes=mul(mul(shadow_size as usize,shadow_size as usize)?,4)?;
+        let _working=self.budget.reserve(add(mul(draws.len(),DRAW_UNIFORM_BYTES)?,shadow_bytes)?).map_err(TransferError::Budget)?;
         target.valid=false;
         self.transfer_scope(||{
             use wgpu::BufferUsages as B;
             use wgpu::util::DeviceExt;
             let layout=resources.pipeline.get_bind_group_layout(0);
+            let shadow_layout=resources.shadow_pipeline.get_bind_group_layout(0);
+            let shadow_texture=self.device.create_texture(&wgpu::TextureDescriptor{
+                label:Some("oe directional shadow depth"),size:wgpu::Extent3d{width:shadow_size,height:shadow_size,depth_or_array_layers:1},
+                mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Depth32Float,
+                usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[],
+            });
+            let shadow_view=shadow_texture.create_view(&Default::default());
             let mut prepared=Vec::new();
             prepared.try_reserve_exact(draws.len()).map_err(transfer_backend)?;
             for draw in draws {
                 let mesh=resources.meshes.get(&draw.mesh).expect("preflight mesh");
-                if !mesh.bounds.visible(vp*draw.model){continue;}
+                let visible=mesh.bounds.visible(vp*draw.model);
+                let casts=shadow.is_some_and(|(m,_)|mesh.bounds.visible(m*draw.model));
+                if !visible&&!casts{continue;}
                 let material=resources.materials.get(&draw.material).expect("preflight material");
                 let texture=resources.textures.get(&material.texture).expect("snapshot texture");
-                let mut params=[0.0f32;48];
+                let mut params=[0.0f32;64];
                 for (i,v) in (vp*draw.model).cols.iter().flatten().enumerate() {params[i]=*v;}
                 for (i,v) in material.color.iter().enumerate() {params[16+i]=*v as f32/255.0;}
                 for (i,v) in draw.model.cols.iter().flatten().enumerate(){params[20+i]=*v;}
@@ -347,6 +404,10 @@ impl Gpu {
                         surface.roughness as f32/255.,1.,0.]);
                     params[44..48].copy_from_slice(&[view.eye.x,view.eye.y,view.eye.z,0.]);
                 }
+                if let Some((m,_))=shadow{
+                    params[43]=1.;
+                    for (i,v) in (m*draw.model).cols.iter().flatten().enumerate(){params[48+i]=*v;}
+                }
                 let uniform=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label:Some("oe draw uniform"),contents:bytemuck::cast_slice(&params),usage:B::UNIFORM,
                 });
@@ -354,11 +415,38 @@ impl Gpu {
                     label:Some("oe draw bindings"),layout:&layout,entries:&[
                         wgpu::BindGroupEntry {binding:0,resource:uniform.as_entire_binding()},
                         wgpu::BindGroupEntry {binding:1,resource:wgpu::BindingResource::TextureView(&texture.view)},
+                        wgpu::BindGroupEntry {binding:2,resource:wgpu::BindingResource::TextureView(&shadow_view)},
                     ],
                 });
-                prepared.push(Prepared {mesh,_uniform:uniform,bind});
+                let shadow_bind=if casts{Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor{
+                    label:Some("oe shadow bindings"),layout:&shadow_layout,entries:&[
+                        wgpu::BindGroupEntry{binding:0,resource:uniform.as_entire_binding()},
+                        wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&texture.view)},
+                    ],
+                }))}else{None};
+                prepared.push(Prepared {mesh,_uniform:uniform,bind,shadow_bind,visible});
             }
             let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {label:Some("oe render commands")});
+            // Clear even the 1x1 dummy map before binding it in the color pass.
+            {
+                let mut pass=enc.begin_render_pass(&wgpu::RenderPassDescriptor{
+                    label:Some("oe shadow depth pass"),color_attachments:&[],
+                    depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{
+                        view:&shadow_view,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.),store:wgpu::StoreOp::Store}),
+                        stencil_ops:None,
+                    }),timestamp_writes:None,occlusion_query_set:None,
+                });
+                if shadow.is_some(){
+                    pass.set_pipeline(&resources.shadow_pipeline);
+                    for p in &prepared{
+                        let Some(bind)=&p.shadow_bind else{continue;};
+                        pass.set_bind_group(0,bind,&[]);
+                        pass.set_vertex_buffer(0,p.mesh.vertex.slice(..));
+                        pass.set_index_buffer(p.mesh.index.slice(..),wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..p.mesh.indices,0,0..1);
+                    }
+                }
+            }
             {
                 let [r,g,b,a] = clear.map(|x|x as f64/255.0);
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -374,6 +462,7 @@ impl Gpu {
                 });
                 pass.set_pipeline(&resources.pipeline);
                 for p in &prepared {
+                    if !p.visible{continue;}
                     pass.set_bind_group(0,&p.bind,&[]);
                     pass.set_vertex_buffer(0,p.mesh.vertex.slice(..));
                     pass.set_index_buffer(p.mesh.index.slice(..),wgpu::IndexFormat::Uint32);

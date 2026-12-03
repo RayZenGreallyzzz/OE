@@ -29,7 +29,8 @@ fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
     let texel = vec4<u32>(round(textureLoad(tex, xy, 0) * 255.0));
     let tint = vec4<u32>(round(params.color * 255.0));
     // Match CPU integer truncation, not round-to-nearest UNORM modulation.
-    let base = vec4<f32>((texel * tint) / vec4<u32>(255u)) / 255.0;
+    let rgba = (texel * tint) / vec4<u32>(255u);
+    let base = vec4<f32>(rgba) / 255.0;
     // Screen Y increases downwards. Reverse the cross product to obtain
     // a geometric normal facing the viewer, including for back faces.
     // Derivatives are evaluated unconditionally for uniform control flow.
@@ -42,6 +43,6 @@ fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
     let shade = params.light.w + (1.0 - params.light.w) * diffuse;
     // Opaque snapshots always contain alpha=255. Opt-in cutout snapshots
     // discard after derivative evaluation and write opaque surviving pixels.
-    if base.a < (128.0 / 255.0) { discard; }
+    if rgba.a < 128u { discard; }
     return vec4<f32>(base.rgb * shade,1.0);
 }

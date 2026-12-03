@@ -53,6 +53,7 @@ jobs:
           node --check app/src/main/assets/arena.js
           node tests/arena.test.js
           node tests/combat.test.js
+          node tests/entity-editor.test.js
       - name: Prepare shared branding
         run: |
           python3 -m venv /tmp/phoenix-studio-brand
@@ -71,7 +72,7 @@ jobs:
       - name: Upload unsigned build input (NOT installable)
         uses: actions/upload-artifact@v4
         with:
-          name: Phoenix-Game-Studio-v0.5.8-UNSIGNED-build-input
+          name: Phoenix-Game-Studio-v0.5.9-UNSIGNED-build-input
           path: phoenix-game-studio/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
           retention-days: 7
@@ -96,7 +97,7 @@ jobs:
       - name: Upload permanently signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: Phoenix-Game-Studio-v0.5.8-signed
+          name: Phoenix-Game-Studio-v0.5.9-signed
           path: phoenix-game-studio/app/build/outputs/apk/release/Phoenix-Game-Studio-signed.apk
           if-no-files-found: error
           retention-days: 30

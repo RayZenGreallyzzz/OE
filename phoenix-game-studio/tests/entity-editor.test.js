@@ -1,0 +1,11 @@
+'use strict';
+require('../app/src/main/assets/arena.js');
+const assert=require('node:assert/strict'),A=PhoenixArena;
+const id=A.DATA.skills.mage[0],cfg=A.prefs({classKey:'mage',unlockSkills:true,enemyName:'Страж руин',enemyColor:'#12AB34',enemySpeed:2,enemyAggro:20,enemyRange:2,enemyCooldown:2,enemyRespawn:1,enemyGold:30,enemyXP:40,enemyHp:10,enemyAttack:0,enemySpawns:[{x:1,y:0},{x:1,y:0},{x:3,y:0},{x:-1,y:0},{x:NaN,y:0}],skillOverrides:{[id]:{name:'Огненная волна',effect:'shot',power:3,mana:7,cooldown:2,range:5,hit:.8,statusDuration:2},bad:{name:'bad'}}});
+assert.equal(cfg.enemySpawns.length,2);assert.equal(Object.keys(cfg.skillOverrides).length,1);assert.equal(A.prefs(JSON.parse(JSON.stringify(cfg))).skillOverrides[id].hit,.8);assert.equal(A.prefs({enemyColor:'bad',enemySpeed:Infinity}).enemyColor,'#a33350');assert.equal(A.prefs({enemySpeed:-5}).enemySpeed,0);
+const p=A.create(cfg),actor={x:0,y:0},env={cellMeters:1,clear:()=>true,chase:()=>{},dash:()=>{},enemySpawn:(a,h,m)=>m?h:null};
+A.placeEnemies(p,cfg.enemySpawns,cfg);assert.equal(p.enemies.length,2);assert.equal(p.enemies[0].name,'Страж руин');assert.equal(p.enemies[0].manual,true);assert.equal(p.ranks[id],1);assert.equal(A.skillInfo(p,id).name,'Огненная волна');assert.equal(A.selectTarget(p,actor,env,5),p.enemies[0]);const mp=p.mp;
+assert(A.begin(p,id,actor,env,1));assert.equal(p.mp,mp-7);for(let i=0;i<6;i++)A.advance(p,actor,env,.1,()=>.99);assert.equal(p.enemies[0].hp,10);assert.equal(A.selectTarget(p,{x:3,y:0},env,5),p.enemies[0]);for(let i=0;i<3;i++)A.advance(p,actor,env,.1,()=>.99);assert.equal(p.enemies[0].hp,0);assert.equal(p.enemies[1].hp,10);assert.equal(p.gold,30);assert.equal(p.xp,40);assert.equal(p.kills,1);assert.equal(A.selectTarget(p,actor,env,5),p.enemies[1]);for(let i=0;i<15;i++)A.advance(p,actor,env,.1,()=>.99);assert.equal(p.enemies[0].hp,10);assert.equal(p.enemies[0].x,1);assert.equal(p.kills,1);
+const no=A.create({});A.placeEnemies(no,Array.from({length:20},(_,i)=>({x:i,y:1})),{});assert.equal(no.enemies.length,12);
+const q=A.skillSettings('mage',id,{effect:'unknown',power:100,mana:-1,range:0,hit:9,cooldown:0});assert.equal(q.effect,'shot');assert.equal(q.power,20);assert.equal(q.mana,0);assert.equal(q.range,.1);assert.equal(q.hit,1);assert.equal(q.cooldown,.1);
+console.log('Entity and skill editor tests passed');

@@ -23,16 +23,36 @@ base64 -d "$here/assets/inferno-launcher.jpg.b64" > "$work/res/drawable-nodpi/in
 cp "$so" "$work/package/lib/arm64-v8a/liboe_studio.so"
 (cd "$work/package" && zip -q -0 "$work/base.apk" lib/arm64-v8a/liboe_studio.so)
 "$tools/zipalign" -P 16 -f 4 "$work/base.apk" "$work/aligned.apk"
-key="${OE_STUDIO_KEYSTORE:-$out/oe-studio-debug.jks}"
-if [[ ! -f "$key" ]]; then
-    keytool -genkeypair -keystore "$key" -storepass android -keypass android \
-        -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 3650 \
-        -dname "CN=OE Studio Debug,O=Development,C=US" -noprompt
+mode="${OE_STUDIO_SIGNING:-debug}"
+apk="$out/oe-studio-inferno-arm64.apk"
+case "$mode" in
+    release)
+        : "${OE_STUDIO_KEYSTORE:?Release keystore required}"
+        : "${OE_STUDIO_KEY_PASSWORD:?Release password required}"
+        test -f "$OE_STUDIO_KEYSTORE"
+        export OE_STUDIO_KEY_PASSWORD
+        "$tools/apksigner" sign --ks "$OE_STUDIO_KEYSTORE" --ks-type PKCS12 \
+            --ks-key-alias oe-studio --ks-pass env:OE_STUDIO_KEY_PASSWORD \
+            --key-pass env:OE_STUDIO_KEY_PASSWORD --out "$apk" "$work/aligned.apk"
+        ;;
+    debug)
+        # Ephemeral CI smoke only. Never publish as an installable update.
+        key="$work/oe-studio-debug.jks"
+        keytool -genkeypair -keystore "$key" -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 3650 \
+            -dname "CN=OE Studio Debug,O=Development,C=US" -noprompt
+        "$tools/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey \
+            --ks-pass pass:android --key-pass pass:android --out "$apk" "$work/aligned.apk"
+        ;;
+    *) echo "Unknown OE_STUDIO_SIGNING mode" >&2; exit 2 ;;
+esac
+"$tools/apksigner" verify --verbose --print-certs "$apk" | tee "$work/signature.txt"
+if [[ "$mode" == release ]]; then
+    # Public certificate pin; private key never belongs in source control.
+    expected=d514e4735518c938244319e6a41897767439a6e1f0c1458f387fcfec21d95a28
+    grep -Fxq "Signer #1 certificate SHA-256 digest: $expected" "$work/signature.txt"
+    grep -Fxq "Number of signers: 1" "$work/signature.txt"
 fi
-"$tools/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey \
-    --ks-pass pass:android --key-pass pass:android \
-    --out "$out/oe-studio-inferno-arm64.apk" "$work/aligned.apk"
-"$tools/apksigner" verify --verbose "$out/oe-studio-inferno-arm64.apk"
 "$tools/zipalign" -c -P 16 4 "$out/oe-studio-inferno-arm64.apk"
 "$tools/aapt2" dump badging "$out/oe-studio-inferno-arm64.apk" | tee "$work/badging.txt"
 grep -q "application-icon-.*inferno_icon" "$work/badging.txt"

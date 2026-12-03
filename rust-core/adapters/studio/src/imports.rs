@@ -38,12 +38,12 @@ fn read_asset_store(path:&Path,budget:&Budget,library:Option<&Path>)->Result<Ass
 }
 pub struct Imports{
     budget:Budget,queue:VecDeque<(PathBuf,bool)>,worker:Option<(String,mpsc::Receiver<Result<Asset,String>>)>,
-    entries:Vec<Entry>,selected:Option<usize>,texture:Option<TextureHandle>,
+    entries:Vec<Entry>,selected:Option<usize>,texture:Option<TextureHandle>,model:Option<crate::model_preview::ModelPreview>,
     input:String,notice:String,owned_batch:Option<PathBuf>,inbox:Option<PathBuf>,
     library:Option<PathBuf>,library_files:Vec<PathBuf>,library_dirty:bool,page:usize,
 }
 impl Imports{
-    pub fn new(inbox:Option<PathBuf>)->Self{let library=inbox.as_ref().and_then(|p|p.parent()).map(|p|p.join("library"));Self{budget:Budget::new(MEMORY),queue:VecDeque::new(),worker:None,entries:Vec::new(),selected:None,texture:None,input:String::new(),notice:String::new(),owned_batch:None,inbox,library,library_files:Vec::new(),library_dirty:true,page:0}}
+    pub fn new(inbox:Option<PathBuf>)->Self{let library=inbox.as_ref().and_then(|p|p.parent()).map(|p|p.join("library"));Self{budget:Budget::new(MEMORY),queue:VecDeque::new(),worker:None,entries:Vec::new(),selected:None,texture:None,model:None,input:String::new(),notice:String::new(),owned_batch:None,inbox,library,library_files:Vec::new(),library_dirty:true,page:0}}
     pub fn enqueue(&mut self,paths:impl IntoIterator<Item=PathBuf>){
         for p in paths{
             if self.queue.try_reserve(1).is_err(){self.notice="Queue allocation failed".into();break;}
@@ -99,7 +99,8 @@ impl Imports{
         else if visible&&cfg!(target_os="android"){ctx.request_repaint_after(Duration::from_millis(500));}
     }
     fn select(&mut self,index:usize,ctx:&egui::Context){
-        self.selected=Some(index);self.texture=None;
+        self.selected=Some(index);self.texture=None;self.model=None;
+        if let Ok(Asset::Mesh(mesh))=&self.entries[index].result{self.model=Some(crate::model_preview::ModelPreview::new(mesh));}
         if let Ok(Asset::Image(image))=&self.entries[index].result{
             // Upload only a bounded thumbnail; full decoded pixels stay resident.
             let (w,h)=(image.width() as usize,image.height() as usize);
@@ -132,7 +133,7 @@ impl Imports{
         ui.horizontal_wrapped(|ui|{
             if ui.button(lang.text("Cancel waiting files")).clicked(){let n=self.queue.len();self.queue.clear();self.notice=format!("{}: {n}",lang.text("Cancelled waiting files"));}
             if ui.add_enabled(self.idle(),egui::Button::new(lang.text("Clear imported assets"))).clicked(){
-                self.entries.clear();self.texture=None;self.selected=None;self.notice.clear();
+                self.entries.clear();self.texture=None;self.model=None;self.selected=None;self.notice.clear();
             }
         });
         let ok=self.entries.iter().filter(|e|e.result.is_ok()).count();
@@ -151,6 +152,7 @@ impl Imports{
             let s=t.size_vec2();let factor=(ui.available_width().min(320.)/s.x).min(260./s.y).min(1.);
             ui.add(egui::Image::new((t.id(),s*factor)));
         }
+        if let Some(model)=&mut self.model{model.show(ui,lang);}
         ui.separator();
         ui.heading(lang.text("Saved asset library"));
         ui.label(lang.text("Original files persist between launches. Open only needed assets."));

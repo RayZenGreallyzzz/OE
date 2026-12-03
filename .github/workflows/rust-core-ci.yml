@@ -1,5 +1,6 @@
 name: OE Rust core CI
 on:
+  workflow_dispatch:
   push:
     branches: [rust-universal-core]
     paths:
@@ -477,12 +478,43 @@ jobs:
           fi
           test -f "$sdk/platforms/android-35/android.jar"
           for tool in d8 aapt2 zipalign apksigner; do test -x "$tools/$tool"; done
-      - name: Package and verify ARM64 GPU smoke APK
-        run: bash adapters/studio/build-apk.sh adapters/studio/target/aarch64-linux-android/release/liboe_studio.so /tmp/oe-studio-apk
+      - name: Package and verify ARM64 GPU smoke APK (not an update)
+        run: bash adapters/studio/build-apk.sh adapters/studio/target/aarch64-linux-android/release/liboe_studio.so /tmp/oe-studio-debug
       - uses: actions/upload-artifact@v4
         with:
+          name: oe-studio-inferno-arm64-debug-smoke
+          path: /tmp/oe-studio-debug/oe-studio-inferno-arm64.apk
+          if-no-files-found: error
+      - name: Sign installable update with permanent release key
+        id: sign_studio
+        if: github.ref == 'refs/heads/rust-universal-core' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        shell: bash
+        env:
+          OE_STUDIO_KEYSTORE_B64: ${{ secrets.OE_STUDIO_KEYSTORE_B64 }}
+          OE_STUDIO_KEY_PASSWORD: ${{ secrets.OE_STUDIO_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$OE_STUDIO_KEYSTORE_B64" && -z "$OE_STUDIO_KEY_PASSWORD" ]]; then
+            echo "::notice::Release signing not configured. Only a debug smoke artifact will be published."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          : "${OE_STUDIO_KEYSTORE_B64:?Missing release keystore secret}"
+          : "${OE_STUDIO_KEY_PASSWORD:?Missing release password secret}"
+          umask 077
+          private="$(mktemp -d)"
+          trap 'rm -rf "$private"' EXIT
+          export OE_STUDIO_KEYSTORE="$private/oe-studio-release.p12"
+          printf '%s' "$OE_STUDIO_KEYSTORE_B64" | base64 --decode > "$OE_STUDIO_KEYSTORE"
+          unset OE_STUDIO_KEYSTORE_B64
+          export OE_STUDIO_SIGNING=release
+          bash adapters/studio/build-apk.sh adapters/studio/target/aarch64-linux-android/release/liboe_studio.so /tmp/oe-studio-release
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.sign_studio.outputs.ready == 'true'
+        with:
           name: oe-studio-inferno-arm64-apk
-          path: /tmp/oe-studio-apk/oe-studio-inferno-arm64.apk
+          path: /tmp/oe-studio-release/oe-studio-inferno-arm64.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:

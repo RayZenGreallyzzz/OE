@@ -145,7 +145,32 @@ fn main() {
     let image=gpu.render_offscreen(&assets,&draws,vp,129,97,clear,limits).unwrap();
     assert!(image.rgba().chunks_exact(4).filter(|p|*p!=clear).count()>100);
     assert_eq!(pixel(&image,0,0),clear);
-    println!("Textured graphics checks passed: six texels, orientation, tint, alpha rejection.");
+    // Explicit cutout path: alpha 127 must not write depth; 128 is opaque.
+    {
+        let baseline=budget.used();
+        let mut sprites=Assets::new(budget.clone(),4);
+        let (v,i)=quad();
+        sprites.add_mesh(MeshId(1),&v,&i).unwrap();
+        sprites.add_texture(TextureId(1),2,1,&[255,255,255,127,255,255,255,128]).unwrap();
+        sprites.add_material(MaterialId(1),Material{color:red,texture:None}).unwrap();
+        sprites.add_material(MaterialId(2),Material{color:[255;4],texture:Some(TextureId(1))}).unwrap();
+        let mut back=draws[0];back.mesh=MeshId(1);back.material=MaterialId(1);
+        back.model=Transform{translation:Vec3::new(0.,0.,-3.),..Transform::default()}.matrix();
+        let mut front=back;front.material=MaterialId(2);
+        front.model=Transform{translation:Vec3::new(0.,0.,-2.),..Transform::default()}.matrix();
+        assert!(gpu.prepare_graphics(&sprites,&[back,front],limits).is_err());
+        let prepared=gpu.prepare_graphics_cutout(&sprites,&[back,front],limits).unwrap();
+        let mut target=gpu.create_frame_target(120,80).unwrap();
+        for order in [[back,front],[front,back]]{
+            gpu.render_to_target(&prepared,&mut target,&order,ortho.view_projection(),clear,limits).unwrap();
+            let cutout=gpu.read_target(&target).unwrap();
+            assert_eq!(pixel(&cutout,20,40),red);
+            assert_eq!(pixel(&cutout,100,40),[255;4]);
+        }
+        drop(target);drop(prepared);drop(sprites);
+        assert_eq!(budget.used(),baseline);
+    }
+    println!("Textured graphics checks passed: six texels, orientation, tint, alpha rejection and opt-in cutout.");
     let path=std::env::args().skip(1).find(|a|!a.starts_with("--")).unwrap_or_else(||"gpu-scene.ppm".into());
     let mut f=std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
     write!(f,"P6\n{} {}\n255\n",image.width(),image.height()).unwrap();

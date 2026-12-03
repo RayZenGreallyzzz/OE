@@ -111,7 +111,7 @@ impl Language{
             "Metallic"=>"Металличность","Roughness"=>"Шероховатость","PBR direct light"=>"PBR: прямой свет","Directional shadows"=>"Направленные тени",
             "HDR and post processing"=>"HDR и постобработка","Exposure (EV)"=>"Экспозиция (EV)",
             "Environment reflection"=>"Отражение окружения","Bloom gain"=>"Сила свечения","Bloom threshold"=>"Порог свечения",
-            "Emission (HDR)"=>"Эмиссия (HDR)","Background color"=>"Цвет фона",
+            "Procedural sky"=>"Процедурное небо","Emission (HDR)"=>"Эмиссия (HDR)","Background color"=>"Цвет фона",
             "Light azimuth"=>"Азимут света","Light elevation"=>"Высота света",
             "Alpha mode"=>"Режим прозрачности","Opaque"=>"Непрозрачный","Mask"=>"Маска","Blend"=>"Смешивание",
             "Metallic and roughness affect PBR GPU mode only."=>"Металличность и шероховатость работают только в GPU PBR.",

@@ -5,7 +5,7 @@ use oe_core::{assets::{AlphaMode,Assets,Material,Vertex,TextureId,cube,quad},bud
     math::{Quat,Transform,Vec3},render::{self,Draw,MeshId,MaterialId,Renderable},camera::Camera,software::Frame};
 use oe_import::glb::ImportedMesh;
 use crate::{locale::Language,gpu_preview::GpuPreview};
-use oe_gpu::graphics::{RenderLimits,PbrSurface,PbrView,ShadowView,HdrSettings,HdrView};
+use oe_gpu::graphics::{RenderLimits,PbrSurface,PbrView,ShadowView,HdrSettings,HdrView,SkyView};
 use oe_core::lighting::DirectionalLight;
 
 pub const MAX_OBJECTS:usize=4096; // runtime ECS slot capacity, not import count
@@ -58,14 +58,14 @@ pub struct SceneEditor{
     world:World,assets:Assets,budget:Budget,objects:Vec<Object>,meshes:BTreeMap<String,MeshId>,textures:BTreeMap<String,TextureId>,
     next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
     draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,
-    gpu:Option<GpuPreview>,lit:bool,pbr:bool,shadows:bool,hdr:bool,hdr_settings:HdrSettings,background:[u8;4],ambient:f32,light_yaw:f32,light_elevation:f32,backend_notice:String,
+    gpu:Option<GpuPreview>,lit:bool,pbr:bool,shadows:bool,hdr:bool,sky:bool,hdr_settings:HdrSettings,background:[u8;4],ambient:f32,light_yaw:f32,light_elevation:f32,backend_notice:String,
 }
 impl SceneEditor{
     pub fn new(budget:Budget)->Self{
         let assets=Assets::new(budget.clone(),MAX_OBJECTS*4+1);
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
             next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,
-            gpu:None,lit:true,pbr:true,shadows:false,hdr:false,hdr_settings:HdrSettings::default(),background:[15,20,31,255],ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
+            gpu:None,lit:true,pbr:true,shadows:false,hdr:false,sky:true,hdr_settings:HdrSettings::default(),background:[15,20,31,255],ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
     }
     pub fn records(&self)->Vec<Record>{self.objects.iter().map(|o|o.record.clone()).collect()}
     fn ensure_mesh(&mut self,source:&str,mesh:Option<&ImportedMesh>,image:Option<&oe_import::ImportedImage>)->Result<MeshId,String>{
@@ -344,7 +344,10 @@ impl SceneEditor{
             let emission:HashMap<MaterialId,u8>=if self.hdr&&pbr.is_some(){
                 self.objects.iter().filter(|o|o.record.material.emission!=0).map(|o|(MaterialId(o.record.id),o.record.material.emission)).collect()
             }else{HashMap::new()};
-            let hdr=(self.hdr&&pbr.is_some()).then_some(HdrView{settings:self.hdr_settings,emission:&emission});
+            let sky=self.sky.then_some(SkyView{forward:q.rotate(Vec3::new(0.,0.,-1.)),
+                right:q.rotate(Vec3::new((0.45f32).tan()*16./9.,0.,0.)),
+                up:q.rotate(Vec3::new(0.,(0.45f32).tan(),0.))});
+            let hdr=(self.hdr&&pbr.is_some()).then_some(HdrView{settings:self.hdr_settings,emission:&emission,sky});
             match gpu.render(&self.assets,&self.draws,vp,(w,h),limits,self.lit,self.ambient,direction,pbr,hdr,self.background){
                 Ok(image)=>gpu_image=Some(image),
                 Err(e)=>{self.backend_notice=format!("GPU preview failed: {e}");}
@@ -390,6 +393,7 @@ impl SceneEditor{
                 if self.lit&&self.pbr&&ui.checkbox(&mut self.shadows,lang.text("Directional shadows")).changed(){self.dirty=true;}
                 if self.lit&&self.pbr&&ui.checkbox(&mut self.hdr,lang.text("HDR and post processing")).changed(){self.dirty=true;}
                 if self.lit&&self.pbr&&self.hdr{
+                    self.dirty|=ui.checkbox(&mut self.sky,lang.text("Procedural sky")).changed();
                     self.dirty|=ui.add(egui::Slider::new(&mut self.hdr_settings.exposure,-4.0..=4.).text(lang.text("Exposure (EV)"))).changed();
                     self.dirty|=ui.add(egui::Slider::new(&mut self.hdr_settings.environment,0.0..=4.).text(lang.text("Environment reflection"))).changed();
                     self.dirty|=ui.add(egui::Slider::new(&mut self.hdr_settings.bloom,0.0..=2.).text(lang.text("Bloom gain"))).changed();

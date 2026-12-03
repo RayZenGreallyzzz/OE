@@ -29,7 +29,15 @@ impl HdrSettings{
             &&(0.0..=2.).contains(&self.bloom)&&(0.0..=8.).contains(&self.threshold)
     }
 }
-pub struct HdrView<'a>{pub settings:HdrSettings,pub emission:&'a HashMap<MaterialId,u8>}
+/// Perspective sky rays: unit forward, right/up scaled by tan(half FOV).
+#[derive(Debug,Clone,Copy)]
+pub struct SkyView{pub forward:Vec3,pub right:Vec3,pub up:Vec3}
+impl SkyView{
+    fn valid(self)->bool{
+        [self.forward,self.right,self.up].iter().all(|v|[v.x,v.y,v.z].iter().all(|x|x.is_finite()&&x.abs()<=100.)&&v.dot(*v)>1e-8)
+    }
+}
+pub struct HdrView<'a>{pub settings:HdrSettings,pub emission:&'a HashMap<MaterialId,u8>,pub sky:Option<SkyView>}
 fn linear_channel(c:u8)->f64{
     let v=f64::from(c)/255.;if v<=0.04045{v/12.92}else{((v+0.055)/1.055).powf(2.4)}
 }
@@ -115,6 +123,7 @@ pub struct GraphicsResources {
     blend_pipeline:Option<wgpu::RenderPipeline>,
     color_layout:wgpu::BindGroupLayout,
     post_pipeline:Option<wgpu::RenderPipeline>,
+    sky_pipeline:Option<wgpu::RenderPipeline>,
     shadow_pipeline:wgpu::RenderPipeline,
     cutout:bool,
     meshes: HashMap<MeshId,ResidentMesh>,
@@ -239,7 +248,7 @@ impl Gpu {
         let mut textures=HashMap::new();
         meshes.try_reserve(mesh_ids.len()).map_err(transfer_backend)?;
         textures.try_reserve(texture_ids.len()).map_err(transfer_backend)?;
-        let (pipeline,blend_pipeline,color_layout,shadow_pipeline,post_pipeline)=self.transfer_scope(|| {
+        let (pipeline,blend_pipeline,color_layout,shadow_pipeline,post_pipeline,sky_pipeline)=self.transfer_scope(|| {
             use wgpu::{BufferUsages as B,TextureUsages as T};
             use wgpu::util::DeviceExt;
             let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -300,19 +309,28 @@ impl Gpu {
                 fragment:Some(wgpu::FragmentState{module:&shader,entry_point:"fs_shadow",targets:&[]}),
                 multiview:None,
             });
-            let post_pipeline=if hdr{
+            let (post_pipeline,sky_pipeline)=if hdr{
                 let shader=self.device.create_shader_module(wgpu::ShaderModuleDescriptor{
                     label:Some("oe HDR composite"),source:wgpu::ShaderSource::Wgsl(include_str!("hdr_post.wgsl").into()),
                 });
-                Some(self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
+                let post=self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
                     label:Some("oe HDR tone map"),layout:None,
                     vertex:wgpu::VertexState{module:&shader,entry_point:"vs_fullscreen",buffers:&[]},
                     primitive:Default::default(),depth_stencil:None,multisample:Default::default(),
                     fragment:Some(wgpu::FragmentState{module:&shader,entry_point:"fs_post",targets:&[
                         Some(wgpu::ColorTargetState{format:wgpu::TextureFormat::Rgba8Unorm,blend:None,write_mask:wgpu::ColorWrites::ALL})
                     ]}),multiview:None,
-                }))
-            }else{None};
+                });
+                let sky=self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
+                    label:Some("oe analytic sky"),layout:None,
+                    vertex:wgpu::VertexState{module:&shader,entry_point:"vs_fullscreen",buffers:&[]},
+                    primitive:Default::default(),depth_stencil:None,multisample:Default::default(),
+                    fragment:Some(wgpu::FragmentState{module:&shader,entry_point:"fs_sky",targets:&[
+                        Some(wgpu::ColorTargetState{format:wgpu::TextureFormat::Rgba16Float,blend:None,write_mask:wgpu::ColorWrites::ALL})
+                    ]}),multiview:None,
+                });
+                (Some(post),Some(sky))
+            }else{(None,None)};
             for id in mesh_ids {
                 let mesh=assets.mesh(id).expect("preflight mesh");
                 let mut vertices=Vec::<[f32;5]>::new();
@@ -346,9 +364,9 @@ impl Gpu {
             }
             self.queue.submit(std::iter::empty());
             self.device.poll(wgpu::Maintain::Wait);
-            Ok((pipeline,blend_pipeline,color_layout,shadow_pipeline,post_pipeline))
+            Ok((pipeline,blend_pipeline,color_layout,shadow_pipeline,post_pipeline,sky_pipeline))
         })?;
-        Ok(GraphicsResources {owner:self.owner.clone(),pipeline,blend_pipeline,color_layout,shadow_pipeline,post_pipeline,cutout,meshes,materials,textures,normal_maps,alpha_modes,bytes:resident,_reservation:reservation})
+        Ok(GraphicsResources {owner:self.owner.clone(),pipeline,blend_pipeline,color_layout,shadow_pipeline,post_pipeline,sky_pipeline,cutout,meshes,materials,textures,normal_maps,alpha_modes,bytes:resident,_reservation:reservation})
     }
 
     /// Compatibility API: prepares a temporary snapshot for one frame.
@@ -426,7 +444,7 @@ impl Gpu {
     pub fn render_to_target_hdr(&self,resources:&GraphicsResources,target:&mut FrameTarget,
         draws:&[Draw],vp:Mat4,clear:[u8;4],limits:RenderLimits,view:PbrView<'_>,hdr:HdrView<'_>)
         ->Result<(),TransferError>{
-        if ![view.eye.x,view.eye.y,view.eye.z].iter().all(|v|v.is_finite())||!hdr.settings.valid(){
+        if ![view.eye.x,view.eye.y,view.eye.z].iter().all(|v|v.is_finite())||!hdr.settings.valid()||hdr.sky.is_some_and(|s|!s.valid()){ 
             return Err(invalid("invalid HDR camera or settings"));
         }
         self.render_to_target_impl(resources,target,draws,vp,clear,limits,Some(view.light),Some(view),Some(hdr))
@@ -458,7 +476,8 @@ impl Gpu {
         let shadow_size=shadow.map_or(1,|(_,size)|size);
         if shadow_size>self.device.limits().max_texture_dimension_2d{return Err(TransferError::DeviceLimit);}
         let shadow_bytes=mul(mul(shadow_size as usize,shadow_size as usize)?,4)?;
-        let hdr_bytes=if hdr.is_some(){add(mul(mul(target.width as usize,target.height as usize)?,8)?,16)?}else{0};
+        let sky=hdr.as_ref().and_then(|h|h.sky);
+        let hdr_bytes=if hdr.is_some(){add(mul(mul(target.width as usize,target.height as usize)?,8)?,16+if sky.is_some(){64}else{0})?}else{0};
         let _working=self.budget.reserve(add(add(mul(draws.len(),DRAW_UNIFORM_BYTES)?,shadow_bytes)?,hdr_bytes)?).map_err(TransferError::Budget)?;
         target.valid=false;
         self.transfer_scope(||{
@@ -555,13 +574,30 @@ impl Gpu {
                     }
                 }
             }
+            if let (Some(s),Some(view),Some(pipeline))=(sky,&hdr_view,&resources.sky_pipeline){
+                let p=[s.forward.x,s.forward.y,s.forward.z,0.,s.right.x,s.right.y,s.right.z,0.,
+                    s.up.x,s.up.y,s.up.z,0.,target.width as f32,target.height as f32,0.,0.];
+                let uniform=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor{
+                    label:Some("oe sky rays"),contents:bytemuck::cast_slice(&p),usage:B::UNIFORM,
+                });
+                let bind=self.device.create_bind_group(&wgpu::BindGroupDescriptor{
+                    label:Some("oe sky bindings"),layout:&pipeline.get_bind_group_layout(0),
+                    entries:&[wgpu::BindGroupEntry{binding:2,resource:uniform.as_entire_binding()}],
+                });
+                let mut pass=enc.begin_render_pass(&wgpu::RenderPassDescriptor{
+                    label:Some("oe analytic sky pass"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{
+                        view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store},
+                    })],depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None,
+                });
+                pass.set_pipeline(pipeline);pass.set_bind_group(0,&bind,&[]);pass.draw(0..3,0..1);
+            }
             {
                 let [r,g,b,a] = if hdr.is_some(){[linear_channel(clear[0]),linear_channel(clear[1]),linear_channel(clear[2]),f64::from(clear[3])/255.]}else{clear.map(|x|x as f64/255.0)};
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label:Some("oe flat render"),
                     color_attachments:&[Some(wgpu::RenderPassColorAttachment {
                         view:hdr_view.as_ref().unwrap_or(&target.color_view),resolve_target:None,
-                        ops:wgpu::Operations {load:wgpu::LoadOp::Clear(wgpu::Color {r,g,b,a}),store:wgpu::StoreOp::Store},
+                        ops:wgpu::Operations {load:if sky.is_some(){wgpu::LoadOp::Load}else{wgpu::LoadOp::Clear(wgpu::Color {r,g,b,a})},store:wgpu::StoreOp::Store},
                     })],
                     depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment {
                         view:&target.depth_view,depth_ops:Some(wgpu::Operations {load:wgpu::LoadOp::Clear(1.0),store:wgpu::StoreOp::Discard}),

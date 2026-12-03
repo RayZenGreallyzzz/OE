@@ -81,6 +81,29 @@ mod tests{
         bytes.push(0);assert!(Project::decode(&bytes).is_err());
         let mut bad=p;bad.keys[0][0]=f32::NAN;assert!(bad.encode().is_err());
     }
+    #[test]fn real_scene_and_animation_file_roundtrip(){
+        use oe_core::{budget::Budget,playground::Playground};
+        use crate::timeline::Timeline;
+        use std::time::Duration;
+        let root=std::env::temp_dir().join(format!("oe-project-integration-{}",std::process::id()));
+        let _=fs::remove_dir_all(&root);
+        let budget=Budget::new(64*1024);
+        let mut scene=Playground::new().unwrap();
+        scene.set_contacts(0.72,true).unwrap();
+        scene.advance(Duration::from_millis(50),&budget).unwrap();
+        let timeline=Timeline::new(&budget);
+        let mut p=Project{scene:scene.snapshot(),keys:timeline.export_keys(),linear:false,looping:false};
+        p.keys[2][0]=2.5;
+        save(&root,3,&p).unwrap();
+        let read=load(&root,3).unwrap();
+        let rebuilt_scene=Playground::from_snapshot(read.scene).unwrap();
+        let rebuilt_timeline=Timeline::from_project(&read,&budget).unwrap();
+        assert_eq!(rebuilt_scene.snapshot(),p.scene);
+        assert_eq!(rebuilt_timeline.export_keys(),p.keys);
+        assert!(!rebuilt_timeline.linear()&&!rebuilt_timeline.looping());
+        drop(timeline);drop(rebuilt_timeline);assert_eq!(budget.used(),0);
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]fn slots_replace_and_invalid_save_preserves_file(){
         let root=std::env::temp_dir().join(format!("oe-project-test-{}",std::process::id()));
         let _=fs::remove_dir_all(&root);

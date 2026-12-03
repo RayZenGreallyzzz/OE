@@ -528,11 +528,11 @@ artwork, original dragon, ECO, main and existing editor unchanged.
 
 | Workspace | Current actual function | Next acceptance gate |
 |---|---|---|
-| Game | Bounded CPU physics scene, read-only inspector | Editable scene/project save/load; GPU viewport later |
+| Game | Bounded CPU physics scene, read-only inspector; V11 demo slots implemented, CI pending | General project model, editable scene and external resource persistence |
 | Hybrid | Same physics preview, no combined AI runtime | Real game/agent integration with explicit permissions |
 | Profiler | CPU preview times and logical budget | Measured process/GPU telemetry where supported |
 | Assets | Resident mesh/material previews in dock/mobile; central workspace placeholder | Registry, file picker, bounded background PNG/GLB import, visible errors |
-| Animation / Timeline | V10 integration committed: independent demo playback and five editable keys; CI pending | Verify V10 and upgrade, then project persistence and arbitrary key editing |
+| Animation / Timeline | V10 timeline and V11 local persistence committed; CI pending | Verify signed upgrade, arbitrary key editing and general project integration |
 | Materials | Inspector swatch only; workspace placeholder | Edit real material, preview and save |
 | Audio | Workspace placeholder | Stage 30 playback/mixer and asset integration |
 | AI | Placeholder; backend not connected | Safe model registry, real local backend, permissions/tools |
@@ -571,3 +571,38 @@ V10 0.1-inferno-animation source committed; CI/device QA not yet confirmed.
 Fixed-time demo keys only; no arbitrary key insertion/deletion, project
 persistence, skeletal animation or imported clips. Next: verify CI and
 signed update over V9, then project save/load and assets as planned.
+
+## Stage 29.3 / UI-02.12 — V11 local project persistence foundation
+
+V10 CI #602 (47096013904) not yet complete: at inspection Android core
+and Windows Rust 1.75 tests passed; Studio Android and Linux UI still
+queued. Permanent V9 installation reported by owner. No debug APK
+distributed as an upgrade; key file available in current local session,
+not in repository. V10/V11 signed upgrade still needs actual build/device QA.
+
+Added DemoSnapshot in core playground: stable ordered positions and
+velocities of 12 demo spheres, friction and arena flag, finite/range
+validation and reconstruction of a fresh scene. No serialized ECS handles.
+V11 Studio uses three local slots (project-1.oep through project-3.oep)
+in projects/ under app-private data on Android and user config on desktop.
+Versioned OEPROJ01 fixed 447-byte little-endian format, exact-size read,
+strict boolean/float bounds, FNV-1a corruption checksum (not authentication).
+Saves use a process-specific exclusive temp file, sync and rename;
+failed validation/write does not intentionally replace existing slot.
+A crash may leave an unused temporary file. No general project archive,
+arbitrary scene graph, external asset path, user scripts or format migration.
+Load constructs both validated scene and budgeted animation clip before
+swapping either; clears selection and pauses simulation, returns to Game.
+Saves current sphere positions/velocities, contact settings, five fixed
+animation key poses (XYZ position/scale, Z rotation), interpolation and
+looping. Does not save simulation clock, playback cursor, imported assets
+or project UI state. New demo, save, load with confirmation; EN/RU labels
+and status. No automatic save or external file picker. Three slots are
+private to installation; uninstall deletes them. UI still needs device QA.
+Added five tests covering core scene restoration, key reconstruction,
+codec corruption/truncation, slot replacement/failure and integrated
+real scene + animation file roundtrip. Android versionCode 11,
+0.1-inferno-projects, same package and certificate policy. No new
+dependencies or placeholder workspaces. New CI pending. Next verify
+V10/V11 and permanent-key update; then general project/resource model,
+import/export via platform file picker, Assets and editable inspector.

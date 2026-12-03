@@ -61,16 +61,34 @@ jobs:
       - name: Verify Android SDK
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if [ ! -f "$SDK_ROOT/platforms/android-35/android.jar" ]; then
+          if [ ! -f "$SDK_ROOT/platforms/android-35/android.jar" ] || [ ! -x "$SDK_ROOT/build-tools/35.0.0/apksigner" ]; then
             "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_ROOT" "platforms;android-35" "build-tools;35.0.0"
           fi
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
       - name: Assemble debug APK
         run: gradle :app:assembleDebug --no-daemon
-      - name: Upload test APK
+      - name: Sign APK with permanent Phoenix Studio key
+        env:
+          PHOENIX_STUDIO_KEYSTORE_B64: ${{ secrets.PHOENIX_STUDIO_KEYSTORE_B64 }}
+          PHOENIX_STUDIO_KEYSTORE_PASSWORD: ${{ secrets.PHOENIX_STUDIO_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PHOENIX_STUDIO_KEYSTORE_B64:-}" ] || [ -z "${PHOENIX_STUDIO_KEYSTORE_PASSWORD:-}" ]; then
+            echo "::error::Configure both permanent Studio signing secrets. Refusing to publish a randomly signed APK."
+            exit 1
+          fi
+          umask 077
+          ks="$(mktemp "$RUNNER_TEMP/phoenix-studio.XXXXXX.p12")"
+          trap 'rm -f "$ks"' EXIT
+          printf '%s' "$PHOENIX_STUDIO_KEYSTORE_B64" | base64 --decode > "$ks"
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$signer" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias phoenix-studio --ks-pass env:PHOENIX_STUDIO_KEYSTORE_PASSWORD --key-pass env:PHOENIX_STUDIO_KEYSTORE_PASSWORD --v1-signing-enabled false --v2-signing-enabled true --out app/build/outputs/apk/debug/Phoenix-Game-Studio-signed.apk app/build/outputs/apk/debug/app-debug.apk
+          "$signer" verify --verbose --print-certs app/build/outputs/apk/debug/Phoenix-Game-Studio-signed.apk | tee "$RUNNER_TEMP/phoenix-studio-cert.txt"
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 6c8731c6e0836dcca501bfd8e166f1a28395e85327f9687f2fa3292ed7f8097b' "$RUNNER_TEMP/phoenix-studio-cert.txt"
+      - name: Upload permanently signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: Phoenix-Game-Studio-v0.5.7-debug
-          path: phoenix-game-studio/app/build/outputs/apk/debug/app-debug.apk
+          name: Phoenix-Game-Studio-v0.5.7-signed
+          path: phoenix-game-studio/app/build/outputs/apk/debug/Phoenix-Game-Studio-signed.apk
           if-no-files-found: error
           retention-days: 30

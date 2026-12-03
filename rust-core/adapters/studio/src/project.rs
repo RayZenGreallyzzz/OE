@@ -53,13 +53,15 @@ pub fn slot_path(root:&Path,slot:usize)->io::Result<PathBuf>{
     Ok(root.join(format!("project-{slot}.oep")))
 }
 pub fn save(root:&Path,slot:usize,p:&Project)->io::Result<()>{
-    let bytes=p.encode()?;
+    write_slot(root,slot,&p.encode()?)
+}
+fn write_slot(root:&Path,slot:usize,bytes:&[u8])->io::Result<()>{
     let path=slot_path(root,slot)?;
     fs::create_dir_all(root)?;
     let temp=path.with_extension(format!("{}.tmp",std::process::id()));
     // Single Studio writer; never overwrite another writer's temp file.
     let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
-    let result=(||{f.write_all(&bytes)?;f.sync_all()?;drop(f);fs::rename(&temp,&path)})();
+    let result=(||{f.write_all(bytes)?;f.sync_all()?;drop(f);fs::rename(&temp,&path)})();
     if result.is_err(){let _=fs::remove_file(&temp);}
     result
 }
@@ -68,11 +70,69 @@ pub fn load(root:&Path,slot:usize)->io::Result<Project>{
     fs::File::open(slot_path(root,slot)?)?.take((SIZE+1) as u64).read_to_end(&mut bytes)?;
     Project::decode(&bytes)
 }
+// V2 wraps the V1 payload and editable scene records in one atomic file.
+use crate::scene_editor::{Record,MAX_OBJECTS};
+const MAGIC2:&[u8;8]=b"OEPROJ02";
+const MAX_FULL:usize=8+SIZE+1+4+MAX_OBJECTS*(8+2+240+28)+4;
+pub fn save_full(root:&Path,slot:usize,p:&Project,editable:bool,records:&[Record])->io::Result<()>{
+    if records.len()>MAX_OBJECTS{return Err(invalid());}
+    let mut ids=std::collections::BTreeSet::new();
+    let mut b=Vec::new();b.extend(MAGIC2);b.extend(p.encode()?);b.push(editable as u8);
+    b.extend((records.len() as u32).to_le_bytes());
+    for r in records{
+        if !r.valid()||!ids.insert(r.id){return Err(invalid());}
+        b.extend(r.id.to_le_bytes());b.extend((r.source.len() as u16).to_le_bytes());b.extend(r.source.as_bytes());
+        for x in r.position.into_iter().chain([r.yaw]).chain(r.scale){b.extend(x.to_le_bytes());}
+    }
+    let sum=checksum(&b);b.extend(sum.to_le_bytes());write_slot(root,slot,&b)
+}
+fn take<'a>(b:&mut &'a [u8],n:usize)->io::Result<&'a [u8]>{
+    if b.len()<n{return Err(invalid());}
+    let (head,tail)=b.split_at(n);*b=tail;Ok(head)
+}
+pub fn load_full(root:&Path,slot:usize)->io::Result<(Project,bool,Vec<Record>)>{
+    let mut bytes=Vec::new();
+    fs::File::open(slot_path(root,slot)?)?.take((MAX_FULL+1) as u64).read_to_end(&mut bytes)?;
+    if bytes.starts_with(MAGIC){return Ok((Project::decode(&bytes)?,false,Vec::new()));}
+    if bytes.len()>MAX_FULL||bytes.len()<8+SIZE+1+4+4||!bytes.starts_with(MAGIC2){return Err(invalid());}
+    let end=bytes.len()-4;
+    if checksum(&bytes[..end])!=u32::from_le_bytes(bytes[end..].try_into().unwrap()){return Err(invalid());}
+    let mut b=&bytes[8..end];
+    let p=Project::decode(take(&mut b,SIZE)?)?;
+    let mode=take(&mut b,1)?[0];if mode>1{return Err(invalid());}
+    let count=u32::from_le_bytes(take(&mut b,4)?.try_into().unwrap()) as usize;
+    if count>MAX_OBJECTS{return Err(invalid());}
+    let mut records=Vec::new();records.try_reserve_exact(count).map_err(|_|invalid())?;
+    let mut ids=std::collections::BTreeSet::new();
+    for _ in 0..count{
+        let id=u64::from_le_bytes(take(&mut b,8)?.try_into().unwrap());
+        let len=u16::from_le_bytes(take(&mut b,2)?.try_into().unwrap()) as usize;
+        if len>240{return Err(invalid());}
+        let source=std::str::from_utf8(take(&mut b,len)?).map_err(|_|invalid())?.to_owned();
+        let mut values=[0f32;7];for x in &mut values{*x=f32::from_le_bytes(take(&mut b,4)?.try_into().unwrap());}
+        let r=Record{id,source,position:[values[0],values[1],values[2]],yaw:values[3],scale:[values[4],values[5],values[6]]};
+        if !r.valid()||!ids.insert(id){return Err(invalid());}records.push(r);
+    }
+    if !b.is_empty(){return Err(invalid());}Ok((p,mode==1,records))
+}
 #[cfg(test)]
 mod tests{
     use super::*;
     fn demo()->Project{Project{scene:oe_core::playground::Playground::new().unwrap().snapshot(),
         keys:[[0.,1.,0.,0.5,0.5,0.5,0.];5],linear:true,looping:false}}
+    #[test]fn v2_scene_roundtrip_and_legacy_compatibility(){
+        let root=std::env::temp_dir().join(format!("oe-project-v2-{}",std::process::id()));
+        let _=fs::remove_dir_all(&root);
+        let p=demo();save(&root,1,&p).unwrap();assert_eq!(load_full(&root,1).unwrap(),(p,false,Vec::new()));
+        let r=Record{id:99,source:"asset.glb".into(),position:[1.,2.,3.],yaw:0.5,scale:[1.,2.,3.]};
+        save_full(&root,1,&p,true,&[r.clone()]).unwrap();
+        assert_eq!(load_full(&root,1).unwrap(),(p,true,vec![r.clone()]));
+        assert!(save_full(&root,1,&p,true,&[r.clone(),r.clone()]).is_err());
+        assert_eq!(load_full(&root,1).unwrap(),(p,true,vec![r]));
+        let path=slot_path(&root,1).unwrap();let mut bytes=fs::read(&path).unwrap();bytes[20]^=1;
+        fs::write(&path,bytes).unwrap();assert!(load_full(&root,1).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]fn codec_roundtrip_and_corruption(){
         let p=demo();let mut bytes=p.encode().unwrap();assert_eq!(bytes.len(),SIZE);
         assert_eq!(Project::decode(&bytes).unwrap(),p);

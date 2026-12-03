@@ -169,9 +169,20 @@ mod tests{
     }
     #[test]fn large_input_uses_available_budget_not_four_mib(){
         let root=std::env::temp_dir().join(format!("oe-large-import-{}",std::process::id()));
-        let f=fs::File::create(&root).unwrap();f.set_len(5*1024*1024).unwrap();drop(f);
-        let b=Budget::new(8*1024*1024);
-        let err=read_asset(&root,&b).err().unwrap();assert!(err.contains("Unsupported format"));assert_eq!(b.used(),0);
+        // A valid GLB with a large, whitespace-padded JSON chunk, not just
+        // an unsupported file passing the old input-size gate.
+        let mut bytes=glb_fixture();
+        let json_len=u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let pad=5*1024*1024;
+        bytes.splice(20+json_len..20+json_len,std::iter::repeat(b' ').take(pad));
+        let len=bytes.len() as u32;
+        bytes[8..12].copy_from_slice(&len.to_le_bytes());
+        bytes[12..16].copy_from_slice(&((json_len+pad) as u32).to_le_bytes());
+        fs::write(&root,&bytes).unwrap();
+        let b=Budget::new(MEMORY);
+        let result=read_asset(&root,&b).unwrap();
+        assert!(matches!(&result,Asset::Mesh(m) if m.indices()==[0,1,2]));
+        drop(result);assert_eq!(b.used(),0);
         let b=Budget::new(1024);
         assert!(read_asset(&root,&b).err().unwrap().contains("Insufficient import memory"));assert_eq!(b.used(),0);
         fs::remove_file(root).unwrap();

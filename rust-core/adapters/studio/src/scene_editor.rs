@@ -357,6 +357,46 @@ mod tests{
         scene.remove().unwrap();scene.selected=Some(records[0].id);scene.remove().unwrap();
         drop(restored);assert_eq!(budget.used(),0);
     }
+    #[test]fn materials_are_independent_and_png_is_shared_and_restored(){
+        let root=std::env::temp_dir().join(format!("oe-material-scene-{}",std::process::id()));
+        let _=std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        const PNG:&[u8]=&[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,6,0,0,0,31,21,196,137,0,0,0,13,73,68,65,84,120,156,99,120,61,81,227,63,0,6,179,2,164,103,21,220,18,0,0,0,0,73,69,78,68,174,66,96,130];
+        std::fs::write(root.join("stone.png"),PNG).unwrap();
+        let budget=Budget::new(64*1024*1024);
+        let image=crate::imports::load_image(&root.join("stone.png"),&budget).unwrap();
+        let mut scene=SceneEditor::new(budget.clone());
+        scene.add("cube",None).unwrap();
+        let first=scene.selected.unwrap();
+        scene.assign_texture("stone.png",&image).unwrap();
+        scene.apply_material(MaterialSpec{tint:Some([255;4]),texture:Some("stone.png".into())},None).unwrap();
+        let frame=scene.test_frame();
+        assert!(frame.rgba().chunks_exact(4).any(|p|p==image.rgba()));
+        drop(frame);
+        let used=budget.used();
+        scene.duplicate().unwrap();
+        let second=scene.selected.unwrap();
+        assert_eq!(budget.used(),used);
+        assert_eq!(scene.textures.len(),1);
+        scene.apply_material(MaterialSpec{tint:Some([10,20,30,255]),texture:Some("stone.png".into())},None).unwrap();
+        assert_eq!(scene.assets.material(MaterialId(first)).unwrap().color,[255;4]);
+        assert_eq!(scene.assets.material(MaterialId(second)).unwrap().color,[10,20,30,255]);
+        let records=scene.records();
+        let restored=SceneEditor::restore(&records,Some(&root),budget.clone()).unwrap();
+        assert_eq!(restored.records(),records);
+        assert_eq!(restored.textures.len(),1);
+        let before=scene.records();
+        assert!(scene.apply_material(MaterialSpec{tint:None,texture:Some("missing.png".into())},None).is_err());
+        assert_eq!(scene.records(),before);
+        assert!(scene.assign_texture("../escape.png",&image).is_err());
+        scene.apply_material(MaterialSpec::default(),None).unwrap();
+        assert_eq!(scene.textures.len(),1);
+        scene.selected=Some(first);scene.remove().unwrap();
+        assert!(scene.textures.is_empty());
+        scene.selected=Some(second);scene.remove().unwrap();
+        drop(restored);drop(scene);drop(image);assert_eq!(budget.used(),0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]fn reject_path_and_missing_asset(){
         let b=Budget::new(4096);let mut s=SceneEditor::new(b.clone());
         assert!(s.add("../test.glb",None).is_err());assert!(s.add("missing.glb",None).is_err());

@@ -842,3 +842,40 @@ or distribute debug APK as upgrade. Use original key or configured CI
 secrets when available. Next: verify V16 and real user resource workflow;
 then editable materials, texture assignment and animation of project
 objects before expanding formats. XR requirements preserved.
+
+## Owner feedback — provider-neutral AI and rendering quality
+
+AI integration is a mandatory provider-neutral extension architecture, not
+an OpenAI-only client. Requirements (not implemented yet):
+- [ ] AI-01: common request/result, streaming, cancellation, timeout,
+  capability discovery and model selection contracts; mock tests.
+- [ ] AI-02: configurable base URL, model, authentication, OpenAI-compatible
+  adapter, distinct Gemini/Anthropic protocol adapters, DeepSeek/OpenRouter,
+  Ollama/LM Studio and local/remote self-hosted endpoints. Provider capabilities
+  vary; never promise arbitrary protocol compatibility without an adapter.
+- [ ] AI-03: user-defined adapter configuration for endpoint, headers,
+  request/response mappings and streaming dialect; validate schemas, explicit
+  network permission, HTTPS by default, opt-in private/local endpoints,
+  isolate credentials per provider, no secret forwarding on redirects.
+- [ ] AI-04: provider connection test, chat/model selection, image/audio/tool
+  capability flags, bounded history, explicit consent for project data,
+  tool actions and cost-bearing requests. Store credentials in platform
+  secure storage, never project files/logs; no hardcoded API keys.
+- [ ] AI-05: local inference adapters and hybrid game/agent/XR integration
+  after provider contracts and editor tools are verified.
+
+Owner reports sphere image quality degraded relative to the earlier rotating
+cube. Current Studio physics viewport uses CPU unlit rasterization at
+256x144 ECO or 384x216 Balanced, not the earlier GPU demo path. Added High
+640x360 and Ultra 960x540 options; Balanced now default on all hosts,
+ECO still selectable. Editable scene uses same selected resolution; timeline
+already shares physics framebuffer. Preview-only logical budget raised to
+24 MiB for transactional resolution switches; no eager allocation of budget.
+High/Ultra preview intervals 80/100 ms, not measured FPS guarantees.
+This is a clarity improvement only, no lighting/MSAA or GPU acceleration
+claim. Source changes require CI and physical verification. Prioritize
+GPU scene viewport using existing native renderer, correct lighting/normals,
+depth, texture sampling, alpha, antialiasing and adjustable render scale.
+Compare actual cube/sphere/sprite captures and measured frame pacing before
+claiming quality parity. Keep CPU reference as fallback, user-selectable
+quality separate from runtime capabilities. No fixed device model restriction.

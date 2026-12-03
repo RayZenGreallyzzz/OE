@@ -62,6 +62,11 @@ impl Language{
             "Logical core memory only; excludes OS and GPU allocations."=>"Только учтённая память ядра; без памяти ОС и GPU.",
             "Mesh"=>"Меш (модель)","Triangles"=>"треуг.","Material"=>"Материал",
             "Preview suspended"=>"Превью приостановлено",
+            "Contact friction"=>"Трение контактов","Arena bounds (6 × 6)"=>"Границы арены (6 × 6)",
+            "Logical walls; no wall meshes."=>"Невидимые физические стены.",
+            "Kick selected sphere"=>"Толкнуть выбранную сферу","Impulse rejected (speed limit)"=>"Импульс отклонён (лимит скорости)",
+            "Last simulation batch"=>"Последний пакет шагов","Floor contacts"=>"Контакты с полом","Wall contacts"=>"Контакты со стенами",
+            "Sphere contact visits"=>"Обработки контактов сфер",
             _=>en,
         }
     }

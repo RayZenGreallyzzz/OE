@@ -85,6 +85,7 @@ impl Language{
             "Clear imported assets"=>"Очистить импортированные ресурсы","Imported"=>"Импортировано","Failed"=>"Ошибок","Queued"=>"В очереди",
             "Importing"=>"Импорт","Session assets only; project references and model viewport pending."=>"Ресурсы текущего сеанса; сохранение в проекте и просмотр модели в разработке.",
             "Open resource manager"=>"Открыть менеджер ресурсов",
+            "Cancelled waiting files"=>"Отменено ожидающих файлов",
             _=>en,
         }
     }

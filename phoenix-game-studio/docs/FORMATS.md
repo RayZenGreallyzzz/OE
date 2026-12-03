@@ -36,3 +36,6 @@ project.json version=5; world.version=3 при наличии details (инач�
 
 ## v0.5.6
 ZIP v5 и контрольная точка v5 содержат необязательный playerPrefs={canvasPreset,animationSpeed:{idle,walk,run,attack,other}}. Допустимые пресеты auto/compact/square/wide/portrait; скорости 0.1–3, отсутствующие или неверные значения нормализуются к 1, старые проекты используют авто. Не путать с размером мира или физической скоростью героя. Структура чанков не меняется.
+
+## v0.5.8
+Необязательные поля arenaPrefs: enemyEnabled (bool, default true), enemyHp (10–100000, default 100), enemyAttack (0–10000, default 12), enemyDefense (0–10000, default 8). ZIP v5 и локальный checkpoint сохраняют настройки, но не временный тестовый инвентарь и бой. Старые проекты нормализуются.

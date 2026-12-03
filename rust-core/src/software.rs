@@ -55,7 +55,8 @@ impl Frame{
                     let v=mesh.vertices()[indices[i] as usize];
                     Clip{p:m.transform([v.position.x,v.position.y,v.position.z,1.]),uv:v.uv}
                 });
-                let polygon=clip_triangle(input);
+                let (polygon,count)=clip_triangle(input);
+                let polygon=&polygon[..count];
                 for i in 1..polygon.len().saturating_sub(1){
                     let Some(a)=self.screen(polygon[0]) else{continue;};
                     let Some(b)=self.screen(polygon[i]) else{continue;};
@@ -109,33 +110,49 @@ fn distance(v:Clip,plane:usize)->f32{
     let [x,y,z,w]=v.p;
     match plane{0=>x+w,1=>w-x,2=>y+w,3=>w-y,4=>z,5=>w-z,_=>w-1e-6}
 }
-fn clip_triangle(input:[Clip;3])->Vec<Clip>{
-    if input.iter().any(|v|!v.p.iter().all(|x|x.is_finite())){return Vec::new();}
-    let mut polygon=Vec::with_capacity(12);polygon.extend(input);
-    let mut next=Vec::with_capacity(12);
+// A convex triangle gains at most one vertex per clipping plane.
+// Fixed stack storage avoids two heap allocations per submitted triangle.
+fn clip_triangle(input:[Clip;3])->([Clip;12],usize){
+    let mut polygon=[input[0];12];
+    let mut next=polygon;
+    if input.iter().any(|v|!v.p.iter().all(|x|x.is_finite())){return (polygon,0);}
+    polygon[..3].copy_from_slice(&input);
+    let mut count=3;
     for plane in 0..7{
-        next.clear();
-        let Some(mut prev)=polygon.last().copied()else{break;};
-        let mut pd=distance(prev,plane);
-        for &curr in &polygon{
+        if count==0{break;}
+        let mut len=0;
+        let mut prev=polygon[count-1];let mut pd=distance(prev,plane);
+        for &curr in &polygon[..count]{
             let cd=distance(curr,plane);
             if (pd>=0.)!=(cd>=0.){
                 let t=pd/(pd-cd);
-                next.push(Clip{p:std::array::from_fn(|i|prev.p[i]+(curr.p[i]-prev.p[i])*t),
-                    uv:prev.uv+(curr.uv-prev.uv)*t});
+                if len>=next.len(){return (polygon,0);}
+                next[len]=Clip{p:std::array::from_fn(|i|prev.p[i]+(curr.p[i]-prev.p[i])*t),
+                    uv:prev.uv+(curr.uv-prev.uv)*t};len+=1;
             }
-            if cd>=0.{next.push(curr);}
+            if cd>=0.{
+                if len>=next.len(){return (polygon,0);}
+                next[len]=curr;len+=1;
+            }
             prev=curr;pd=cd;
         }
-        std::mem::swap(&mut polygon,&mut next);
+        std::mem::swap(&mut polygon,&mut next);count=len;
     }
-    polygon
+    (polygon,count)
 }
 
 #[cfg(test)]
 mod cutout_tests{
     use super::*;
     use crate::{assets::{quad,Material,TextureId},render::{MeshId,MaterialId},math::{Transform,Vec3},ecs::World};
+    #[test]
+    fn clipped_triangle_uses_bounded_polygon(){
+        let v=|x,y,z|Clip{p:[x,y,z,1.],uv:Vec2::new(0.,0.)};
+        let (poly,n)=clip_triangle([v(-2.,-0.2,0.5),v(0.5,-0.2,0.5),v(0.,0.8,0.5)]);
+        assert_eq!(n,4);
+        assert!(poly[..n].iter().all(|p|p.p[0]>=-1.00001));
+        assert_eq!(clip_triangle([v(2.,0.,0.5),v(3.,0.5,0.5),v(4.,-0.5,0.5)]).1,0);
+    }
     #[test]
     fn transparent_pixels_do_not_write_depth_or_color(){
         let budget=Budget::new(1024*1024);

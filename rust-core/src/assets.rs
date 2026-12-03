@@ -48,14 +48,14 @@ impl Texture{
 }
 pub struct Assets{
     budget:Budget,limit:usize,meshes:HashMap<MeshId,Mesh>,
-    textures:HashMap<TextureId,Texture>,materials:HashMap<MaterialId,Material>,
+    textures:HashMap<TextureId,Texture>,materials:HashMap<MaterialId,Material>,normal_maps:HashMap<MaterialId,TextureId>,
 }
 fn copied<T:Copy>(source:&[T])->Result<Vec<T>,AssetError>{
     let mut v=Vec::new();v.try_reserve_exact(source.len()).map_err(|_|AssetError::Allocation)?;
     v.extend_from_slice(source);Ok(v)
 }
 impl Assets{
-    pub fn new(budget:Budget,max_assets:usize)->Self{Self{budget,limit:max_assets,meshes:HashMap::new(),textures:HashMap::new(),materials:HashMap::new()}}
+    pub fn new(budget:Budget,max_assets:usize)->Self{Self{budget,limit:max_assets,meshes:HashMap::new(),textures:HashMap::new(),materials:HashMap::new(),normal_maps:HashMap::new()}}
     pub fn len(&self)->usize{self.meshes.len()+self.textures.len()+self.materials.len()}
     pub fn is_empty(&self)->bool{self.len()==0}
     fn capacity(&self)->Result<(),AssetError>{if self.len()>=self.limit{Err(AssetError::Capacity)}else{Ok(())}}
@@ -102,9 +102,17 @@ impl Assets{
     pub fn texture(&self,id:TextureId)->Option<&Texture>{self.textures.get(&id)}
     pub fn material(&self,id:MaterialId)->Option<&Material>{self.materials.get(&id)}
     pub fn remove_mesh(&mut self,id:MeshId)->bool{self.meshes.remove(&id).is_some()}
-    pub fn remove_material(&mut self,id:MaterialId)->bool{self.materials.remove(&id).is_some()}
+    /// Optional linear RGB tangent-space normal texture for a material.
+    /// References are validated and participate in texture lifetime.
+    pub fn set_normal_map(&mut self,id:MaterialId,texture:Option<TextureId>)->Result<(),AssetError>{
+        if !self.materials.contains_key(&id)||texture.is_some_and(|t|!self.textures.contains_key(&t)){return Err(AssetError::Invalid);}
+        if let Some(t)=texture{self.normal_maps.insert(id,t);}else{self.normal_maps.remove(&id);}
+        Ok(())
+    }
+    pub fn normal_map(&self,id:MaterialId)->Option<TextureId>{self.normal_maps.get(&id).copied()}
+    pub fn remove_material(&mut self,id:MaterialId)->bool{self.normal_maps.remove(&id);self.materials.remove(&id).is_some()}
     pub fn remove_texture(&mut self,id:TextureId)->Result<bool,AssetError>{
-        if self.materials.values().any(|m|m.texture==Some(id)){return Err(AssetError::InUse);}
+        if self.materials.values().any(|m|m.texture==Some(id))||self.normal_maps.values().any(|t|*t==id){return Err(AssetError::InUse);}
         Ok(self.textures.remove(&id).is_some())
     }
 }
@@ -164,5 +172,20 @@ mod bounds_tests{
             assert!(!b.visible(Transform{translation:t,..Transform::default()}.matrix()));
         }
         assert!(b.visible(Transform{translation:Vec3::new(1.2,0.,0.),..Transform::default()}.matrix()));
+    }
+}
+
+#[cfg(test)]
+mod normal_map_tests{
+    use super::*;
+    #[test]fn normal_map_reference_lifetime(){
+        let b=Budget::new(64);let mut a=Assets::new(b.clone(),3);
+        a.add_material(MaterialId(1),Material{color:[255;4],texture:None}).unwrap();
+        assert_eq!(a.set_normal_map(MaterialId(1),Some(TextureId(1))),Err(AssetError::Invalid));
+        a.add_texture(TextureId(1),1,1,&[128,128,255,255]).unwrap();
+        a.set_normal_map(MaterialId(1),Some(TextureId(1))).unwrap();
+        assert_eq!(a.remove_texture(TextureId(1)),Err(AssetError::InUse));
+        a.remove_material(MaterialId(1));assert_eq!(a.remove_texture(TextureId(1)),Ok(true));
+        assert_eq!(b.used(),0);
     }
 }

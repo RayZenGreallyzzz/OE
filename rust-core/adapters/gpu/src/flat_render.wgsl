@@ -10,6 +10,7 @@ struct DrawParams {
 @group(0) @binding(0) var<uniform> params: DrawParams;
 @group(0) @binding(1) var tex: texture_2d<f32>;
 @group(0) @binding(2) var shadow_depth: texture_depth_2d;
+@group(0) @binding(3) var normal_tex: texture_2d<f32>;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -79,7 +80,28 @@ fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
     // Screen Y increases downwards. Reverse the cross product to obtain
     // a geometric normal facing the viewer, including for back faces.
     // Derivatives are evaluated unconditionally for uniform control flow.
-    let n = cross(dpdy(fragment.world), dpdx(fragment.world));
+    let dx=dpdx(fragment.world);
+    let dy=dpdy(fragment.world);
+    let du=dpdx(fragment.uv);
+    let dv=dpdy(fragment.uv);
+    let n = cross(dy,dx);
+    var mapped=safe_normal(n);
+    let det=du.x*dv.y-du.y*dv.x;
+    if params.eye.w>0.5 && abs(det)>1e-12 && dot(n,n)>1e-30 {
+        let tangent=(dx*dv.y-dy*du.y)/det;
+        let bitangent=(dy*du.x-dx*dv.x)/det;
+        let t=safe_normal(tangent-mapped*dot(mapped,tangent));
+        let b0=cross(mapped,t);
+        let b=b0*select(-1.0,1.0,dot(b0,bitangent)>=0.0);
+        let dims=textureDimensions(normal_tex,0);
+        let xy=vec2<i32>(floor(clamp(fragment.uv,vec2<f32>(0.0),vec2<f32>(1.0))
+            *vec2<f32>(dims-vec2<u32>(1u))+vec2<f32>(0.5)));
+        let local=textureLoad(normal_tex,xy,0).rgb*2.0-vec3<f32>(1.0);
+        let candidate=t*local.x+b*local.y+mapped*local.z;
+        if dot(t,t)>0.5 && dot(candidate,candidate)>1e-8 {
+            mapped=safe_normal(candidate);
+        }
+    }
     let len2 = dot(n,n);
     var diffuse = 0.0;
     if len2 > 1e-30 && len2 < 1e30 {
@@ -90,7 +112,7 @@ fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
     // discard after derivative evaluation and write opaque surviving pixels.
     if rgba.a < 128u { discard; }
     if params.pbr.z > 0.5 {
-        return vec4<f32>(shade_pbr(base.rgb,safe_normal(n),fragment.world,shadow_visibility(fragment.light_clip)),1.0);
+        return vec4<f32>(shade_pbr(base.rgb,mapped,fragment.world,shadow_visibility(fragment.light_clip)),1.0);
     }
     return vec4<f32>(base.rgb * shade,1.0);
 }

@@ -137,8 +137,8 @@ fn main()->std::io::Result<()>{
     assert!(gpu.read_target(&target).is_err());
     assert_eq!(target.resident_bytes(),(W*H*8) as usize);
     let baseline=budget.used();
-    // Only uniform payload space remains: rendering can succeed without readback.
-    let hold=budget.reserve(budget.available()-DRAW_UNIFORM_BYTES).unwrap();
+    // Uniform payload and 1x1 dummy shadow depth remain; no readback space.
+    let hold=budget.reserve(budget.available()-DRAW_UNIFORM_BYTES-4).unwrap();
     gpu.render_to_target(&resources,&mut target,&draws,vp,CLEAR,limits).unwrap();
     assert!(target.has_frame());
     assert!(gpu.read_target(&target).is_err());

@@ -60,6 +60,8 @@ impl Language{
             "Last 64 preview updates; CPU work, not GPU or display FPS."=>"Последние 64 обновления превью: время CPU, не GPU и не FPS экрана.",
             "No preview measurements yet."=>"Замеров превью пока нет.","Resource budget"=>"Бюджет ресурсов",
             "Logical core memory only; excludes OS and GPU allocations."=>"Только учтённая память ядра; без памяти ОС и GPU.",
+            "Mesh"=>"Меш (модель)","Triangles"=>"треуг.","Material"=>"Материал",
+            "Preview suspended"=>"Превью приостановлено",
             _=>en,
         }
     }

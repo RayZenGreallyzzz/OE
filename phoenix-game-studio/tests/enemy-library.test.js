@@ -1,0 +1,10 @@
+'use strict';
+require('../app/src/main/assets/arena.js');
+const assert=require('node:assert/strict'),A=PhoenixArena;
+const old=A.prefs({enemyHp:123,enemyName:'Старый',enemySpawns:[{x:1,y:2}]});assert.equal(old.enemyTemplates.normal.enemyHp,123);assert.equal(old.enemyTemplates.normal.enemyName,'Старый');assert.equal(old.enemySpawns[0].type,'normal');assert.equal(old.enemyTemplates.elite.enemyHp,280);
+const cfg=A.prefs({...old,enemyType:'boss',enemyTemplates:{...old.enemyTemplates,boss:{enemyHp:500,enemyName:'Дракон',enemySize:180,enemyYaw:90,enemyMirror:true,enemyAttack:0}},enemySpawns:[{x:1,y:0,type:'normal'},{x:2,y:0,type:'elite'},{x:3,y:0,type:'boss'},{x:4,y:0,type:'__proto__'}]});
+assert.equal(cfg.enemyHp,500);assert.equal(cfg.enemyTemplates.normal.enemyHp,123);assert.equal(cfg.enemyTemplates.boss.enemyName,'Дракон');assert.equal(cfg.enemySpawns[3].type,'normal');
+const copy=A.prefs(JSON.parse(JSON.stringify(cfg)));assert.equal(copy.enemyType,'boss');assert.equal(copy.enemyTemplates.boss.enemySize,180);assert.equal(copy.enemyTemplates.boss.enemyMirror,true);
+const p=A.create(cfg);A.placeEnemies(p,cfg.enemySpawns,cfg);assert.equal(p.enemies.length,4);assert.equal(p.enemies[0].hp,123);assert.equal(p.enemies[1].hp,280);assert.equal(p.enemies[2].hp,500);assert.equal(p.enemies[2].size,180);assert.equal(p.enemies[2].yawOffset,90);assert.equal(p.enemies[2].mirror,true);assert.equal(p.enemies[2].name,'Дракон');
+A.placeEnemy(p,{x:2,y:0},cfg);assert.equal(p.enemies[0].type,'boss');const env={cellMeters:1,clear:()=>true,chase:(m,t,n)=>{m.x-=n},facing:()=>270,enemySpawn:()=>null};A.advance(p,{x:0,y:0},env,.1,()=>.99);assert.equal(p.enemies[0].yaw,270);assert.equal(p.enemies[0].action,'walk');assert.equal(A.template({enemySize:999,enemyYaw:-1,enemyMirror:1}).enemySize,240);assert.equal(A.template({enemyYaw:-1}).enemyYaw,0);
+console.log('Enemy library tests passed');

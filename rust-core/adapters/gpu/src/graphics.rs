@@ -2,13 +2,21 @@
 //! Synchronous resident snapshots and optional directional diffuse lighting.
 use super::{Gpu, transfer_backend};
 use oe_core::{assets::{Assets,Material,TextureId}, budget::Reservation, device_buffer::TransferError,
-    math::Mat4, lighting::DirectionalLight, render::{Draw,MeshId,MaterialId}};
+    math::{Mat4,Vec3}, lighting::DirectionalLight, render::{Draw,MeshId,MaterialId}};
 use std::{collections::{HashMap,HashSet},sync::{mpsc,Arc}};
 
 #[derive(Debug, Clone, Copy)]
 pub struct RenderLimits { pub max_draws: usize, pub max_triangles: usize }
 /// Uniform bytes per draw, including model and lighting parameters.
-pub const DRAW_UNIFORM_BYTES:usize=160;
+pub const DRAW_UNIFORM_BYTES:usize=192;
+/// Quantized metallic/roughness values (0..255).
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct PbrSurface{pub metallic:u8,pub roughness:u8}
+impl Default for PbrSurface{fn default()->Self{Self{metallic:0,roughness:128}}}
+pub struct PbrView<'a>{
+    pub eye:Vec3,pub light:DirectionalLight,
+    pub surfaces:&'a HashMap<MaterialId,PbrSurface>,
+}
 impl Default for RenderLimits {
     fn default() -> Self { Self { max_draws: 256, max_triangles: 100_000 } }
 }
@@ -279,6 +287,22 @@ impl Gpu {
     pub fn render_to_target_lit(&self,resources:&GraphicsResources,target:&mut FrameTarget,
         draws:&[Draw],vp:Mat4,clear:[u8;4],limits:RenderLimits,light:Option<DirectionalLight>)
         ->Result<(),TransferError>{
+        self.render_to_target_impl(resources,target,draws,vp,clear,limits,light,None)
+    }
+
+    /// Single directional-light metallic/roughness BRDF with geometric normals.
+    pub fn render_to_target_pbr(&self,resources:&GraphicsResources,target:&mut FrameTarget,
+        draws:&[Draw],vp:Mat4,clear:[u8;4],limits:RenderLimits,view:PbrView<'_>)
+        ->Result<(),TransferError>{
+        if ![view.eye.x,view.eye.y,view.eye.z].iter().all(|v|v.is_finite()){
+            return Err(invalid("invalid PBR camera position"));
+        }
+        self.render_to_target_impl(resources,target,draws,vp,clear,limits,Some(view.light),Some(view))
+    }
+
+    fn render_to_target_impl(&self,resources:&GraphicsResources,target:&mut FrameTarget,
+        draws:&[Draw],vp:Mat4,clear:[u8;4],limits:RenderLimits,light:Option<DirectionalLight>,pbr:Option<PbrView<'_>>)
+        ->Result<(),TransferError>{
         if !Arc::ptr_eq(&self.owner,&resources.owner)||!Arc::ptr_eq(&self.owner,&target.owner){
             return Err(TransferError::ForeignBuffer);
         }
@@ -307,7 +331,7 @@ impl Gpu {
                 let mesh=resources.meshes.get(&draw.mesh).expect("preflight mesh");
                 let material=resources.materials.get(&draw.material).expect("preflight material");
                 let texture=resources.textures.get(&material.texture).expect("snapshot texture");
-                let mut params=[0.0f32;40];
+                let mut params=[0.0f32;48];
                 for (i,v) in (vp*draw.model).cols.iter().flatten().enumerate() {params[i]=*v;}
                 for (i,v) in material.color.iter().enumerate() {params[16+i]=*v as f32/255.0;}
                 for (i,v) in draw.model.cols.iter().flatten().enumerate(){params[20+i]=*v;}
@@ -315,6 +339,12 @@ impl Gpu {
                     let d=light.toward_light();
                     params[36..40].copy_from_slice(&[d.x,d.y,d.z,light.ambient()]);
                 }else{params[39]=1.0;}
+                if let Some(view)=&pbr{
+                    let surface=view.surfaces.get(&draw.material).copied().unwrap_or_default();
+                    params[40..44].copy_from_slice(&[surface.metallic as f32/255.,
+                        surface.roughness as f32/255.,1.,0.]);
+                    params[44..48].copy_from_slice(&[view.eye.x,view.eye.y,view.eye.z,0.]);
+                }
                 let uniform=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label:Some("oe draw uniform"),contents:bytemuck::cast_slice(&params),usage:B::UNIFORM,
                 });

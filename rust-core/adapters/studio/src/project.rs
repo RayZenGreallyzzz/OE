@@ -75,14 +75,15 @@ use crate::scene_editor::{Record,MaterialSpec,MAX_OBJECTS};
 const MAGIC2:&[u8;8]=b"OEPROJ02";
 const MAGIC3:&[u8;8]=b"OEPROJ03";
 const MAGIC4:&[u8;8]=b"OEPROJ04";
-const MAX_FULL:usize=8+SIZE+1+4+MAX_OBJECTS*(8+2+240+28+1+4+2+240+2)+4;
+const MAGIC5:&[u8;8]=b"OEPROJ05";
+const MAX_FULL:usize=8+SIZE+1+4+MAX_OBJECTS*(8+2+240+28+1+4+2+240+2+2+240)+4;
 pub fn save_full(root:&Path,slot:usize,p:&Project,editable:bool,records:&[Record])->io::Result<()>{
-    write_slot(root,slot,&encode_full(p,editable,records,4)?)
+    write_slot(root,slot,&encode_full(p,editable,records,5)?)
 }
 fn encode_full(p:&Project,editable:bool,records:&[Record],version:u8)->io::Result<Vec<u8>>{
     if records.len()>MAX_OBJECTS{return Err(invalid());}
     let mut ids=std::collections::BTreeSet::new();
-    let mut b=Vec::new();b.extend(match version{2=>MAGIC2,3=>MAGIC3,4=>MAGIC4,_=>return Err(invalid())});b.extend(p.encode()?);b.push(editable as u8);
+    let mut b=Vec::new();b.extend(match version{2=>MAGIC2,3=>MAGIC3,4=>MAGIC4,5=>MAGIC5,_=>return Err(invalid())});b.extend(p.encode()?);b.push(editable as u8);
     b.extend((records.len() as u32).to_le_bytes());
     for r in records{
         if !r.valid()||!ids.insert(r.id){return Err(invalid());}
@@ -95,6 +96,9 @@ fn encode_full(p:&Project,editable:bool,records:&[Record],version:u8)->io::Resul
             b.extend((texture.len() as u16).to_le_bytes());b.extend(texture.as_bytes());
             if version>=4{b.extend([r.material.surface.metallic,r.material.surface.roughness]);}
             else if r.material.surface!=Default::default(){return Err(invalid());}
+            if version>=5{
+                let name=r.material.normal_map.as_deref().unwrap_or("");b.extend((name.len() as u16).to_le_bytes());b.extend(name.as_bytes());
+            }else if r.material.normal_map.is_some(){return Err(invalid());}
         }else if r.material!=MaterialSpec::default(){return Err(invalid());}
     }
     let sum=checksum(&b);b.extend(sum.to_le_bytes());Ok(b)
@@ -107,7 +111,8 @@ pub fn load_full(root:&Path,slot:usize)->io::Result<(Project,bool,Vec<Record>)>{
     let mut bytes=Vec::new();
     fs::File::open(slot_path(root,slot)?)?.take((MAX_FULL+1) as u64).read_to_end(&mut bytes)?;
     if bytes.starts_with(MAGIC){return Ok((Project::decode(&bytes)?,false,Vec::new()));}
-    let v4=bytes.starts_with(MAGIC4);
+    let v5=bytes.starts_with(MAGIC5);
+    let v4=v5||bytes.starts_with(MAGIC4);
     let v3=v4||bytes.starts_with(MAGIC3);
     if bytes.len()>MAX_FULL||bytes.len()<8+SIZE+1+4+4||!(v3||bytes.starts_with(MAGIC2)){return Err(invalid());}
     let end=bytes.len()-4;
@@ -132,7 +137,9 @@ pub fn load_full(root:&Path,slot:usize)->io::Result<(Project,bool,Vec<Record>)>{
             let len=u16::from_le_bytes(take(&mut b,2)?.try_into().unwrap()) as usize;
             if len>240{return Err(invalid());}
             let texture=if len==0{None}else{Some(std::str::from_utf8(take(&mut b,len)?).map_err(|_|invalid())?.to_owned())};
-            MaterialSpec{tint,texture,surface:if v4{let p=take(&mut b,2)?;oe_gpu::graphics::PbrSurface{metallic:p[0],roughness:p[1]}}else{Default::default()}}
+            let surface=if v4{let p=take(&mut b,2)?;oe_gpu::graphics::PbrSurface{metallic:p[0],roughness:p[1]}}else{Default::default()};
+            let normal_map=if v5{let n=u16::from_le_bytes(take(&mut b,2)?.try_into().unwrap()) as usize;if n>240{return Err(invalid());}if n==0{None}else{Some(std::str::from_utf8(take(&mut b,n)?).map_err(|_|invalid())?.to_owned())}}else{None};
+            MaterialSpec{tint,texture,surface,normal_map}
         }else{MaterialSpec::default()};
         let r=Record{id,source,position:[values[0],values[1],values[2]],yaw:values[3],scale:[values[4],values[5],values[6]],material};
         if !r.valid()||!ids.insert(id){return Err(invalid());}records.push(r);
@@ -176,14 +183,19 @@ mod tests{
         let r=Record{id:42,source:"cube".into(),position:[0.,1.,0.],yaw:0.,scale:[1.;3],
             material:MaterialSpec{tint:Some([10,20,30,128]),texture:Some("stone.png".into()),..MaterialSpec::default()}};
         save_full(&root,1,&p,true,&[r.clone()]).unwrap();
-        assert_eq!(&fs::read(slot_path(&root,1).unwrap()).unwrap()[..8],MAGIC4);
+        assert_eq!(&fs::read(slot_path(&root,1).unwrap()).unwrap()[..8],MAGIC5);
         assert_eq!(load_full(&root,1).unwrap(),(p,true,vec![r.clone()]));
         write_slot(&root,1,&encode_full(&p,true,&[r.clone()],3).unwrap()).unwrap();
         assert_eq!(load_full(&root,1).unwrap(),(p,true,vec![r.clone()]));
         let mut r=r;r.material.surface=oe_gpu::graphics::PbrSurface{metallic:200,roughness:42};
         save_full(&root,1,&p,true,&[r.clone()]).unwrap();
         assert_eq!(load_full(&root,1).unwrap(),(p,true,vec![r.clone()]));
-        let mut bad=r.clone();bad.material.texture=Some("../stone.png".into());
+        write_slot(&root,1,&encode_full(&p,true,&[r.clone()],4).unwrap()).unwrap();
+        assert_eq!(load_full(&root,1).unwrap(),(p,true,vec![r.clone()]));
+        r.material.normal_map=Some("normal.png".into());
+        save_full(&root,1,&p,true,&[r.clone()]).unwrap();
+        assert_eq!(load_full(&root,1).unwrap(),(p,true,vec![r.clone()]));
+        let mut bad=r.clone();bad.material.normal_map=Some("../normal.png".into());
         assert!(save_full(&root,1,&p,true,&[bad]).is_err());
         assert_eq!(load_full(&root,1).unwrap(),(p,true,vec![r]));
         fs::remove_dir_all(root).unwrap();

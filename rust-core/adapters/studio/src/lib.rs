@@ -560,6 +560,16 @@ impl Studio{
                         }
                         let png=self.imports.selected_image().is_some();
                         let glb=self.imports.selected_mesh().is_some();
+                        if ui.add_enabled(png&&self.editor.has_selection(),egui::Button::new(lang.text("Assign PNG as normal map"))).clicked(){
+                            let result=match self.imports.selected_image(){
+                                Some((source,image))=>self.editor.set_normal_map(Some(source),Some(image)),
+                                None=>Err("Select a saved PNG".into()),
+                            };
+                            match result{
+                                Ok(())=>{self.project_notice=None;self.editable=true;self.state.pause();self.state.workspace=Workspace::Game;self.mobile_page=MobilePage::Scene;ctx.request_repaint();}
+                                Err(e)=>{self.project_notice=Some((false,e));}
+                            }
+                        }
                         if ui.add_enabled(png&&self.editor.has_selection(),egui::Button::new(lang.text("Assign PNG to selected object"))).clicked(){
                             let result=match self.imports.selected_image(){
                                 Some((source,image))=>self.editor.assign_texture(source,image),

@@ -16,10 +16,11 @@ pub struct MaterialSpec{
     pub tint:Option<[u8;4]>,
     pub texture:Option<String>,
     pub surface:PbrSurface,
+    pub normal_map:Option<String>,
 }
 impl MaterialSpec{
     pub fn valid(&self)->bool{
-        self.texture.as_deref().map_or(true,|s|valid_source(s)&&s.ends_with(".png"))
+        [self.texture.as_deref(),self.normal_map.as_deref()].into_iter().flatten().all(|s|valid_source(s)&&s.ends_with(".png"))
     }
     fn color(&self,source:&str)->[u8;4]{
         self.tint.unwrap_or(if source.ends_with(".png"){[255;4]}else{[230,154,76,255]})
@@ -55,14 +56,14 @@ pub struct SceneEditor{
     world:World,assets:Assets,budget:Budget,objects:Vec<Object>,meshes:BTreeMap<String,MeshId>,textures:BTreeMap<String,TextureId>,
     next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
     draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,
-    gpu:Option<GpuPreview>,lit:bool,pbr:bool,shadows:bool,ambient:f32,backend_notice:String,
+    gpu:Option<GpuPreview>,lit:bool,pbr:bool,shadows:bool,ambient:f32,light_yaw:f32,light_elevation:f32,backend_notice:String,
 }
 impl SceneEditor{
     pub fn new(budget:Budget)->Self{
-        let assets=Assets::new(budget.clone(),MAX_OBJECTS*3+1);
+        let assets=Assets::new(budget.clone(),MAX_OBJECTS*4+1);
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
             next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,
-            gpu:None,lit:true,pbr:true,shadows:false,ambient:0.25,backend_notice:String::new()}
+            gpu:None,lit:true,pbr:true,shadows:false,ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
     }
     pub fn records(&self)->Vec<Record>{self.objects.iter().map(|o|o.record.clone()).collect()}
     fn ensure_mesh(&mut self,source:&str,mesh:Option<&ImportedMesh>,image:Option<&oe_import::ImportedImage>)->Result<MeshId,String>{
@@ -117,9 +118,11 @@ impl SceneEditor{
                 Some(source)=>Some(self.ensure_texture(source,if source==record.source{image}else{override_image})?),
                 None=>None,
             };
+            let normal=record.material.normal_map.as_deref().map(|name|self.textures.get(name).copied().ok_or("Missing normal map")).transpose()?;
             let material=MaterialId(record.id);
             self.assets.add_material(material,Material{color:record.material.color(&record.source),texture})
                 .map_err(|e|format!("{e:?}"))?;
+            if let Err(e)=self.assets.set_normal_map(material,normal){self.assets.remove_material(material);return Err(format!("{e:?}"));}
             let entity=match self.world.spawn(){
                 Ok(e)=>e,Err(e)=>{self.assets.remove_material(material);return Err(format!("{e:?}"));}
             };
@@ -173,7 +176,18 @@ impl SceneEditor{
                     }else{extra=Some(crate::imports::load_image(&path,&budget)?);}
                 }
             }
-            out.insert(r.clone(),mesh.as_ref(),image.as_ref(),extra.as_ref())?;
+            // Insert first, then attach the separately loaded normal map.
+            // If anything fails the temporary restored scene is dropped.
+            let mut base=r.clone();base.material.normal_map=None;
+            out.insert(base,mesh.as_ref(),image.as_ref(),extra.as_ref())?;
+            if let Some(name)=r.material.normal_map.as_deref(){
+                if out.textures.contains_key(name){out.set_normal_map(Some(name),None)?;}
+                else{
+                    let path=root.ok_or("Library unavailable")?.join(name);
+                    let normal=crate::imports::load_image(&path,&budget)?;
+                    out.set_normal_map(Some(name),Some(&normal))?;
+                }
+            }
         }
         out.selected=None;Ok(out)
     }
@@ -187,12 +201,17 @@ impl SceneEditor{
             Some(name)=>Some(self.ensure_texture(name,image)?),
             None=>None,
         };
+        let old_normal=self.assets.normal_map(MaterialId(id));
+        let normal=spec.normal_map.as_deref().map(|name|self.textures.get(name).copied().ok_or("Missing normal map")).transpose()?;
         let material=Material{color:spec.color(&source),texture};
         let old=match self.assets.replace_material(MaterialId(id),material){
             Ok(old)=>old,Err(e)=>{self.collect_unused();return Err(format!("{e:?}"));}
         };
+        if let Err(e)=self.assets.set_normal_map(MaterialId(id),normal){
+            let _=self.assets.replace_material(MaterialId(id),old);self.collect_unused();return Err(format!("{e:?}"));
+        }
         self.objects[index].record.material=spec;
-        if old.texture==texture{
+        if old.texture==texture&&old_normal==normal{
             if let Some(gpu)=&mut self.gpu{gpu.update_tint(MaterialId(id),material);}
             self.dirty=true;
         }else{self.collect_unused();self.invalidate_assets();}
@@ -203,6 +222,15 @@ impl SceneEditor{
             .ok_or("Select an object")?.record.material.clone();
         spec.texture=Some(source.to_owned());
         self.apply_material(spec,Some(image))
+    }
+    pub fn set_normal_map(&mut self,source:Option<&str>,image:Option<&oe_import::ImportedImage>)->Result<(),String>{
+        let index=self.objects.iter().position(|o|Some(o.record.id)==self.selected).ok_or("Select an object")?;
+        if source.is_some_and(|s|!valid_source(s)||!s.ends_with(".png")){return Err("Invalid normal map".into());}
+        let id=MaterialId(self.objects[index].record.id);
+        let texture=source.map(|s|self.ensure_texture(s,image)).transpose()?;
+        if let Err(e)=self.assets.set_normal_map(id,texture){self.collect_unused();return Err(format!("{e:?}"));}
+        self.objects[index].record.material.normal_map=source.map(str::to_owned);
+        self.collect_unused();self.invalidate_assets();Ok(())
     }
     pub fn material_controls(&mut self,ui:&mut egui::Ui,lang:Language,root:Option<&Path>){
         ui.heading(lang.text("Object material"));
@@ -220,6 +248,11 @@ impl SceneEditor{
         });
         ui.label(format!("{}: {}",lang.text("Texture"),record.material.texture_source(&record.source).unwrap_or("—")));
         ui.label(lang.text("Choose a saved PNG in Assets and assign it to the selected object."));
+        ui.label(format!("{}: {}",lang.text("Normal map"),record.material.normal_map.as_deref().unwrap_or("—")));
+        if ui.add_enabled(record.material.normal_map.is_some(),egui::Button::new(lang.text("Remove normal map"))).clicked(){
+            self.notice=self.set_normal_map(None,None).err().unwrap_or_default();
+        }
+        ui.label(lang.text("Normal maps use linear RGB, tangent +X and UV +Y. GPU PBR only."));
         if ui.button(lang.text("Reset material")).clicked(){
             let spec=MaterialSpec::default();
             let result=(||{
@@ -271,17 +304,18 @@ impl SceneEditor{
         let vp=camera.view_projection();
         let limits=RenderLimits{max_draws:MAX_OBJECTS,max_triangles:PREVIEW_TRIANGLES};
         let mut gpu_image=None;
+        let direction=Vec3::new(self.light_yaw.sin()*self.light_elevation.cos(),self.light_elevation.sin(),self.light_yaw.cos()*self.light_elevation.cos());
         if let Some(gpu)=&mut self.gpu{
             let surfaces:HashMap<MaterialId,PbrSurface>=if self.pbr&&self.lit{
                 self.objects.iter().map(|o|(MaterialId(o.record.id),o.record.material.surface)).collect()
             }else{HashMap::new()};
             let pbr=if self.pbr&&self.lit{
-                Some(PbrView{eye:camera.position,light:DirectionalLight::new(Vec3::new(-0.5,0.8,1.),self.ambient)
+                Some(PbrView{eye:camera.position,light:DirectionalLight::new(direction,self.ambient)
                     .ok_or("Invalid ambient light")?,surfaces:&surfaces,
                     shadow:self.shadows.then_some(ShadowView{center:Vec3::new(0.,1.,0.),radius:self.camera_distance.max(8.),
                         resolution:match profile{crate::state::Profile::Eco=>256,crate::state::Profile::Balanced=>512,_=>1024}})})
             }else{None};
-            match gpu.render(&self.assets,&self.draws,vp,(w,h),limits,self.lit,self.ambient,pbr){
+            match gpu.render(&self.assets,&self.draws,vp,(w,h),limits,self.lit,self.ambient,direction,pbr){
                 Ok(image)=>gpu_image=Some(image),
                 Err(e)=>{self.backend_notice=format!("GPU preview failed: {e}");}
             }
@@ -324,6 +358,10 @@ impl SceneEditor{
                 if ui.checkbox(&mut self.lit,lang.text("Directional light")).changed(){self.dirty=true;}
                 if self.lit&&ui.checkbox(&mut self.pbr,lang.text("PBR direct light")).changed(){self.dirty=true;}
                 if self.lit&&self.pbr&&ui.checkbox(&mut self.shadows,lang.text("Directional shadows")).changed(){self.dirty=true;}
+                if self.lit{
+                    self.dirty|=ui.add(egui::Slider::new(&mut self.light_yaw,-3.14159..=3.14159).text(lang.text("Light azimuth"))).changed();
+                    self.dirty|=ui.add(egui::Slider::new(&mut self.light_elevation,-1.57..=1.57).text(lang.text("Light elevation"))).changed();
+                }
                 if self.lit&&ui.add(egui::Slider::new(&mut self.ambient,0.0..=1.).text(lang.text("Ambient"))).changed(){self.dirty=true;}
             }
         });

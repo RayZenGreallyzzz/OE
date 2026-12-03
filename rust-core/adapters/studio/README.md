@@ -653,3 +653,41 @@ measure device behavior, implement shared-device rendering and editable
 materials; then AI Hub with explicit provider adapters and secure keys,
 typed node graphs with bounded execution, and their integration. Keep
 the general-purpose core independent of game genre and model provider.
+
+## V18 — per-object material editing (feature branch)
+
+Base: V17 79cc5f0b3c89bcadf432603e960ca09d68959ab2. Its CI
+run 47166129345 was queued at inspection; V18 is an independent
+experimental branch, feature/inferno-v18-materials, not a merge or release.
+
+Select a cube, GLB or PNG object in Game; edit its RGBA base color in
+the inspector or Materials workspace. In Assets select a decoded saved
+PNG and press Assign PNG to selected object. The renderer now uses that
+texture and the object's own tint, including on meshes. A duplicated
+object inherits the material values but subsequent edits are independent.
+PNG textures share storage by library basename, geometry remains shared;
+unreferenced textures and meshes are released. Changes invalidate GPU
+snapshots, and both CPU and GPU previews consume the same material.
+Reset restores the original source PNG for sprites or the default
+untextured orange material for meshes. Missing assets or invalid paths
+reject the operation. This is still nearest sampling and binary alpha
+cutout (integer threshold 128), not smooth blending.
+
+OEPROJ03 adds optional RGBA tint and validated local PNG basename to
+each object record; bounded decode, checksum and atomic slot replacement
+retained. V1/V2 reads use default material settings; V3 files are not
+readable by V16/V17, so back up existing projects before resaving.
+Referenced resources remain local to the private library. Restoration
+and resetting a replaced sprite texture can decode synchronously;
+large files can stall the UI or fail the shared cooperative budget.
+No project portability or actual VRAM guarantees. New regression tests
+exercise texture rendering, independent duplicate tints, shared allocation,
+reset/delete/release, invalid texture refs and V1/V2/V3 persistence.
+No new dependency, original branding and signing policy unchanged.
+
+V18 does NOT implement PBR metalness/roughness, normal maps, shadows,
+smooth alpha, arbitrary shaders, or a GPU-native asynchronous viewport.
+No AI API or node execution changes in this slice. Next: verify V17 and
+V18 CI and device behavior; implement physically based materials with
+actual GPU shader tests, then provider adapters and typed node execution.
+Only debug smoke CI artifacts on this feature branch; no signed upgrade.

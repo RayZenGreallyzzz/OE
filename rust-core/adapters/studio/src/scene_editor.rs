@@ -1,0 +1,178 @@
+//! Editable static scene, independent of the auto-reset physics playground.
+use std::{collections::BTreeMap,path::Path};
+use eframe::egui::{self,Color32,TextureHandle,TextureOptions,Vec2};
+use oe_core::{assets::{Assets,Material,Vertex,cube},budget::Budget,ecs::{Entity,World},
+    math::{Quat,Transform,Vec3},render::{self,Draw,MeshId,MaterialId,Renderable},camera::Camera,software::Frame};
+use oe_import::glb::ImportedMesh;
+use crate::locale::Language;
+
+pub const MAX_OBJECTS:usize=4096; // runtime ECS slot capacity, not import count
+const PREVIEW_TRIANGLES:usize=60_000;
+const MATERIAL:MaterialId=MaterialId(1);
+#[derive(Debug,Clone,PartialEq)]
+pub struct Record{
+    pub id:u64,pub source:String,pub position:[f32;3],pub yaw:f32,pub scale:[f32;3],
+}
+pub fn valid_source(s:&str)->bool{
+    s=="cube"||(!s.is_empty()&&s.len()<=240&&s.ends_with(".glb")&&
+        s.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'|b'.'))&&
+        !s.starts_with('.'))
+}
+impl Record{
+    pub fn valid(&self)->bool{
+        self.id>0&&self.id<u64::MAX&&valid_source(&self.source)&&
+        self.position.iter().all(|x|x.is_finite()&&x.abs()<=10000.)&&
+        self.yaw.is_finite()&&self.yaw.abs()<=std::f32::consts::TAU&&
+        self.scale.iter().all(|x|x.is_finite()&&(0.0001..=1000.).contains(x))
+    }
+    fn transform(&self)->Transform{
+        Transform{translation:Vec3::new(self.position[0],self.position[1],self.position[2]),
+            rotation:Quat::from_axis_angle(Vec3::new(0.,1.,0.),self.yaw).expect("validated yaw"),
+            scale:Vec3::new(self.scale[0],self.scale[1],self.scale[2])}
+    }
+}
+struct Object{record:Record,entity:Entity}
+pub struct SceneEditor{
+    world:World,assets:Assets,budget:Budget,objects:Vec<Object>,meshes:BTreeMap<String,MeshId>,
+    next_id:u64,next_mesh:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
+    draws:Vec<Draw>,
+}
+impl SceneEditor{
+    pub fn new(budget:Budget)->Self{
+        let mut assets=Assets::new(budget.clone(),MAX_OBJECTS+1);
+        assets.add_material(MATERIAL,Material{color:[230,154,76,255],texture:None}).expect("default material");
+        Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),
+            next_id:1,next_mesh:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new()}
+    }
+    pub fn records(&self)->Vec<Record>{self.objects.iter().map(|o|o.record.clone()).collect()}
+    fn ensure_mesh(&mut self,source:&str,mesh:Option<&ImportedMesh>)->Result<MeshId,String>{
+        if let Some(&id)=self.meshes.get(source){return Ok(id);}
+        let id=MeshId(self.next_mesh);
+        let next=self.next_mesh.checked_add(1).ok_or("Mesh ID exhausted")?;
+        let (v,i)=cube();
+        let (vertices,indices):(&[Vertex],&[u32])=if source=="cube"{(&v,&i)}
+            else{let m=mesh.ok_or("Missing imported geometry")?;(m.vertices(),m.indices())};
+        self.assets.add_mesh(id,vertices,indices).map_err(|e|format!("{e:?}"))?;
+        self.next_mesh=next;self.meshes.insert(source.to_owned(),id);Ok(id)
+    }
+    fn insert(&mut self,record:Record,mesh:Option<&ImportedMesh>)->Result<(),String>{
+        if !record.valid()||self.objects.iter().any(|o|o.record.id==record.id)||self.objects.len()>=MAX_OBJECTS{
+            return Err("Invalid object or scene capacity reached".into());
+        }
+        self.objects.try_reserve(1).map_err(|e|e.to_string())?;
+        let mesh_id=self.ensure_mesh(&record.source,mesh)?;
+        let entity=self.world.spawn().map_err(|e|format!("{e:?}"))?;
+        if let Err(e)=self.world.insert(entity,record.transform()).and_then(|_|self.world.insert(entity,Renderable{mesh:mesh_id,material:MATERIAL,visible:true})){
+            let _=self.world.despawn(entity);return Err(format!("{e:?}"));
+        }
+        self.next_id=self.next_id.max(record.id+1);self.selected=Some(record.id);
+        self.objects.push(Object{record,entity});self.dirty=true;Ok(())
+    }
+    pub fn add(&mut self,source:&str,mesh:Option<&ImportedMesh>)->Result<(),String>{
+        let record=Record{id:self.next_id,source:source.to_owned(),position:[0.,1.,0.],yaw:0.,scale:[1.;3]};
+        self.insert(record,mesh)
+    }
+    fn duplicate(&mut self)->Result<(),String>{
+        let mut record=self.objects.iter().find(|o|Some(o.record.id)==self.selected).ok_or("Select an object")?.record.clone();
+        record.id=self.next_id;record.position[0]=(record.position[0]+0.5).min(10000.);
+        self.insert(record,None)
+    }
+    fn remove(&mut self)->Result<(),String>{
+        let index=self.objects.iter().position(|o|Some(o.record.id)==self.selected).ok_or("Select an object")?;
+        self.world.despawn(self.objects[index].entity).map_err(|e|format!("{e:?}"))?;
+        let o=self.objects.remove(index);
+        if !self.objects.iter().any(|x|x.record.source==o.record.source){
+            if let Some(id)=self.meshes.remove(&o.record.source){self.assets.remove_mesh(id);}
+        }
+        self.selected=None;self.dirty=true;Ok(())
+    }
+    pub fn restore(records:&[Record],root:Option<&Path>,budget:Budget)->Result<Self,String>{
+        if records.len()>MAX_OBJECTS{return Err("Scene capacity reached".into());}
+        let mut out=Self::new(budget.clone());
+        for r in records{
+            if !r.valid(){return Err("Invalid scene record".into());}
+            let mesh=if r.source=="cube"||out.meshes.contains_key(&r.source){None}else{
+                let path=root.ok_or("Library unavailable")?.join(&r.source);
+                Some(crate::imports::load_mesh(&path,&budget)?)
+            };
+            out.insert(r.clone(),mesh.as_ref())?;
+        }
+        out.selected=None;Ok(out)
+    }
+    fn render(&mut self,ctx:&egui::Context)->Result<(),String>{
+        if !self.dirty{return Ok(());}
+        self.dirty=false;
+        render::extract(&self.world,MAX_OBJECTS,&mut self.draws);
+        let mut frame=Frame::new(320,180,&self.budget).map_err(|e|format!("{e:?}"))?;
+        let q=Quat::from_axis_angle(Vec3::new(1.,0.,0.),-0.25).unwrap();
+        let camera=Camera::perspective(Vec3::new(0.,1.,0.)+q.rotate(Vec3::new(0.,0.,8.)),q,0.9,16./9.,0.1,100.).unwrap();
+        frame.clear([15,20,31,255]);
+        frame.draw(&self.assets,&self.draws,camera.view_projection(),PREVIEW_TRIANGLES).map_err(|e|format!("Scene preview: {e:?}"))?;
+        let img=egui::ColorImage::from_rgba_unmultiplied([320,180],frame.rgba());
+        if let Some(t)=&mut self.texture{t.set(img,TextureOptions::LINEAR);}else{
+            self.texture=Some(ctx.load_texture("oe-editable-scene",img,TextureOptions::LINEAR));
+        }
+        Ok(())
+    }
+    pub fn show(&mut self,ui:&mut egui::Ui,lang:Language){
+        ui.heading(lang.text("Editable scene"));
+        ui.label(lang.text("Static objects; no physics simulation in this editor yet."));
+        ui.horizontal_wrapped(|ui|{
+            if ui.button(lang.text("Add cube")).clicked(){self.notice=self.add("cube",None).err().unwrap_or_default();}
+            if ui.add_enabled(self.selected.is_some(),egui::Button::new(lang.text("Duplicate object"))).clicked(){self.notice=self.duplicate().err().unwrap_or_default();}
+            if ui.add_enabled(self.selected.is_some(),egui::Button::new(lang.text("Delete object"))).clicked(){self.notice=self.remove().err().unwrap_or_default();}
+        });
+        ui.label(format!("{}: {}",lang.text("Objects"),self.objects.len()));
+        egui::ScrollArea::vertical().id_source("editable_objects").max_height(150.).show(ui,|ui|{
+            for o in &self.objects{
+                if ui.selectable_label(self.selected==Some(o.record.id),format!("#{} {}",o.record.id,o.record.source)).clicked(){self.selected=Some(o.record.id);}
+            }
+        });
+        if let Some(o)=self.objects.iter_mut().find(|o|Some(o.record.id)==self.selected){
+            let mut r=o.record.clone();let mut changed=false;
+            ui.label(lang.text("Position"));
+            ui.horizontal_wrapped(|ui|{
+                for (label,v) in ["X","Y","Z"].into_iter().zip(r.position.iter_mut()){
+                    changed|=ui.add(egui::DragValue::new(v).prefix(format!("{label} ")).speed(0.05).clamp_range(-10000.0..=10000.)).changed();
+                }
+            });
+            changed|=ui.add(egui::Slider::new(&mut r.yaw,-std::f32::consts::TAU..=std::f32::consts::TAU).text(lang.text("Yaw"))).changed();
+            ui.label(lang.text("Scale"));
+            ui.horizontal_wrapped(|ui|{
+                for (label,v) in ["X","Y","Z"].into_iter().zip(r.scale.iter_mut()){
+                    changed|=ui.add(egui::DragValue::new(v).prefix(format!("{label} ")).speed(0.01).clamp_range(0.0001..=1000.)).changed();
+                }
+            });
+            if changed&&r.valid(){
+                if let Some(t)=self.world.get_mut::<Transform>(o.entity){*t=r.transform();o.record=r;self.dirty=true;}
+            }
+        }
+        if let Err(e)=self.render(ui.ctx()){self.texture=None;self.notice=e;}
+        if let Some(t)=&self.texture{
+            let width=ui.available_width().clamp(1.,640.);
+            ui.add(egui::Image::new((t.id(),Vec2::new(width,width*9./16.))));
+        }
+        if !self.notice.is_empty(){ui.colored_label(Color32::LIGHT_RED,&self.notice);}
+        ui.label(lang.text("CPU preview up to 60000 triangles; original geometry unchanged."));
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn create_duplicate_delete_restore(){
+        let budget=Budget::new(1024*1024);
+        let mut scene=SceneEditor::new(budget.clone());
+        scene.add("cube",None).unwrap();let used=budget.used();assert!(used>0);
+        scene.duplicate().unwrap();assert_eq!(scene.records().len(),2);assert_eq!(budget.used(),used);
+        let records=scene.records();assert_ne!(records[0].id,records[1].id);
+        let restored=SceneEditor::restore(&records,None,budget.clone()).unwrap();assert_eq!(restored.records(),records);
+        assert!(SceneEditor::restore(&[records[0].clone(),records[0].clone()],None,budget.clone()).is_err());
+        scene.remove().unwrap();scene.selected=Some(records[0].id);scene.remove().unwrap();
+        drop(restored);assert_eq!(budget.used(),0);
+    }
+    #[test]fn reject_path_and_missing_asset(){
+        let b=Budget::new(4096);let mut s=SceneEditor::new(b.clone());
+        assert!(s.add("../test.glb",None).is_err());assert!(s.add("missing.glb",None).is_err());
+        assert!(s.records().is_empty());assert_eq!(b.used(),0);
+    }
+}

@@ -6,7 +6,10 @@ use oe_core::{assets::{AlphaMode,Assets,Material,Vertex,TextureId,cube,quad},bud
 use oe_import::glb::ImportedMesh;
 use crate::{locale::Language,gpu_preview::GpuPreview};
 use oe_gpu::graphics::{RenderLimits,PbrSurface,PbrView,ShadowView,HdrSettings,HdrView,SkyView};
-use oe_core::lighting::DirectionalLight;
+use oe_core::{lighting::DirectionalLight,picking::Ray,math::Vec2 as CoreVec2};
+use crate::viewport::{self,Tool,Pose,Edit,History,Handle};
+#[derive(Clone,Copy)]
+enum Gesture{Orbit{yaw:f32,pitch:f32,start:egui::Pos2},Axis{ id:u64,pose:Pose,handle:Handle,start:egui::Pos2,tool:Tool},Rotate{id:u64,pose:Pose,center:egui::Pos2,start:egui::Pos2}}
 
 pub const MAX_OBJECTS:usize=4096; // runtime ECS slot capacity, not import count
 const PREVIEW_TRIANGLES:usize=60_000;
@@ -47,6 +50,8 @@ impl Record{
         self.yaw.is_finite()&&self.yaw.abs()<=std::f32::consts::TAU&&
         self.scale.iter().all(|x|x.is_finite()&&(0.0001..=1000.).contains(x))
     }
+    fn pose(&self)->Pose{Pose{position:self.position,yaw:self.yaw,scale:self.scale}}
+    fn set_pose(&mut self,p:Pose){self.position=p.position;self.yaw=p.yaw;self.scale=p.scale;}
     fn transform(&self)->Transform{
         Transform{translation:Vec3::new(self.position[0],self.position[1],self.position[2]),
             rotation:Quat::from_axis_angle(if self.source.ends_with(".png"){Vec3::new(0.,0.,1.)}else{Vec3::new(0.,1.,0.)},self.yaw).expect("validated yaw"),
@@ -57,14 +62,16 @@ struct Object{record:Record,entity:Entity}
 pub struct SceneEditor{
     world:World,assets:Assets,budget:Budget,objects:Vec<Object>,meshes:BTreeMap<String,MeshId>,textures:BTreeMap<String,TextureId>,
     next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
-    draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,
+    draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,camera_center:Vec3,
+    tool:Tool,grid:bool,snap:bool,history:History,gesture:Option<Gesture>,
     gpu:Option<GpuPreview>,lit:bool,pbr:bool,shadows:bool,hdr:bool,sky:bool,hdr_settings:HdrSettings,background:[u8;4],ambient:f32,light_yaw:f32,light_elevation:f32,backend_notice:String,
 }
 impl SceneEditor{
     pub fn new(budget:Budget)->Self{
         let assets=Assets::new(budget.clone(),MAX_OBJECTS*4+1);
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
-            next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,
+            next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,camera_center:Vec3::new(0.,1.,0.),
+            tool:Tool::default(),grid:true,snap:false,history:History::default(),gesture:None,
             gpu:None,lit:true,pbr:true,shadows:false,hdr:false,sky:true,hdr_settings:HdrSettings::default(),background:[15,20,31,255],ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
     }
     pub fn records(&self)->Vec<Record>{self.objects.iter().map(|o|o.record.clone()).collect()}
@@ -156,6 +163,7 @@ impl SceneEditor{
         let index=self.objects.iter().position(|o|Some(o.record.id)==self.selected).ok_or("Select an object")?;
         self.world.despawn(self.objects[index].entity).map_err(|e|format!("{e:?}"))?;
         let o=self.objects.remove(index);
+        self.history.remove(o.record.id);self.gesture=None;
         self.assets.remove_material(MaterialId(o.record.id));
         self.collect_unused();self.selected=None;self.invalidate_assets();Ok(())
     }
@@ -317,16 +325,108 @@ impl SceneEditor{
         frame.draw_cutout(&self.assets,&self.draws,camera.view_projection(),PREVIEW_TRIANGLES).unwrap();
         frame
     }
+    fn camera(&self)->Camera{
+        let yaw=Quat::from_axis_angle(Vec3::new(0.,1.,0.),self.camera_yaw).unwrap();
+        let pitch=Quat::from_axis_angle(Vec3::new(1.,0.,0.),self.camera_pitch).unwrap();
+        let q=yaw.compose(pitch);
+        Camera::perspective(self.camera_center+q.rotate(Vec3::new(0.,0.,self.camera_distance)),q,0.9,16./9.,0.1,100.).unwrap()
+    }
+    fn pick(&self,ray:Ray)->Option<u64>{
+        self.objects.iter().filter_map(|o|{
+            let mesh=self.assets.mesh(*self.meshes.get(&o.record.source)?)?;
+            ray.box_trs(mesh.bounds(),o.record.transform(),100.).map(|d|(d,o.record.id))
+        }).min_by(|a,b|a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))).map(|(_,id)|id)
+    }
+    fn pose(&self,id:u64)->Option<Pose>{self.objects.iter().find(|o|o.record.id==id).map(|o|o.record.pose())}
+    fn change_pose(&mut self,id:u64,pose:Pose)->bool{
+        let Some(o)=self.objects.iter_mut().find(|o|o.record.id==id)else{return false;};
+        let mut r=o.record.clone();r.set_pose(pose);
+        if !r.valid(){return false;}
+        if let Some(t)=self.world.get_mut::<Transform>(o.entity){*t=r.transform();o.record=r;self.dirty=true;true}else{false}
+    }
+    fn finish_gesture(&mut self){
+        if let Some(Gesture::Axis{id,pose,..}|Gesture::Rotate{id,pose,..})=self.gesture.take(){
+            if let Some(after)=self.pose(id){self.history.record(Edit{id,before:pose,after});}
+        }
+    }
+    fn undo_transform(&mut self,redo:bool){
+        self.finish_gesture();
+        let edit=if redo{self.history.redo()}else{self.history.undo()};
+        if let Some(e)=edit{if self.change_pose(e.id,if redo{e.after}else{e.before}){self.selected=Some(e.id);}}
+    }
+    fn viewport(&mut self,ui:&mut egui::Ui,lang:Language){
+        let Some(t)=&self.texture else{return;};
+        let width=ui.available_width().clamp(1.,640.);
+        let response=ui.add(egui::Image::new((t.id(),Vec2::new(width,width*9./16.))).sense(egui::Sense::click_and_drag()));
+        let rect=response.rect;let camera=self.camera();
+        let painter=ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        if self.grid{viewport::grid(&painter,camera,rect,self.camera_center);}
+        let selected=self.objects.iter().find(|o|Some(o.record.id)==self.selected).map(|o|(o.record.id,o.record.pose(),o.record.transform()));
+        let handles=selected.map(|(_,_,t)|{
+            let mut axes=viewport::axes();
+            if self.tool==Tool::Scale{axes=axes.map(|a|t.rotation.rotate(a));}
+            viewport::handles(camera,rect,t.translation,axes)
+        });
+        let center=selected.and_then(|(_,_,t)|viewport::project(camera,rect,t.translation));
+        if let Some(c)=center{
+            painter.circle_stroke(c,5.,egui::Stroke::new(2.,Color32::YELLOW));
+            match self.tool{
+                Tool::Move|Tool::Scale=>{if let Some(h)=&handles{viewport::draw_handles(&painter,h,self.tool==Tool::Scale);}},
+                Tool::Rotate=>{painter.circle_stroke(c,34.,egui::Stroke::new(3.,Color32::YELLOW));},
+                Tool::Orbit=>{}
+            }
+        }
+        if response.drag_started(){
+            self.finish_gesture();
+            if let Some(now)=response.interact_pointer_pos(){
+                let start=ui.input(|i|i.pointer.press_origin()).unwrap_or(now);
+                self.gesture=match (self.tool,selected){
+                    (Tool::Move|Tool::Scale,Some((id,pose,_)))=>handles.as_ref().and_then(|h|viewport::hit(h,start))
+                        .map(|handle|Gesture::Axis{id,pose,handle,start,tool:self.tool}),
+                    (Tool::Rotate,Some((id,pose,_)))=>center.filter(|c|((start-*c).length()-34.).abs()<=18.)
+                        .map(|center|Gesture::Rotate{id,pose,center,start}),
+                    _=>None
+                }.or(Some(Gesture::Orbit{yaw:self.camera_yaw,pitch:self.camera_pitch,start}));
+            }
+        }
+        if response.dragged(){
+            if let (Some(g),Some(now))=(self.gesture,response.interact_pointer_pos()){
+                match g{
+                    Gesture::Orbit{yaw,pitch,start}=>{
+                        let d=now-start;self.camera_yaw=(yaw-d.x*0.008+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;
+                        self.camera_pitch=(pitch-d.y*0.008).clamp(-1.4,1.4);self.dirty=true;
+                    },
+                    Gesture::Axis{id,pose,handle,start,tool}=>{
+                        let mut p=pose;let axis=handle.axis;let d=viewport::axis_delta(handle,now-start);
+                        if tool==Tool::Move{p.position[axis]=viewport::snap(p.position[axis]+d,if self.snap{0.5}else{0.}).clamp(-10000.,10000.);}
+                        else{p.scale[axis]=viewport::snap(p.scale[axis]*(1.+d/handle.world_len).max(0.01),if self.snap{0.1}else{0.}).clamp(0.0001,1000.);}
+                        self.change_pose(id,p);
+                    },
+                    Gesture::Rotate{id,pose,center,start}=>{
+                        let mut p=pose;
+                        p.yaw=viewport::snap(p.yaw+viewport::angle_delta(center,start,now),if self.snap{std::f32::consts::PI/12.}else{0.});
+                        p.yaw=(p.yaw+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;
+                        self.change_pose(id,p);
+                    }
+                }
+            }
+        }
+        if response.drag_stopped()||(!ui.input(|i|i.pointer.primary_down())&&self.gesture.is_some()){self.finish_gesture();}
+        if response.clicked(){if let Some(pos)=response.interact_pointer_pos(){
+            let p=pos-rect.min;
+            if let Some(ray)=Ray::from_screen(camera,CoreVec2::new(p.x,p.y),CoreVec2::new(rect.width(),rect.height())){
+                self.selected=self.pick(ray);
+            }
+        }}
+        ui.label(lang.text("Tap to select; drag handles or orbit. Rotation: Y for mesh, Z for sprite."));
+    }
     pub(crate) fn render(&mut self,ctx:&egui::Context,profile:crate::state::Profile)->Result<(),String>{
         let (w,h)=profile.dimensions();
         if self.texture.as_ref().map(|t|t.size())!=Some([w as usize,h as usize]){self.dirty=true;}
         if !self.dirty{return Ok(());}
         self.dirty=false;
         render::extract(&self.world,MAX_OBJECTS,&mut self.draws);
-        let yaw=Quat::from_axis_angle(Vec3::new(0.,1.,0.),self.camera_yaw).unwrap();
-        let pitch=Quat::from_axis_angle(Vec3::new(1.,0.,0.),self.camera_pitch).unwrap();
-        let q=yaw.compose(pitch);
-        let camera=Camera::perspective(Vec3::new(0.,1.,0.)+q.rotate(Vec3::new(0.,0.,self.camera_distance)),q,0.9,16./9.,0.1,100.).unwrap();
+        let camera=self.camera();let q=camera.rotation;
         let vp=camera.view_projection();
         let limits=RenderLimits{max_draws:MAX_OBJECTS,max_triangles:PREVIEW_TRIANGLES};
         let mut gpu_image=None;
@@ -338,7 +438,7 @@ impl SceneEditor{
             let pbr=if self.pbr&&self.lit{
                 Some(PbrView{eye:camera.position,light:DirectionalLight::new(direction,self.ambient)
                     .ok_or("Invalid ambient light")?,surfaces:&surfaces,
-                    shadow:self.shadows.then_some(ShadowView{center:Vec3::new(0.,1.,0.),radius:self.camera_distance.max(8.),
+                    shadow:self.shadows.then_some(ShadowView{center:self.camera_center,radius:self.camera_distance.max(8.),
                         resolution:match profile{crate::state::Profile::Eco=>256,crate::state::Profile::Balanced=>512,_=>1024}})})
             }else{None};
             let emission:HashMap<MaterialId,u8>=if self.hdr&&pbr.is_some(){
@@ -414,11 +514,21 @@ impl SceneEditor{
         if ui.add(egui::Slider::new(&mut self.camera_yaw,-std::f32::consts::PI..=std::f32::consts::PI).text(lang.text("Camera orbit"))).changed(){self.dirty=true;}
         if ui.add(egui::Slider::new(&mut self.camera_pitch,-1.4..=1.4).text(lang.text("Camera elevation"))).changed(){self.dirty=true;}
         if ui.add(egui::Slider::new(&mut self.camera_distance,2.0..=30.).text(lang.text("Camera distance"))).changed(){self.dirty=true;}
+        ui.horizontal_wrapped(|ui|{
+            for (tool,label) in [(Tool::Orbit,"Orbit"),(Tool::Move,"Move"),(Tool::Rotate,"Rotate"),(Tool::Scale,"Scale")]{
+                if ui.selectable_value(&mut self.tool,tool,lang.text(label)).changed(){self.finish_gesture();}
+            }
+            ui.checkbox(&mut self.grid,lang.text("Grid"));
+            ui.checkbox(&mut self.snap,lang.text("Snap"));
+            if ui.add_enabled(self.history.can_undo(),egui::Button::new(lang.text("Undo transform"))).clicked(){self.undo_transform(false);}
+            if ui.add_enabled(self.history.can_redo(),egui::Button::new(lang.text("Redo transform"))).clicked(){self.undo_transform(true);}
+            if ui.add_enabled(self.selected.is_some(),egui::Button::new(lang.text("Focus selected"))).clicked(){
+                if let Some(o)=self.objects.iter().find(|o|Some(o.record.id)==self.selected){self.camera_center=o.record.transform().translation;self.dirty=true;}
+            }
+            if ui.button(lang.text("Reset camera")).clicked(){self.camera_center=Vec3::new(0.,1.,0.);self.camera_yaw=0.;self.camera_pitch=-0.25;self.camera_distance=8.;self.dirty=true;}
+        });
         if let Err(e)=self.render(ui.ctx(),profile){self.texture=None;self.notice=e;}
-        if let Some(t)=&self.texture{
-            let width=ui.available_width().clamp(1.,640.);
-            ui.add(egui::Image::new((t.id(),Vec2::new(width,width*9./16.))));
-        }
+        self.viewport(ui,lang);
         ui.label(format!("{}: {}",lang.text("Objects"),self.objects.len()));
         egui::ScrollArea::vertical().id_source("editable_objects").max_height(150.).show(ui,|ui|{
             for o in &self.objects{
@@ -441,7 +551,8 @@ impl SceneEditor{
                 }
             });
             if changed&&r.valid(){
-                if let Some(t)=self.world.get_mut::<Transform>(o.entity){*t=r.transform();o.record=r;self.dirty=true;}
+                let edit=Edit{id:r.id,before:o.record.pose(),after:r.pose()};
+                if let Some(t)=self.world.get_mut::<Transform>(o.entity){*t=r.transform();o.record=r;self.history.record(edit);self.dirty=true;}
             }
         }
         self.material_controls(ui,lang,root);

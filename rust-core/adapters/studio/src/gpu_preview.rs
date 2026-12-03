@@ -1,7 +1,7 @@
 //! Opt-in on-demand GPU preview. Separate device; synchronous readback.
 //! Retain uploaded assets across transform/camera changes, release on CPU switch.
-use oe_core::{assets::Assets,budget::Budget,compute::{ComputeBackend,DeviceKind},
-    lighting::DirectionalLight,math::{Mat4,Vec3},render::Draw};
+use oe_core::{assets::{Assets,Material},budget::Budget,compute::{ComputeBackend,DeviceKind},
+    lighting::DirectionalLight,math::{Mat4,Vec3},render::{Draw,MaterialId}};
 use oe_gpu::{Gpu,graphics::{FrameTarget,GraphicsResources,RenderLimits,RenderedImage,PbrView}};
 
 pub(crate) struct GpuPreview{
@@ -18,6 +18,9 @@ impl GpuPreview{
     pub fn label(&self)->String{format!("{} ({:?})",self.gpu.name(),self.gpu.kind())}
     pub fn hardware(&self)->bool{self.gpu.kind()==DeviceKind::Gpu}
     pub fn invalidate_assets(&mut self){self.resources=None;}
+    pub fn update_tint(&mut self,id:MaterialId,material:Material){
+        if self.resources.as_mut().is_some_and(|r|!r.update_tint(id,material)){self.resources=None;}
+    }
     pub fn resident_bytes(&self)->usize{
         self.resources.as_ref().map_or(0,GraphicsResources::resident_bytes)
             +self.target.as_ref().map_or(0,FrameTarget::resident_bytes)

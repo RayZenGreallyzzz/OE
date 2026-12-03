@@ -100,6 +100,8 @@ impl Language{
             "Select a PNG or GLB above, then add it to the scene."=>"Выберите PNG или GLB выше, затем добавьте на сцену.",
             "Static objects and PNG sprites; no physics simulation in this editor yet."=>"Статические объекты и PNG-спрайты; физика в редакторе пока не подключена.",
             "Camera distance"=>"Расстояние камеры",
+            "New scene project"=>"Новый проект сцены","New scene project ready"=>"Новый проект сцены создан",
+            "Start a new scene? Unsaved changes will be lost."=>"Создать новую сцену? Несохранённые изменения будут потеряны.",
             _=>en,
         }
     }

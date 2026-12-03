@@ -3,6 +3,10 @@
 mod theme;
 mod timeline;
 mod project;
+mod imports;
+#[cfg(target_os="android")]
+mod android_picker;
+use imports::Imports;
 use project::Project;
 use timeline::Timeline;
 mod icons;
@@ -81,7 +85,7 @@ enum MobilePage{Scene,Hierarchy,Inspector,Resources,Assistant}
 #[derive(Clone,Copy)]
 enum ProjectAction{New,Save(usize),Load(usize)}
 struct Studio{
-    state:StudioState,preview:Preview,timeline:Timeline,filter:String,logs:Vec<String>,
+    state:StudioState,preview:Preview,timeline:Timeline,imports:Imports,filter:String,logs:Vec<String>,
     brand:TextureHandle,
     asset_selected:usize,
     asset_thumbnails:Option<[TextureHandle;3]>,
@@ -98,7 +102,8 @@ impl Studio{
         let asset_thumbnails=thumbnails::load(&cc.egui_ctx,&preview.assets,preview.draws[0],&preview.budget).ok();
         let timeline=Timeline::new(&preview.budget);
         let project_root=language_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("projects"));
-        Self{state:StudioState::default(),preview,timeline,asset_thumbnails,filter:String::new(),brand:brand::load(&cc.egui_ctx),asset_selected:0,mobile_page:MobilePage::Scene,preview_was_active:false,language,language_path,
+        let imports=Imports::new(language_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("imports")));
+        Self{state:StudioState::default(),preview,timeline,imports,asset_thumbnails,filter:String::new(),brand:brand::load(&cc.egui_ctx),asset_selected:0,mobile_page:MobilePage::Scene,preview_was_active:false,language,language_path,
             project_root,project_slot:1,project_pending:None,project_notice:None,
             logs:vec!["OE Core / physics playground ready".into(),"INFERNO UI foundation / experimental".into()],
             smoke,smoke_profiler:false,smoke_animation:false,frames:0,started:Instant::now()}
@@ -434,7 +439,7 @@ impl Studio{
                                 if theme::asset_card(ui,label,detail,icon,texture,accent,self.asset_selected==i,tablet).clicked(){self.asset_selected=i;}
                             }
                         });
-                        ui.label(lang.text("Importer baseline: PNG / limited GLB (registry pending)"));
+                        if ui.button(lang.text("Open resource manager")).clicked(){self.state.workspace=Workspace::Assets;ctx.request_repaint();}
                     }
                     Dock::Console=>{for l in &self.logs{ui.monospace(l);}}
                     Dock::Tasks=>{ui.label(lang.text("No Studio import jobs. Core task runtime available; integration pending."));}
@@ -492,7 +497,7 @@ impl Studio{
                             if theme::asset_card(ui,label,detail,icon,texture,accent,self.asset_selected==i,false).clicked(){self.asset_selected=i;}
                         }
                     });
-                    ui.label(lang.text("PNG / limited GLB importer; file browser pending"));
+                    if ui.button(lang.text("Open resource manager")).clicked(){self.state.workspace=Workspace::Assets;ctx.request_repaint();}
                 }
                 MobilePage::Assistant=>{
                     theme::title(ui,lang.text("AI ASSISTANT"),VIOLET);
@@ -530,6 +535,8 @@ impl Studio{
                         }
                     }
                 }
+            }else if self.state.workspace==Workspace::Assets{
+                egui::ScrollArea::vertical().id_source("asset_imports").show(ui,|ui|self.imports.show(ui,lang));
             }else if self.state.workspace==Workspace::Animation{
                 let focused=ctx.input(|i|i.focused)||self.smoke;
                 egui::ScrollArea::vertical().id_source("timeline_scroll").show(ui,|ui|{
@@ -574,6 +581,13 @@ impl eframe::App for Studio{
         if self.smoke_profiler&&self.started.elapsed()>Duration::from_secs(1){self.state.workspace=Workspace::Profiler;}
         if self.smoke_animation&&self.started.elapsed()>Duration::from_secs(1)&&self.state.workspace!=Workspace::Animation{self.state.workspace=Workspace::Animation;self.timeline.play();}
         self.header(ctx);
+        let assets_visible=self.state.workspace==Workspace::Assets;
+        #[cfg(not(target_os="android"))]
+        if assets_visible{
+            let dropped=ctx.input(|i|i.raw.dropped_files.iter().filter_map(|f|f.path.clone()).take(65).collect::<Vec<_>>());
+            if !dropped.is_empty(){self.imports.enqueue(dropped);}
+        }
+        self.imports.poll(ctx,assets_visible);
         let screen=ctx.screen_rect();
         let layout=layout_for(screen.width(),screen.height());
         let compact=layout==Layout::Compact;
@@ -587,7 +601,10 @@ impl eframe::App for Studio{
         }else{self.preview.reset_clock();}
         self.preview_was_active=active;
         self.status(ctx);
-        if self.state.workspace==Workspace::Animation{self.center(ctx);}else{
+        if matches!(self.state.workspace,Workspace::Animation|Workspace::Assets){
+            if self.state.workspace==Workspace::Assets{self.timeline.reset_clock();}
+            self.center(ctx);
+        }else{
             self.timeline.reset_clock();
             if compact{self.mobile(ctx);}else{
             if !tablet{self.navigation(ctx);}

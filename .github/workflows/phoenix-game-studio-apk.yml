@@ -77,14 +77,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Sign APK with permanent Phoenix Studio key
+        id: permanent_sign
         env:
           PHOENIX_STUDIO_KEYSTORE_B64: ${{ secrets.PHOENIX_STUDIO_KEYSTORE_B64 }}
           PHOENIX_STUDIO_KEYSTORE_PASSWORD: ${{ secrets.PHOENIX_STUDIO_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
           if [ -z "${PHOENIX_STUDIO_KEYSTORE_B64:-}" ] || [ -z "${PHOENIX_STUDIO_KEYSTORE_PASSWORD:-}" ]; then
-            echo "::error::Configure both permanent Studio signing secrets. Refusing to publish a randomly signed APK."
-            exit 1
+            echo "::notice::Signing secrets not configured. Unsigned build input is available for local permanent signing; no installable APK published."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           umask 077
           ks="$(mktemp "$RUNNER_TEMP/phoenix-studio.XXXXXX.p12")"
@@ -94,7 +96,9 @@ jobs:
           "$signer" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias phoenix-studio --ks-pass env:PHOENIX_STUDIO_KEYSTORE_PASSWORD --key-pass env:PHOENIX_STUDIO_KEYSTORE_PASSWORD --v1-signing-enabled false --v2-signing-enabled true --out app/build/outputs/apk/release/Phoenix-Game-Studio-signed.apk app/build/outputs/apk/release/app-release-unsigned.apk
           "$signer" verify --verbose --print-certs app/build/outputs/apk/release/Phoenix-Game-Studio-signed.apk | tee "$RUNNER_TEMP/phoenix-studio-cert.txt"
           grep -Fx 'Signer #1 certificate SHA-256 digest: 6c8731c6e0836dcca501bfd8e166f1a28395e85327f9687f2fa3292ed7f8097b' "$RUNNER_TEMP/phoenix-studio-cert.txt"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
       - name: Upload permanently signed APK
+        if: steps.permanent_sign.outputs.signed == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: Phoenix-Game-Studio-v0.5.9-signed

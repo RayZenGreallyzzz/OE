@@ -39,3 +39,6 @@ ZIP v5 и контрольная точка v5 содержат необязат
 
 ## v0.5.8
 Необязательные поля arenaPrefs: enemyEnabled (bool, default true), enemyHp (10–100000, default 100), enemyAttack (0–10000, default 12), enemyDefense (0–10000, default 8). ZIP v5 и локальный checkpoint сохраняют настройки, но не временный тестовый инвентарь и бой. Старые проекты нормализуются.
+
+## v0.5.9
+Дополнительные поля `arenaPrefs`: `enemyName` до 48 символов, `enemyColor` #RRGGBB, `enemySpeed` 0–20 м/с, `enemyAggro` 0–60 м, `enemyRange` .2–20 м, `enemyCooldown` .1–60 с, `enemyRespawn` 0–600 с (0 нет), `enemyXP`, `enemyGold` целые 0–100000; `enemySpawns` максимум 12 уникальных {x,y} в координатах клеток (0–512; фактические границы и коллизии проверяются в редакторе). `unlockSkills` bool; `skillOverrides` объект только известных 32 ID, поля `name`, `effect` из закрытого списка, `power` 0–20, `mana` 0–100000, `cooldown` .1–600, `range` .1–30, `hit` .05–1, `statusDuration` .1–60. Старые ZIP v5 и checkpoint нормализуются с исходными параметрами. Произвольный код не импортируется. Тестовые враги и прогресс не сохраняются.

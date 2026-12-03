@@ -49,6 +49,7 @@ impl Frame{
             let material=assets.material(d.material).expect("preflight");
             let texture=material.texture.and_then(|id|assets.texture(id));
             let m=vp*d.model;
+            if !mesh.bounds().visible(m){continue;}
             for indices in mesh.indices().chunks_exact(3){
                 let input=std::array::from_fn(|i|{
                     let v=mesh.vertices()[indices[i] as usize];

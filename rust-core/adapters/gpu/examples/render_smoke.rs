@@ -1,4 +1,4 @@
-use oe_core::{assets::{Assets,Material,TextureId,quad,cube},budget::Budget,camera::Camera,
+use oe_core::{assets::{AlphaMode,Assets,Material,TextureId,quad,cube},budget::Budget,camera::Camera,
     compute::ComputeBackend,lighting::DirectionalLight,ecs::World,math::{Vec3,Quat,Transform},
     render::{extract,Renderable,MeshId,MaterialId}};
 use oe_gpu::{Gpu,graphics::{RenderLimits,RenderedImage,PbrSurface,PbrView,ShadowView}};
@@ -150,6 +150,37 @@ fn main() {
         assert!(i32::from(samples[0][0])-i32::from(samples[1][0])>40,"normal response: {samples:?}");
         drop(mapped);assert_eq!(budget.used(),baseline);
         println!("Tangent normal texture checks: {samples:?}");
+    }
+    // Source-over blending: opaque depth first, distant green before near red.
+    {
+        let baseline=budget.used();
+        let mut scene=Assets::new(budget.clone(),5);
+        let (v,i)=quad();scene.add_mesh(MeshId(1),&v,&i).unwrap();
+        for (id,color,mode) in [(1,[255,0,0,128],AlphaMode::Blend),
+            (2,[0,255,0,128],AlphaMode::Blend),(3,[0,0,255,255],AlphaMode::Opaque),
+            (4,[23,45,67,0],AlphaMode::Opaque)]{
+            scene.add_material(MaterialId(id),Material{color,texture:None}).unwrap();
+            scene.set_alpha_mode(MaterialId(id),mode).unwrap();
+        }
+        let make=|id,z|{let mut d=draws[0];d.material=MaterialId(id);
+            d.model=Transform{translation:Vec3::new(0.,0.,z),..Transform::default()}.matrix();d};
+        let near=make(1,-2.);let far=make(2,-3.);let back=make(3,-4.);let occluder=make(4,-1.5);
+        assert!(gpu.prepare_graphics(&scene,&[near,far,back],limits).is_err());
+        let snapshot=gpu.prepare_graphics_cutout(&scene,&[near,far,back,occluder],limits).unwrap();
+        for order in [[near,far,back],[back,near,far],[far,back,near]]{
+            gpu.render_to_target(&snapshot,&mut target,&order,vp,clear,limits).unwrap();
+            let image=gpu.read_target(&target).unwrap();
+            let p=pixel(&image,63,47);
+            for (actual,expected) in p.into_iter().zip([128,64,63,255]){
+                assert!((i32::from(actual)-expected).abs()<=2,"blend pixel {p:?}");
+            }
+            assert_eq!(pixel(&image,0,0),clear);
+        }
+        gpu.render_to_target(&snapshot,&mut target,&[near,far,occluder,back],vp,clear,limits).unwrap();
+        let image=gpu.read_target(&target).unwrap();
+        assert_eq!(pixel(&image,63,47),[23,45,67,255]);
+        drop(image);drop(snapshot);drop(scene);assert_eq!(budget.used(),baseline);
+        println!("Alpha blend: source-over, sorting, opaque depth occlusion and opaque alpha override passed");
     }
     // Tilt a nonuniformly scaled quad. Its center remains in view; the
     // geometric normal should match a CPU reference in world space.

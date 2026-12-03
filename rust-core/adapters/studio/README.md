@@ -771,3 +771,32 @@ actual environment reflection, authored normals and fuller glTF,
 asynchronous shared-device viewport, shadow target reuse and
 hardware/device QA. APK distribution deferred per owner. Original
 signing credentials not used or committed.
+
+
+## V21 — material alpha modes
+
+Core Assets supports Opaque (ignore alpha), Mask (default, threshold
+128), and Blend (straight-alpha source-over). GPU scene snapshots use
+a shared explicit bind-group layout for opaque and blended pipelines.
+The latter is allocated only when a snapshot contains a blend material.
+Opaque/masked surfaces write depth first; blend surfaces retain depth
+testing without writing depth, sorted far-to-near by projected mesh
+bounds center, with original submission order for ties. Blend surfaces
+receive shadows but do not cast them. Opaque ignores texture/material
+alpha in color and shadow passes. Legacy strict opaque API still
+rejects alpha-bearing inputs and blend material mode.
+
+Source-over happens in the existing RGBA8 display-space target, not
+linear HDR. This is approximate object sorting, not per-triangle or
+order-independent transparency, refraction, or physically based glass.
+Intersecting or concave meshes may show ordering artifacts. CPU fallback
+respects Opaque and uses Mask for Blend; no CPU smooth blending.
+Studio Materials exposes alpha modes and stores them in OEPROJ06.
+Older V1..V5 files default to Mask. V6 cannot open in older versions.
+New GPU smoke checks known composite colors independent of draw order,
+opaque depth occlusion and alpha override; project migration and
+material duplication/restoration tests extended. No measured speedup.
+V20 CI was still queued at V21 inspection; V21 requires verification.
+VersionCode 21 source only, no distributed APK or signing key use.
+Remaining graphics work: environment reflection/HDR, viewport tools,
+asynchronous presentation, quality/performance QA and richer assets.

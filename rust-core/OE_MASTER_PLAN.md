@@ -162,7 +162,8 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 27 QA: CI #407 (46955393052), Linux stable 122 core + 18 importer tests; six task runtime tests passed, smoke 8 completions/7 applied/1 stale rejected/27 host polls, budget released. Ten jobs successful, three macOS jobs queued at inspection.
 - [x] Stage 28 code: opt-in ContactConfig (uniform Coulomb friction 0..1, optional four arena walls), step_spatial_contacts, ContactReport with wall-body visits; normal-impulse-limited tangent correction, mass-weighted pair friction, static contact constraints after each solver pass. Existing APIs keep zero friction/no walls. Five added unit tests (floor friction/no reversal, pair momentum/energy, arena corner bounce, invalid settings/oversized sphere rollback, limit rollback), 16-body/500-step contact arena smoke wired into core CI. New CI pending. Discrete translational model only; no angular inertia/rolling/static-vs-kinetic distinction, ceiling, CCD or stacking guarantee. Playground remains on prior API; Stage 28 not yet connected to Studio controls.
 - [x] Stage 28 core QA: CI #563 all 17 jobs successful; all five tests and 16-body/500-step arena smoke passed. Playground and Studio contact controls added in V9; integration CI/device QA pending.
-- [ ] Verify V9 integration CI and physical device launch.
+- [x] V9 integration CI #573: all 17 jobs successful.
+- [ ] Physical V9 launch and permanent signing upgrade test.
 - [x] Stage 29.1 code: bounded local transform animation clips and player; seven unit tests and 64-entity smoke wired into core CI.
 - [ ] Stage 29.1 QA, separate animation preview and interactive Studio timeline; skeletal animation/clip import follow.
 - [ ] Remaining macOS checks for current head and physical v6 interactions remain open.
@@ -493,3 +494,53 @@ Next verify CI, then integrate a dedicated non-physics animation preview
 and timeline with scrubbing, followed by skeletal/clip import.
 V9 CI #573 (47081147297) queued at inspection; no V9 APK claim.
 Core main and existing editor untouched; INFERNO brand unchanged.
+
+## Release signing and workspace completion gate (user request 2026-12-03)
+
+V9 integration CI #573 (47081147297) all 17 jobs succeeded. Stage 29.1 CI
+#580 (47081931647): at inspection 13 jobs succeeded, four macOS jobs not
+complete; all seven animation tests and 64-entity/300-step/19200-pose smoke
+passed on Linux stable. V8 and V9 APKs have the same game.oe.studio package
+but distinct debug certificate fingerprints. Neither debug signature can
+be replaced in place by an unrelated key. Existing debug installs require
+one-time removal (private app data lost) before installing permanent-key
+release. Keep game.oe.studio and monotonically increasing versionCode.
+
+Created and validated a password-encrypted RSA3072 PKCS12 signing key,
+alias oe-studio, certificate valid until 2066-12-03. Public SHA256 pin:
+d514e4735518c938244319e6a41897767439a6e1f0c1458f387fcfec21d95a28.
+Private keystore and password provided separately to the project owner,
+NOT committed. Owner must configure repository Actions secrets
+OE_STUDIO_KEYSTORE_B64 (base64 of PKCS12 bytes) and OE_STUDIO_KEY_PASSWORD.
+GitHub integration cannot create secrets. On trusted branch pushes/manual
+runs, CI signs release using secrets, verifies single signer and pin,
+uploads only APK, cleans temporary key. Without both secrets, only
+explicitly named debug-smoke artifact is available; partial secret setup
+fails. Never deliver debug-smoke artifact as an upgrade. New signing CI
+and actual two-version Android update test pending. Key backup and password
+must remain private and recoverable; no secrets in logs/artifacts/git.
+For production distribution reassess owner-controlled signing custody.
+
+User notes many incomplete tabs. Stop adding placeholder workspaces;
+complete existing tabs in vertical slices through real core APIs, with
+EN/RU, touch/desktop layout and CI/device checks. Keep approved INFERNO
+artwork, original dragon, ECO, main and existing editor unchanged.
+
+| Workspace | Current actual function | Next acceptance gate |
+|---|---|---|
+| Game | Bounded CPU physics scene, read-only inspector | Editable scene/project save/load; GPU viewport later |
+| Hybrid | Same physics preview, no combined AI runtime | Real game/agent integration with explicit permissions |
+| Profiler | CPU preview times and logical budget | Measured process/GPU telemetry where supported |
+| Assets | Resident mesh/material previews in dock/mobile; central workspace placeholder | Registry, file picker, bounded background PNG/GLB import, visible errors |
+| Animation / Timeline | Core local TRS clips verified on Linux; UI placeholder | Separate non-physics preview, playback, seek/scrub, loop, real keyframes |
+| Materials | Inspector swatch only; workspace placeholder | Edit real material, preview and save |
+| Audio | Workspace placeholder | Stage 30 playback/mixer and asset integration |
+| AI | Placeholder; backend not connected | Safe model registry, real local backend, permissions/tools |
+| Code | Placeholder | Project text editing, validation and explicit execution policy |
+| Nodes | Placeholder | Typed graph, validation and bounded execution |
+
+Priority: verify permanent signing and upgrade; Stage 29.2 Animation/Timeline,
+then project/assets/inspector/material workflow, Stage 30 audio, Stage 31
+navigation, and AI/code/nodes/hybrid integration as dependencies permit.
+Core and editor work proceed in dependency order; do not mark placeholder
+tabs complete merely because they display a panel.

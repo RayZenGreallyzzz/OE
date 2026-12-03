@@ -1,7 +1,7 @@
 //! Reference offscreen GPU renderer: indexed opaque textured meshes and depth.
 //! Synchronous resident snapshots and optional directional diffuse lighting.
 use super::{Gpu, transfer_backend};
-use oe_core::{assets::{Assets,Material,TextureId}, budget::Reservation, device_buffer::TransferError,
+use oe_core::{assets::{Assets,Bounds,Material,TextureId}, budget::Reservation, device_buffer::TransferError,
     math::{Mat4,Vec3}, lighting::DirectionalLight, render::{Draw,MeshId,MaterialId}};
 use std::{collections::{HashMap,HashSet},sync::{mpsc,Arc}};
 
@@ -64,6 +64,7 @@ struct ResidentMesh {
     vertex: wgpu::Buffer,
     index: wgpu::Buffer,
     indices: u32,
+    bounds:Bounds,
 }
 struct ResidentTexture {
     _texture: wgpu::Texture,
@@ -203,7 +204,7 @@ impl Gpu {
                 let index=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label:Some("oe resident indices"),contents:bytemuck::cast_slice(mesh.indices()),usage:B::INDEX,
                 });
-                meshes.insert(id,ResidentMesh {vertex,index,indices:mesh.indices().len() as u32});
+                meshes.insert(id,ResidentMesh {vertex,index,indices:mesh.indices().len() as u32,bounds:mesh.bounds()});
             }
             for id in texture_ids {
                 let (tw,th,texels)=match id {
@@ -329,6 +330,7 @@ impl Gpu {
             prepared.try_reserve_exact(draws.len()).map_err(transfer_backend)?;
             for draw in draws {
                 let mesh=resources.meshes.get(&draw.mesh).expect("preflight mesh");
+                if !mesh.bounds.visible(vp*draw.model){continue;}
                 let material=resources.materials.get(&draw.material).expect("preflight material");
                 let texture=resources.textures.get(&material.texture).expect("snapshot texture");
                 let mut params=[0.0f32;48];

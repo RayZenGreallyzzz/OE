@@ -14,6 +14,9 @@ fn read_asset(path:&Path,budget:&Budget)->Result<Asset,String>{read_asset_store(
 pub(crate) fn load_mesh(path:&Path,budget:&Budget)->Result<ImportedMesh,String>{
     match read_asset(path,budget)?{Asset::Mesh(m)=>Ok(m),_=>Err("Expected GLB mesh".into())}
 }
+pub(crate) fn load_image(path:&Path,budget:&Budget)->Result<ImportedImage,String>{
+    match read_asset(path,budget)?{Asset::Image(i)=>Ok(i),_=>Err("Expected PNG image".into())}
+}
 fn read_asset_store(path:&Path,budget:&Budget,library:Option<&Path>)->Result<Loaded,String>{
     let meta=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
     if !meta.is_file(){return Err("Not a regular file".into());}
@@ -41,7 +44,7 @@ fn read_asset_store(path:&Path,budget:&Budget,library:Option<&Path>)->Result<Loa
     Ok(Loaded{asset,saved})
 }
 pub struct Imports{
-    budget:Budget,queue:VecDeque<(PathBuf,bool)>,worker:Option<(String,mpsc::Receiver<Result<Loaded,String>>)>,
+    budget:Budget,queue:VecDeque<(PathBuf,bool)>,worker:Option<(String,bool,mpsc::Receiver<Result<Loaded,String>>)>,
     entries:Vec<Entry>,selected:Option<usize>,texture:Option<TextureHandle>,model:Option<crate::model_preview::ModelPreview>,
     input:String,notice:String,owned_batch:Option<PathBuf>,inbox:Option<PathBuf>,
     library:Option<PathBuf>,library_files:Vec<PathBuf>,library_dirty:bool,page:usize,
@@ -56,13 +59,15 @@ impl Imports{
     }
     fn idle(&self)->bool{self.worker.is_none()&&self.queue.is_empty()}
     pub fn poll(&mut self,ctx:&egui::Context,visible:bool){
-        if let Some((name,rx))=&self.worker{
+        if let Some((name,persist,rx))=&self.worker{
             let done=match rx.try_recv(){Ok(r)=>Some(r),Err(mpsc::TryRecvError::Empty)=>None,
                 Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Import worker stopped".into()))};
             if let Some(result)=done{
                 self.library_dirty=true;
                 let (result,saved)=match result{Ok(v)=>(Ok(v.asset),v.saved),Err(e)=>(Err(e),None)};
+                let auto_select=visible&&result.is_ok()&&(!*persist||self.selected.is_none());
                 self.entries.push(Entry{name:name.clone(),result,saved});self.worker=None;
+                if auto_select{self.select(self.entries.len()-1,ctx);}
             }
         }
         if self.idle(){
@@ -97,7 +102,7 @@ impl Imports{
                         loaded
                     });let _=tx.send(result);
                 }){
-                    Ok(_)=>self.worker=Some((name,rx)),
+                    Ok(_)=>self.worker=Some((name,persist,rx)),
                     Err(e)=>self.entries.push(Entry{name,result:Err(e.to_string()),saved:None}),
                 }
             }
@@ -117,6 +122,14 @@ impl Imports{
         let e=self.entries.get(self.selected?)?;
         let name=e.saved.as_ref()?.file_name()?.to_str()?;
         match &e.result{Ok(Asset::Mesh(mesh))=>Some((name,mesh)),_=>None}
+    }
+    pub(crate) fn selected_image(&self)->Option<(&str,&ImportedImage)>{
+        let e=self.entries.get(self.selected?)?;
+        let name=e.saved.as_ref()?.file_name()?.to_str()?;
+        match &e.result{Ok(Asset::Image(image))=>Some((name,image)),_=>None}
+    }
+    pub(crate) fn selected_name(&self)->Option<&str>{
+        self.entries.get(self.selected?).map(|e|e.name.as_str())
     }
     fn select(&mut self,index:usize,ctx:&egui::Context){
         self.selected=Some(index);self.texture=None;self.model=None;
@@ -158,7 +171,7 @@ impl Imports{
         });
         let ok=self.entries.iter().filter(|e|e.result.is_ok()).count();
         ui.label(format!("{} {} | {} {} | {} {}",lang.text("Imported"),ok,lang.text("Failed"),self.entries.len()-ok,lang.text("Queued"),self.queue.len()));
-        if let Some((name,_))=&self.worker{ui.label(format!("{}: {name}",lang.text("Importing")));ui.spinner();}
+        if let Some((name,_,_))=&self.worker{ui.label(format!("{}: {name}",lang.text("Importing")));ui.spinner();}
         ui.label(format!("{} {:.2}/{:.0} MiB",lang.text("Logical RAM"),self.budget.used() as f64/1048576.,self.budget.limit() as f64/1048576.));
         if !self.notice.is_empty(){ui.label(&self.notice);}
         let mut selected=None;
@@ -193,7 +206,7 @@ impl Imports{
             if self.queue.try_reserve(1).is_ok(){self.queue.push_back((p,false));}
             else{self.notice="Queue allocation failed".into();}
         }
-        ui.colored_label(Color32::GRAY,lang.text("Scene insertion and project asset references pending."));
+        ui.colored_label(Color32::GRAY,lang.text("Select a PNG or GLB above, then add it to the scene."));
     }
 }
 #[cfg(test)]
@@ -240,6 +253,26 @@ mod tests{
         let rebuilt=crate::scene_editor::SceneEditor::restore(&records,Some(&lib),budget.clone()).unwrap();
         assert_eq!(rebuilt.records(),records);
         drop(rebuilt);assert_eq!(budget.used(),0);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]fn png_sprite_scene_render_duplicate_and_project_restore(){
+        let root=std::env::temp_dir().join(format!("oe-sprite-{}",std::process::id()));
+        let _=fs::remove_dir_all(&root);fs::create_dir_all(&root).unwrap();
+        let input=root.join("test.png");let lib=root.join("library");
+        fs::write(&input,PNG).unwrap();let budget=Budget::new(MEMORY);
+        let loaded=read_asset_store(&input,&budget,Some(&lib)).unwrap();
+        let source=loaded.saved.as_ref().unwrap().file_name().unwrap().to_str().unwrap();
+        let Asset::Image(image)=&loaded.asset else{panic!("PNG fixture")};
+        let mut scene=crate::scene_editor::SceneEditor::new(budget.clone());
+        scene.add_image(source,image).unwrap();
+        let frame=scene.test_frame();
+        assert!(frame.rgba().chunks_exact(4).any(|p|p==image.rgba()));
+        drop(frame);
+        let used=budget.used();scene.add_image(source,image).unwrap();assert_eq!(budget.used(),used);
+        let records=scene.records();drop(scene);drop(loaded);
+        fs::remove_file(input).unwrap();
+        let restored=crate::scene_editor::SceneEditor::restore(&records,Some(&lib),budget.clone()).unwrap();
+        assert_eq!(restored.records(),records);drop(restored);assert_eq!(budget.used(),0);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]fn validated_original_persists_and_reopens(){

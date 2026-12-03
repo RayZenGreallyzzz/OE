@@ -31,6 +31,7 @@ public class MainActivity extends Activity {
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.rgb(11, 9, 25));
         web.setBackgroundColor(Color.rgb(11, 9, 25));
+        web.setOnLongClickListener(v -> { WebView.HitTestResult hit = web.getHitTestResult(); return hit == null || hit.getType() != WebView.HitTestResult.EDIT_TEXT_TYPE; });
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
         try (InputStream in = getAssets().open("branding/splash.jpg")) {
             startupArtwork = new ImageView(this);

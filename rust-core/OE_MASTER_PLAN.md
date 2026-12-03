@@ -650,3 +650,35 @@ batch regression. V12 source committed; build and physical Android SAF
 multi-select/permission/lifecycle QA pending. Next: verify build; implement
 resource persistence, preview and scene insertion, expand formats in
 dependency order, then inspector/material editing. Do not add placeholders.
+
+## V12 QA / V13 import test limits (owner request)
+
+CI #642 (47132646511): Android Studio, Linux Studio and Windows Studio
+successful; Linux Studio 18 tests and eight layout captures passed,
+including mixed PNG/GLB queue and invalid-file continuation. Remaining
+native/macOS jobs not complete at inspection. V12 Android debug artifact
+15740860834 re-signed locally using the pinned owner's certificate.
+APK 13394331 bytes SHA256
+1300131073821c781847ac3b855ba56644fdebb62b3ddd39c11b5bd0f1550497.
+Both v2/v3 signatures cryptographically verified, ZIP payload unchanged
+except signature metadata, classes.dex and AArch64 library checked.
+Official apksigner unavailable locally. V12 still has old test limits;
+physical SAF and in-place upgrade not yet verified.
+
+Owner requests removing import limits for testing. V13 removes fixed
+64-file count, 4 MiB file limit, 64 MiB staging batch cap, desktop drop
+65-item truncation, and old fixed geometry/1024px thresholds. Android
+stages user-authorized documents with a 128 MiB free-space reserve.
+Decoder reads actual file size under shared 256 MiB cooperative logical
+budget (formerly 32 MiB); allocation failure/insufficient budget becomes
+per-file error. PNG max dimension remains the implementation ceiling
+16384, pixel count constrained by available budget; GLB JSON capped at
+16 MiB with 32 MiB logical parser allowance; mesh counts budget-derived.
+Texture preview downsampled to <=512px for UI only, full decoded pixels
+retained. No claim of unlimited file size or actual RSS bound; streaming,
+persistent assets, paging and memory eviction remain needed for very large
+libraries. No new format support, original dragon unchanged. Tests changed
+to queue 1024 paths and decode a valid GLB >5 MiB, reject insufficient
+budget and verify release. V13 versionCode 13, same package/key policy.
+New CI and device QA pending. Resume resource persistence, model preview
+and insertion after validating V13.

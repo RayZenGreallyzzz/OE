@@ -95,6 +95,10 @@ impl Language{
             "Add cube"=>"Добавить куб","Duplicate object"=>"Дублировать объект","Delete object"=>"Удалить объект",
             "Open scene editor"=>"Открыть редактор сцены","Add selected model to scene"=>"Добавить выбранную модель на сцену",
             "CPU preview up to 60000 triangles; original geometry unchanged."=>"CPU-превью до 60000 треугольников; исходная геометрия не изменяется.",
+            "Add PNG sprite to scene"=>"Добавить PNG на сцену","Selected resource"=>"Выбранный ресурс",
+            "Select an imported PNG or GLB below."=>"Выберите импортированный PNG или GLB ниже.",
+            "Select a PNG or GLB above, then add it to the scene."=>"Выберите PNG или GLB выше, затем добавьте на сцену.",
+            "Static objects and PNG sprites; no physics simulation in this editor yet."=>"Статические объекты и PNG-спрайты; физика в редакторе пока не подключена.",
             _=>en,
         }
     }

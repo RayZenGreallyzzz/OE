@@ -13,7 +13,7 @@ use locale::Language;
 use std::path::PathBuf;
 use eframe::egui::{self,Color32,RichText,Vec2,TextureHandle,TextureOptions};
 use oe_core::{assets::Assets,budget::Budget,camera::Camera,ecs::Entity,math::{Quat,Transform,Vec3,Vec2 as CoreVec2},
-    physics::SphereBody,picking::Ray,playground::{self,Playground},render::Draw,software::Frame};
+    physics::SphereBody,picking::Ray,playground::{self,Playground,PlaygroundReport},render::Draw,software::Frame};
 use state::{Dock,Playback,StudioState,Workspace,WORKSPACES,compact_layout,layout_for,Layout,Profile,preview_active};
 use theme::*;
 use std::time::{Duration,Instant};
@@ -28,6 +28,7 @@ struct Preview{
     scene:Playground,assets:Assets,budget:Budget,frame:Frame,draws:Vec<Draw>,
     camera:Camera,texture:Option<TextureHandle>,selected:Option<Entity>,
     last:Instant,dirty:bool,work_ms:f64,profile:Profile,metrics:PreviewMetrics,
+    contacts:PlaygroundReport,
 }
 impl Preview{
     fn new(profile:Profile)->Self{
@@ -38,12 +39,12 @@ impl Preview{
         let rotation=Quat::from_axis_angle(Vec3::new(1.,0.,0.),-0.36).unwrap();
         let position=Vec3::new(0.,1.5,0.)+rotation.rotate(Vec3::new(0.,0.,8.));
         let camera=Camera::perspective(position,rotation,0.9,w as f32/h as f32,0.1,100.).unwrap();
-        let scene=Playground::new().unwrap();let mut draws=Vec::with_capacity(playground::DRAWS);scene.extract(&mut draws);
+        let mut scene=Playground::new().unwrap();scene.set_contacts(0.35,true).expect("valid contact defaults");let mut draws=Vec::with_capacity(playground::DRAWS);scene.extract(&mut draws);
         Self{scene,assets,frame:Frame::new(w,h,&budget).unwrap(),budget,
             draws,camera,texture:None,selected:None,
-            last:Instant::now(),dirty:true,work_ms:0.,profile,metrics:PreviewMetrics::default()}
+            last:Instant::now(),dirty:true,work_ms:0.,profile,metrics:PreviewMetrics::default(),contacts:PlaygroundReport::default()}
     }
-    fn reset(&mut self){self.scene.restart();self.scene.extract(&mut self.draws);self.reset_clock();self.dirty=true;}
+    fn reset(&mut self){self.contacts=PlaygroundReport::default();self.scene.restart();self.scene.extract(&mut self.draws);self.reset_clock();self.dirty=true;}
     fn reset_clock(&mut self){self.scene.reset_clock();self.last=Instant::now();}
     fn set_profile(&mut self,profile:Profile)->Result<(),String>{
         if self.profile==profile{return Ok(());}
@@ -57,7 +58,7 @@ impl Preview{
         let elapsed=if elapsed>Duration::from_millis(250){self.scene.reset_clock();Duration::ZERO}else{elapsed};
         self.last=Instant::now();
         if playback==Playback::Playing{
-            self.scene.advance(elapsed,&self.budget).map_err(|e|format!("{e:?}"))?;
+            self.contacts=self.scene.advance(elapsed,&self.budget).map_err(|e|format!("{e:?}"))?;
         }
         self.scene.extract(&mut self.draws);
         self.frame.clear([15,20,31,255]);
@@ -151,6 +152,23 @@ impl Studio{
                             if let Err(e)=self.preview.set_profile(profile){self.log(e);}
                         }
                     }
+                });
+                ui.menu_button(lang.text("Physics"),|ui|{
+                    let c=self.preview.scene.contacts();
+                    let mut friction=c.friction;let mut arena=c.arena.is_some();
+                    let a=ui.add(egui::Slider::new(&mut friction,0.0..=1.0).text(lang.text("Contact friction"))).changed();
+                    let b=ui.checkbox(&mut arena,lang.text("Arena bounds (6 × 6)")).changed();
+                    if a||b{if let Err(e)=self.preview.scene.set_contacts(friction,arena){self.log(format!("{e:?}"));}}
+                    ui.label(lang.text("Logical walls; no wall meshes."));
+                    if ui.add_enabled(self.preview.selected.is_some_and(|e|self.preview.scene.world().get::<SphereBody>(e).is_some()),egui::Button::new(lang.text("Kick selected sphere"))).clicked(){
+                        if let Some(e)=self.preview.selected{
+                            match self.preview.scene.kick_selected(e){Ok(true)=>{self.preview.dirty=true;},Ok(false)=>self.log(lang.text("Impulse rejected (speed limit)")),Err(e)=>self.log(format!("{e:?}"))}
+                        }
+                    }
+                    ui.label(lang.text("Last simulation batch"));
+                    ui.label(format!("{}: {}",lang.text("Floor contacts"),self.preview.contacts.floor_contacts));
+                    ui.label(format!("{}: {}",lang.text("Wall contacts"),self.preview.contacts.wall_bodies));
+                    ui.label(format!("{}: {}",lang.text("Sphere contact visits"),self.preview.contacts.sphere_contacts));
                 });
                 ui.separator();
                 let size=if compact{[62.,40.]}else{[62.,26.]};
@@ -449,7 +467,7 @@ impl Studio{
 }
 impl eframe::App for Studio{
     fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
-        if self.smoke&&self.frames==0{self.state.play();self.started=Instant::now();self.preview.selected=self.preview.draws.get(3).map(|d|d.entity);}
+        if self.smoke&&self.frames==0{self.state.play();self.started=Instant::now();self.preview.selected=self.preview.draws.get(3).map(|d|d.entity);assert!(self.preview.scene.kick_selected(self.preview.selected.unwrap()).unwrap());}
         if self.smoke_profiler&&self.started.elapsed()>Duration::from_secs(1){self.state.workspace=Workspace::Profiler;}
         self.header(ctx);
         let screen=ctx.screen_rect();
@@ -474,7 +492,7 @@ impl eframe::App for Studio{
         self.frames+=1;
         if self.smoke&&self.started.elapsed()>Duration::from_secs(6){
             if self.smoke_profiler{assert_eq!(self.state.workspace,Workspace::Profiler);println!("OE Studio profiler smoke passed");}
-            assert!(self.preview.texture.is_some());assert!(self.asset_thumbnails.is_some());assert!(self.preview.metrics.summary().count>0);assert_eq!(self.preview.draws.len(),playground::DRAWS);
+            assert!(self.preview.texture.is_some());assert_eq!(self.preview.scene.contacts().friction,0.35);assert!(self.preview.scene.contacts().arena.is_some());assert!(self.asset_thumbnails.is_some());assert!(self.preview.metrics.summary().count>0);assert_eq!(self.preview.draws.len(),playground::DRAWS);
             println!("OE Studio smoke passed: {} UI updates, live {} draws, layout={} locale={}",self.frames,self.preview.draws.len(),match layout{Layout::Compact=>"compact",Layout::Tablet=>"tablet",Layout::Wide=>"wide"},self.language.code());
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }else if (visible_now&&self.state.playback==Playback::Playing)||self.smoke{ctx.request_repaint_after(self.preview.profile.period());}

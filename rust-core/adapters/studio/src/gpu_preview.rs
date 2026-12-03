@@ -76,6 +76,11 @@ mod tests{
         assert!(retained>0);assert_eq!(budget.used(),baseline+retained);
         let image=p.render(&assets,&[draw],camera.view_projection(),(160,90),RenderLimits::default(),true,0.25,None).unwrap();
         drop(image);assert_eq!(p.resident_bytes(),retained);
+        p.update_tint(MaterialId(1),Material{color:[40,190,90,255],texture:None});
+        assert_eq!(p.resident_bytes(),retained);
+        let image=p.render(&assets,&[draw],camera.view_projection(),(160,90),RenderLimits::default(),false,0.25,None).unwrap();
+        assert!(image.rgba().chunks_exact(4).any(|x|x==[40,190,90,255]));
+        drop(image);assert_eq!(budget.used(),baseline+retained);
         p.invalidate_assets();assert!(p.resident_bytes()<retained);
         drop(p);assert_eq!(budget.used(),baseline);
     }

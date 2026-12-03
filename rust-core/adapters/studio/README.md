@@ -305,3 +305,28 @@ No higher-resolution header integrated yet: original lossless source
 preserved separately, existing header and launcher assets unchanged.
 Need actual V8 screenshots/device validation before claiming visual
 improvement or performance. Main and core untouched.
+
+## Stage 28 QA and UI-02.11 — interactive contact physics
+
+CI #563 (47075936833), head 7f7e2bbb78a59c2cf707c694cea7595d0d8b2821:
+all 17 Rust jobs completed successfully, including macOS, Windows, Linux,
+Android core/GPU/Studio and native adapters. Five new contact tests passed.
+Linux stable core suite 127 tests (100+6+1+6+5+7+1+1) and 18 importer
+tests. Arena smoke: 16 spheres, 500 steps, 5877 floor body visits,
+1326 wall body visits, 14032 sphere contact visits; scratch budget released
+each step. Counts are visits, not unique contacts over the whole run.
+
+Playground now exposes validated opt-in contact settings and a fixed
+6x6 logical arena, plus a capped impulse for a selected dynamic sphere.
+Legacy Playground defaults remain frictionless/no walls for existing hosts.
+Studio enables friction 0.35 and arena by default for its diagnostic scene.
+Physics menu in both languages exposes friction 0..1, arena checkbox,
+selected sphere impulse and last simulation batch contact counts.
+Walls are logical constraints, not rendered wall meshes. Settings apply
+on next step and are retained through demo reset, not across app restarts.
+No new graphics assets or dependencies; existing ECO resolution/cadence,
+original dragon and existing editor retained. New playground regression
+checks validation, kick selection, wall hit, bounds, budget and reset;
+Studio smoke exercises selected impulse and checks contact defaults.
+Android versionCode 9 (0.1-inferno-physics). New integration CI and physical
+device QA pending; Stage 29 animation remains next core milestone.

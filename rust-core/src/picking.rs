@@ -1,4 +1,4 @@
-//! Perspective screen rays and bounded analytic sphere picking.
+//! Perspective screen rays and bounded analytic sphere and box picking.
 use crate::{camera::Camera,math::{Vec2,Vec3}};
 
 #[derive(Debug,Clone,Copy,PartialEq)]
@@ -26,6 +26,29 @@ impl Ray{
         let y=(1.-2.*(position.y/viewport.y))/m[1][1];
         let local=Vec3::new(x,y,-1.).normalized()?;
         Self::new(camera.position,camera.rotation.rotate(local))
+    }
+    /// Intersect a local AABB under a positive-scale TRS. Parameter t
+    /// remains a world distance, including under nonuniform scale.
+    pub fn box_trs(self,bounds:crate::assets::Bounds,t:crate::math::Transform,max_distance:f32)->Option<f32>{
+        if !max_distance.is_finite()||max_distance<0.||!finite(t.translation)||!finite(t.scale)
+            ||t.scale.x<=0.||t.scale.y<=0.||t.scale.z<=0.{return None;}
+        let [x,y,z,w]=t.rotation.xyzw();
+        let inv=crate::math::Quat::from_xyzw(-x,-y,-z,w)?;
+        let origin=inv.rotate(self.origin-t.translation);
+        let direction=inv.rotate(self.direction);
+        let mut near=0f64;let mut far=f64::from(max_distance);
+        for (o,d,s,lo,hi) in [(origin.x,direction.x,t.scale.x,bounds.min.x,bounds.max.x),
+            (origin.y,direction.y,t.scale.y,bounds.min.y,bounds.max.y),
+            (origin.z,direction.z,t.scale.z,bounds.min.z,bounds.max.z)]{
+            if ![o,d,s,lo,hi].iter().all(|v|v.is_finite())||lo>hi{return None;}
+            let o=f64::from(o)/f64::from(s);let d=f64::from(d)/f64::from(s);
+            let lo=f64::from(lo);let hi=f64::from(hi);
+            if d.abs()<1e-15{if o<lo||o>hi{return None;}continue;}
+            let a=(lo-o)/d;let b=(hi-o)/d;
+            near=near.max(a.min(b));far=far.min(a.max(b));
+            if near>far{return None;}
+        }
+        Some(near as f32)
     }
     /// First nonnegative surface intersection, including rays starting inside.
     pub fn sphere(self,center:Vec3,radius:f32,max_distance:f32)->Option<f32>{
@@ -60,6 +83,20 @@ mod tests{
         assert!(Ray::from_screen(cam,Vec2::new(200.,50.),size).is_none());
         let ortho=Camera::orthographic(Vec3::ZERO,Quat::IDENTITY,1.,1.,0.1,10.).unwrap();
         assert!(Ray::from_screen(ortho,Vec2::new(100.,50.),size).is_none());
+    }
+    #[test]
+    fn box_trs_world_distance_and_flat_sprite(){
+        use crate::{assets::Bounds,math::Transform};
+        let ray=Ray::new(Vec3::ZERO,Vec3::new(0.,0.,-1.)).unwrap();
+        let b=Bounds{min:Vec3::new(-0.5,-0.5,-0.5),max:Vec3::new(0.5,0.5,0.5)};
+        let t=Transform{translation:Vec3::new(0.,0.,-5.),scale:Vec3::new(2.,1.,4.),..Transform::default()};
+        assert_eq!(ray.box_trs(b,t,100.),Some(3.));
+        assert!(ray.box_trs(b,t,2.).is_none());
+        let t=Transform{translation:Vec3::new(10.,0.,-5.),..t};
+        assert!(ray.box_trs(b,t,100.).is_none());
+        let flat=Bounds{min:Vec3::new(-0.5,-0.5,0.),max:Vec3::new(0.5,0.5,0.)};
+        let t=Transform{translation:Vec3::new(0.,0.,-5.),..Transform::default()};
+        assert_eq!(ray.box_trs(flat,t,100.),Some(5.));
     }
     #[test]
     fn sphere_hit_miss_inside_range(){

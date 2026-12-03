@@ -740,3 +740,34 @@ shared-device asynchronous GPU presentation, lighting/quality benchmarks,
 editor viewport/asset usability. Larger visual systems (terrain, water,
 particles, skeleton animation, XR) remain separate later work. Do not
 mark the full graphics roadmap finished based on this source slice.
+
+## V20 — normal maps and directional light editing
+
+V19 CI 47174072827: Android ARM64 Studio, Linux/Windows Studio and core
+tests passed. Software Vulkan render_smoke passed PBR, 437 shadow-darkened
+receiver pixels, cutout and resident resources. Native adapter job failed
+later in import_scene because its exact-budget test reserved 256 bytes
+for uniforms but missed the additional 4-byte dummy depth texture.
+Adjusted the explicit test allowance; full native retest required.
+No physical GPU benchmark inferred from llvmpipe.
+
+V20 adds optional normal texture per material in core Assets with
+validated references and texture lifetime. GPU uploads the normal
+texture once by ID, reconstructs tangent basis from world-position
+and UV derivatives, uses linear RGB (+X tangent/+Y increasing UV)
+only in PBR mode; degenerate UVs retain geometric normals. No authored
+smooth normals, normal strength, mip filtering or GLB material import.
+Assets can assign a saved PNG as normal map on the selected object;
+Materials can remove it or reset material. Shared normal/base texture
+references are retained until unused. OEPROJ05 stores the local PNG
+basename and reads V1..V4; older Studio versions cannot read V5.
+Light azimuth/elevation affect both Lambert and PBR. Light settings
+remain session-only. New tests cover normal response, reference
+lifetime, project migration and normal map restoration.
+VersionCode 20 source only. No signed APK distributed.
+
+Outstanding: viewport direct manipulation, smooth transparency/sorting,
+actual environment reflection, authored normals and fuller glTF,
+asynchronous shared-device viewport, shadow target reuse and
+hardware/device QA. APK distribution deferred per owner. Original
+signing credentials not used or committed.

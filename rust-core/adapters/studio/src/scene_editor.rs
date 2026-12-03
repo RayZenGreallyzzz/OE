@@ -1,7 +1,7 @@
 //! Editable static scene, independent of the auto-reset physics playground.
 use std::{collections::BTreeMap,path::Path};
 use eframe::egui::{self,Color32,TextureHandle,TextureOptions,Vec2};
-use oe_core::{assets::{Assets,Material,Vertex,cube},budget::Budget,ecs::{Entity,World},
+use oe_core::{assets::{Assets,Material,Vertex,TextureId,cube,quad},budget::Budget,ecs::{Entity,World},
     math::{Quat,Transform,Vec3},render::{self,Draw,MeshId,MaterialId,Renderable},camera::Camera,software::Frame};
 use oe_import::glb::ImportedMesh;
 use crate::locale::Language;
@@ -14,7 +14,7 @@ pub struct Record{
     pub id:u64,pub source:String,pub position:[f32;3],pub yaw:f32,pub scale:[f32;3],
 }
 pub fn valid_source(s:&str)->bool{
-    s=="cube"||(!s.is_empty()&&s.len()<=240&&s.ends_with(".glb")&&
+    s=="cube"||(!s.is_empty()&&s.len()<=240&&(s.ends_with(".glb")||s.ends_with(".png"))&&
         s.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'|b'.'))&&
         !s.starts_with('.'))
 }
@@ -39,30 +39,49 @@ pub struct SceneEditor{
 }
 impl SceneEditor{
     pub fn new(budget:Budget)->Self{
-        let mut assets=Assets::new(budget.clone(),MAX_OBJECTS+1);
+        let mut assets=Assets::new(budget.clone(),MAX_OBJECTS*3+1);
         assets.add_material(MATERIAL,Material{color:[230,154,76,255],texture:None}).expect("default material");
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),
             next_id:1,next_mesh:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new()}
     }
     pub fn records(&self)->Vec<Record>{self.objects.iter().map(|o|o.record.clone()).collect()}
-    fn ensure_mesh(&mut self,source:&str,mesh:Option<&ImportedMesh>)->Result<MeshId,String>{
+    fn ensure_mesh(&mut self,source:&str,mesh:Option<&ImportedMesh>,image:Option<&oe_import::ImportedImage>)->Result<MeshId,String>{
         if let Some(&id)=self.meshes.get(source){return Ok(id);}
         let id=MeshId(self.next_mesh);
         let next=self.next_mesh.checked_add(1).ok_or("Mesh ID exhausted")?;
-        let (v,i)=cube();
-        let (vertices,indices):(&[Vertex],&[u32])=if source=="cube"{(&v,&i)}
-            else{let m=mesh.ok_or("Missing imported geometry")?;(m.vertices(),m.indices())};
-        self.assets.add_mesh(id,vertices,indices).map_err(|e|format!("{e:?}"))?;
+        if source.ends_with(".png"){
+            let image=image.ok_or("Missing imported image")?;
+            let texture=TextureId(id.0);let material=MaterialId(next);
+            let (mut v,i)=quad();
+            let longest=image.width().max(image.height()) as f32;
+            for vert in &mut v{
+                vert.position.x*=image.width() as f32/longest;
+                vert.position.y*=image.height() as f32/longest;
+            }
+            self.assets.add_mesh(id,&v,&i).map_err(|e|format!("{e:?}"))?;
+            if let Err(e)=self.assets.add_texture(texture,image.width(),image.height(),image.rgba()){
+                self.assets.remove_mesh(id);return Err(format!("{e:?}"));
+            }
+            if let Err(e)=self.assets.add_material(material,Material{color:[255;4],texture:Some(texture)}){
+                let _=self.assets.remove_texture(texture);self.assets.remove_mesh(id);return Err(format!("{e:?}"));
+            }
+        }else{
+            let (v,i)=cube();
+            let (vertices,indices):(&[Vertex],&[u32])=if source=="cube"{(&v,&i)}
+                else{let m=mesh.ok_or("Missing imported geometry")?;(m.vertices(),m.indices())};
+            self.assets.add_mesh(id,vertices,indices).map_err(|e|format!("{e:?}"))?;
+        }
         self.next_mesh=next;self.meshes.insert(source.to_owned(),id);Ok(id)
     }
-    fn insert(&mut self,record:Record,mesh:Option<&ImportedMesh>)->Result<(),String>{
+    fn insert(&mut self,record:Record,mesh:Option<&ImportedMesh>,image:Option<&oe_import::ImportedImage>)->Result<(),String>{
         if !record.valid()||self.objects.iter().any(|o|o.record.id==record.id)||self.objects.len()>=MAX_OBJECTS{
             return Err("Invalid object or scene capacity reached".into());
         }
         self.objects.try_reserve(1).map_err(|e|e.to_string())?;
-        let mesh_id=self.ensure_mesh(&record.source,mesh)?;
+        let mesh_id=self.ensure_mesh(&record.source,mesh,image)?;
+        let material=if record.source.ends_with(".png"){MaterialId(mesh_id.0+1)}else{MATERIAL};
         let entity=self.world.spawn().map_err(|e|format!("{e:?}"))?;
-        if let Err(e)=self.world.insert(entity,record.transform()).and_then(|_|self.world.insert(entity,Renderable{mesh:mesh_id,material:MATERIAL,visible:true})){
+        if let Err(e)=self.world.insert(entity,record.transform()).and_then(|_|self.world.insert(entity,Renderable{mesh:mesh_id,material,visible:true})){
             let _=self.world.despawn(entity);return Err(format!("{e:?}"));
         }
         self.next_id=self.next_id.max(record.id+1);self.selected=Some(record.id);
@@ -70,19 +89,29 @@ impl SceneEditor{
     }
     pub fn add(&mut self,source:&str,mesh:Option<&ImportedMesh>)->Result<(),String>{
         let record=Record{id:self.next_id,source:source.to_owned(),position:[0.,1.,0.],yaw:0.,scale:[1.;3]};
-        self.insert(record,mesh)
+        self.insert(record,mesh,None)
+    }
+    pub fn add_image(&mut self,source:&str,image:&oe_import::ImportedImage)->Result<(),String>{
+        if !source.ends_with(".png"){return Err("Expected PNG source".into());}
+        let record=Record{id:self.next_id,source:source.to_owned(),position:[0.,1.,0.],yaw:0.,scale:[1.;3]};
+        self.insert(record,None,Some(image))
     }
     fn duplicate(&mut self)->Result<(),String>{
         let mut record=self.objects.iter().find(|o|Some(o.record.id)==self.selected).ok_or("Select an object")?.record.clone();
         record.id=self.next_id;record.position[0]=(record.position[0]+0.5).min(10000.);
-        self.insert(record,None)
+        self.insert(record,None,None)
     }
     fn remove(&mut self)->Result<(),String>{
         let index=self.objects.iter().position(|o|Some(o.record.id)==self.selected).ok_or("Select an object")?;
         self.world.despawn(self.objects[index].entity).map_err(|e|format!("{e:?}"))?;
         let o=self.objects.remove(index);
         if !self.objects.iter().any(|x|x.record.source==o.record.source){
-            if let Some(id)=self.meshes.remove(&o.record.source){self.assets.remove_mesh(id);}
+            if let Some(id)=self.meshes.remove(&o.record.source){
+                self.assets.remove_mesh(id);
+                if o.record.source.ends_with(".png"){
+                    self.assets.remove_material(MaterialId(id.0+1));let _=self.assets.remove_texture(TextureId(id.0));
+                }
+            }
         }
         self.selected=None;self.dirty=true;Ok(())
     }
@@ -91,13 +120,24 @@ impl SceneEditor{
         let mut out=Self::new(budget.clone());
         for r in records{
             if !r.valid(){return Err("Invalid scene record".into());}
-            let mesh=if r.source=="cube"||out.meshes.contains_key(&r.source){None}else{
+            let mut image=None;let mut mesh=None;
+            if r.source!="cube"&&!out.meshes.contains_key(&r.source){
                 let path=root.ok_or("Library unavailable")?.join(&r.source);
-                Some(crate::imports::load_mesh(&path,&budget)?)
-            };
-            out.insert(r.clone(),mesh.as_ref())?;
+                if r.source.ends_with(".png"){image=Some(crate::imports::load_image(&path,&budget)?);}
+                else{mesh=Some(crate::imports::load_mesh(&path,&budget)?);}
+            }
+            out.insert(r.clone(),mesh.as_ref(),image.as_ref())?;
         }
         out.selected=None;Ok(out)
+    }
+    #[cfg(test)]
+    pub(crate) fn test_frame(&mut self)->Frame{
+        render::extract(&self.world,MAX_OBJECTS,&mut self.draws);
+        let mut frame=Frame::new(64,64,&self.budget).unwrap();
+        let camera=Camera::perspective(Vec3::new(0.,1.,4.),Quat::from_axis_angle(Vec3::new(0.,1.,0.),0.).unwrap(),0.9,1.,0.1,100.).unwrap();
+        frame.clear([15,20,31,255]);
+        frame.draw_cutout(&self.assets,&self.draws,camera.view_projection(),PREVIEW_TRIANGLES).unwrap();
+        frame
     }
     fn render(&mut self,ctx:&egui::Context)->Result<(),String>{
         if !self.dirty{return Ok(());}
@@ -107,7 +147,7 @@ impl SceneEditor{
         let q=Quat::from_axis_angle(Vec3::new(1.,0.,0.),-0.25).unwrap();
         let camera=Camera::perspective(Vec3::new(0.,1.,0.)+q.rotate(Vec3::new(0.,0.,8.)),q,0.9,16./9.,0.1,100.).unwrap();
         frame.clear([15,20,31,255]);
-        frame.draw(&self.assets,&self.draws,camera.view_projection(),PREVIEW_TRIANGLES).map_err(|e|format!("Scene preview: {e:?}"))?;
+        frame.draw_cutout(&self.assets,&self.draws,camera.view_projection(),PREVIEW_TRIANGLES).map_err(|e|format!("Scene preview: {e:?}"))?;
         let img=egui::ColorImage::from_rgba_unmultiplied([320,180],frame.rgba());
         if let Some(t)=&mut self.texture{t.set(img,TextureOptions::LINEAR);}else{
             self.texture=Some(ctx.load_texture("oe-editable-scene",img,TextureOptions::LINEAR));
@@ -116,7 +156,7 @@ impl SceneEditor{
     }
     pub fn show(&mut self,ui:&mut egui::Ui,lang:Language){
         ui.heading(lang.text("Editable scene"));
-        ui.label(lang.text("Static objects; no physics simulation in this editor yet."));
+        ui.label(lang.text("Static objects and PNG sprites; no physics simulation in this editor yet."));
         ui.horizontal_wrapped(|ui|{
             if ui.button(lang.text("Add cube")).clicked(){self.notice=self.add("cube",None).err().unwrap_or_default();}
             if ui.add_enabled(self.selected.is_some(),egui::Button::new(lang.text("Duplicate object"))).clicked(){self.notice=self.duplicate().err().unwrap_or_default();}

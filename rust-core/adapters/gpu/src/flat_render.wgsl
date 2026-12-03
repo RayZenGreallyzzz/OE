@@ -6,6 +6,7 @@ struct DrawParams {
     pbr: vec4<f32>, // metallic, roughness, enabled, reserved
     eye: vec4<f32>,
     light_mvp: mat4x4<f32>,
+    alpha_mode: vec4<f32>, // 0 opaque, 1 mask, 2 blend
 }
 @group(0) @binding(0) var<uniform> params: DrawParams;
 @group(0) @binding(1) var tex: texture_2d<f32>;
@@ -110,11 +111,13 @@ fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
     let shade = params.light.w + (1.0 - params.light.w) * diffuse;
     // Opaque snapshots always contain alpha=255. Opt-in cutout snapshots
     // discard after derivative evaluation and write opaque surviving pixels.
-    if rgba.a < 128u { discard; }
+    if params.alpha_mode.x==1.0 && rgba.a<128u {discard;}
+    if params.alpha_mode.x==2.0 && rgba.a==0u {discard;}
+    let opacity=select(1.0,base.a,params.alpha_mode.x==2.0);
     if params.pbr.z > 0.5 {
-        return vec4<f32>(shade_pbr(base.rgb,mapped,fragment.world,shadow_visibility(fragment.light_clip)),1.0);
+        return vec4<f32>(shade_pbr(base.rgb,mapped,fragment.world,shadow_visibility(fragment.light_clip)),opacity);
     }
-    return vec4<f32>(base.rgb * shade,1.0);
+    return vec4<f32>(base.rgb * shade,opacity);
 }
 
 struct ShadowVertex {
@@ -135,7 +138,7 @@ fn fs_shadow(input:ShadowVertex) {
         *vec2<f32>(dims-vec2<u32>(1u))+vec2<f32>(0.5)));
     let a=u32(round(textureLoad(tex,xy,0).a*255.0));
     let tint=u32(round(params.color.a*255.0));
-    if a*tint/255u<128u {discard;}
+    if params.alpha_mode.x==1.0 && a*tint/255u<128u {discard;}
 }
 fn shadow_visibility(clip:vec4<f32>) -> f32 {
     if params.pbr.w<0.5 || clip.w<=0.0 {return 1.0;}

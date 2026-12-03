@@ -7,6 +7,9 @@ pub struct Vertex {pub position:Vec3,pub uv:Vec2}
 pub struct TextureId(pub u64);
 #[derive(Debug,Clone,Copy)]
 pub struct Material {pub color:[u8;4],pub texture:Option<TextureId>}
+/// Alpha mode for the opt-in scene renderer. Legacy opaque API remains strict.
+#[derive(Debug,Clone,Copy,Default,PartialEq,Eq)]
+pub enum AlphaMode{Opaque,#[default] Mask,Blend}
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum AssetError {Invalid,Duplicate,Capacity,Budget,Allocation,InUse}
 /// Local axis-aligned bounds; conservative homogeneous clip-plane rejection.
@@ -48,14 +51,14 @@ impl Texture{
 }
 pub struct Assets{
     budget:Budget,limit:usize,meshes:HashMap<MeshId,Mesh>,
-    textures:HashMap<TextureId,Texture>,materials:HashMap<MaterialId,Material>,normal_maps:HashMap<MaterialId,TextureId>,
+    textures:HashMap<TextureId,Texture>,materials:HashMap<MaterialId,Material>,normal_maps:HashMap<MaterialId,TextureId>,alpha_modes:HashMap<MaterialId,AlphaMode>,
 }
 fn copied<T:Copy>(source:&[T])->Result<Vec<T>,AssetError>{
     let mut v=Vec::new();v.try_reserve_exact(source.len()).map_err(|_|AssetError::Allocation)?;
     v.extend_from_slice(source);Ok(v)
 }
 impl Assets{
-    pub fn new(budget:Budget,max_assets:usize)->Self{Self{budget,limit:max_assets,meshes:HashMap::new(),textures:HashMap::new(),materials:HashMap::new(),normal_maps:HashMap::new()}}
+    pub fn new(budget:Budget,max_assets:usize)->Self{Self{budget,limit:max_assets,meshes:HashMap::new(),textures:HashMap::new(),materials:HashMap::new(),normal_maps:HashMap::new(),alpha_modes:HashMap::new()}}
     pub fn len(&self)->usize{self.meshes.len()+self.textures.len()+self.materials.len()}
     pub fn is_empty(&self)->bool{self.len()==0}
     fn capacity(&self)->Result<(),AssetError>{if self.len()>=self.limit{Err(AssetError::Capacity)}else{Ok(())}}
@@ -110,7 +113,13 @@ impl Assets{
         Ok(())
     }
     pub fn normal_map(&self,id:MaterialId)->Option<TextureId>{self.normal_maps.get(&id).copied()}
-    pub fn remove_material(&mut self,id:MaterialId)->bool{self.normal_maps.remove(&id);self.materials.remove(&id).is_some()}
+    pub fn set_alpha_mode(&mut self,id:MaterialId,mode:AlphaMode)->Result<(),AssetError>{
+        if !self.materials.contains_key(&id){return Err(AssetError::Invalid);}
+        if mode==AlphaMode::Mask{self.alpha_modes.remove(&id);}else{self.alpha_modes.insert(id,mode);}
+        Ok(())
+    }
+    pub fn alpha_mode(&self,id:MaterialId)->AlphaMode{self.alpha_modes.get(&id).copied().unwrap_or_default()}
+    pub fn remove_material(&mut self,id:MaterialId)->bool{self.normal_maps.remove(&id);self.alpha_modes.remove(&id);self.materials.remove(&id).is_some()}
     pub fn remove_texture(&mut self,id:TextureId)->Result<bool,AssetError>{
         if self.materials.values().any(|m|m.texture==Some(id))||self.normal_maps.values().any(|t|*t==id){return Err(AssetError::InUse);}
         Ok(self.textures.remove(&id).is_some())

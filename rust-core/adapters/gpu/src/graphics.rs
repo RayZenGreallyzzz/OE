@@ -1,14 +1,14 @@
 //! Reference offscreen GPU renderer: indexed opaque textured meshes and depth.
 //! Synchronous resident snapshots and optional directional diffuse lighting.
 use super::{Gpu, transfer_backend};
-use oe_core::{assets::{Assets,Bounds,Material,TextureId}, budget::Reservation, device_buffer::TransferError,
+use oe_core::{assets::{AlphaMode,Assets,Bounds,Material,TextureId}, budget::Reservation, device_buffer::TransferError,
     math::{Mat4,Vec3}, lighting::DirectionalLight, render::{Draw,MeshId,MaterialId}};
 use std::{collections::{HashMap,HashSet},sync::{mpsc,Arc}};
 
 #[derive(Debug, Clone, Copy)]
 pub struct RenderLimits { pub max_draws: usize, pub max_triangles: usize }
 /// Uniform bytes per draw, including model and lighting parameters.
-pub const DRAW_UNIFORM_BYTES:usize=256;
+pub const DRAW_UNIFORM_BYTES:usize=272;
 /// Quantized metallic/roughness values (0..255).
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub struct PbrSurface{pub metallic:u8,pub roughness:u8}
@@ -97,12 +97,15 @@ struct ResidentTexture {
 pub struct GraphicsResources {
     owner: Arc<()>,
     pipeline: wgpu::RenderPipeline,
+    blend_pipeline:Option<wgpu::RenderPipeline>,
+    color_layout:wgpu::BindGroupLayout,
     shadow_pipeline:wgpu::RenderPipeline,
     cutout:bool,
     meshes: HashMap<MeshId,ResidentMesh>,
     materials: HashMap<MaterialId,Material>,
     textures: HashMap<Option<TextureId>,ResidentTexture>,
     normal_maps:HashMap<MaterialId,TextureId>,
+    alpha_modes:HashMap<MaterialId,AlphaMode>,
     bytes: usize,
     _reservation: Reservation,
 }
@@ -129,6 +132,9 @@ struct Prepared<'a> {
     bind: wgpu::BindGroup,
     shadow_bind:Option<wgpu::BindGroup>,
     visible:bool,
+    blend:bool,
+    depth:f32,
+    order:usize,
 }
 
 impl Gpu {
@@ -159,6 +165,7 @@ impl Gpu {
         let mut materials = HashMap::new();
         let mut texture_ids = HashSet::new();
         let mut normal_maps=HashMap::new();
+        let mut alpha_modes=HashMap::new();
         mesh_ids.try_reserve(draws.len()).map_err(transfer_backend)?;
         materials.try_reserve(draws.len()).map_err(transfer_backend)?;
         texture_ids.try_reserve(draws.len()).map_err(transfer_backend)?;
@@ -181,6 +188,9 @@ impl Gpu {
                 staging=add(staging,vb)?;
             }
             if !cutout && material.color[3]!=255 { return Err(invalid("opaque renderer does not support material alpha")); }
+            let alpha=assets.alpha_mode(draw.material);
+            if !cutout&&alpha==AlphaMode::Blend{return Err(invalid("opaque renderer does not support blend mode"));}
+            alpha_modes.insert(draw.material,if cutout{alpha}else{AlphaMode::Opaque});
             materials.insert(draw.material,material);
             let normal=assets.normal_map(draw.material);
             if let Some(id)=normal{normal_maps.insert(draw.material,id);}
@@ -209,14 +219,31 @@ impl Gpu {
         let mut textures=HashMap::new();
         meshes.try_reserve(mesh_ids.len()).map_err(transfer_backend)?;
         textures.try_reserve(texture_ids.len()).map_err(transfer_backend)?;
-        let (pipeline,shadow_pipeline)=self.transfer_scope(|| {
+        let (pipeline,blend_pipeline,color_layout,shadow_pipeline)=self.transfer_scope(|| {
             use wgpu::{BufferUsages as B,TextureUsages as T};
             use wgpu::util::DeviceExt;
             let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label:Some("oe flat shader"),source:wgpu::ShaderSource::Wgsl(include_str!("flat_render.wgsl").into()),
             });
-            let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label:Some("oe flat pipeline"),layout:None,
+            let texture_entry=|binding,sample_type|wgpu::BindGroupLayoutEntry{
+                binding,visibility:wgpu::ShaderStages::FRAGMENT,
+                ty:wgpu::BindingType::Texture{sample_type,view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None,
+            };
+            let color_layout=self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{
+                label:Some("oe shared color layout"),entries:&[
+                    wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,
+                            min_binding_size:wgpu::BufferSize::new(DRAW_UNIFORM_BYTES as u64)},count:None},
+                    texture_entry(1,wgpu::TextureSampleType::Float{filterable:true}),
+                    texture_entry(2,wgpu::TextureSampleType::Depth),
+                    texture_entry(3,wgpu::TextureSampleType::Float{filterable:true}),
+                ],
+            });
+            let pipeline_layout=self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{
+                label:Some("oe shared pipeline layout"),bind_group_layouts:&[&color_layout],push_constant_ranges:&[],
+            });
+            let make_color=|blend:bool|self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label:Some(if blend{"oe transparent pipeline"}else{"oe flat pipeline"}),layout:Some(&pipeline_layout),
                 vertex:wgpu::VertexState {module:&shader,entry_point:"vs_main",buffers:&[
                     wgpu::VertexBufferLayout {array_stride:20,step_mode:wgpu::VertexStepMode::Vertex,
                         attributes:&[
@@ -226,14 +253,16 @@ impl Gpu {
                 ]},
                 primitive:wgpu::PrimitiveState { cull_mode:None,..Default::default() },
                 depth_stencil:Some(wgpu::DepthStencilState {format:wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled:true,depth_compare:wgpu::CompareFunction::Less,
+                    depth_write_enabled:!blend,depth_compare:wgpu::CompareFunction::Less,
                     stencil:Default::default(),bias:Default::default()}),
                 multisample:Default::default(),
                 fragment:Some(wgpu::FragmentState {module:&shader,entry_point:"fs_main",targets:&[
                     Some(wgpu::ColorTargetState {format:wgpu::TextureFormat::Rgba8Unorm,
-                        blend:None,write_mask:wgpu::ColorWrites::ALL})
+                        blend:if blend{Some(wgpu::BlendState::ALPHA_BLENDING)}else{None},write_mask:wgpu::ColorWrites::ALL})
                 ]}),multiview:None,
             });
+            let pipeline=make_color(false);
+            let blend_pipeline=alpha_modes.values().any(|m|*m==AlphaMode::Blend).then(||make_color(true));
             let shadow_pipeline=self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
                 label:Some("oe directional depth pipeline"),layout:None,
                 vertex:wgpu::VertexState{module:&shader,entry_point:"vs_shadow",buffers:&[
@@ -284,9 +313,9 @@ impl Gpu {
             }
             self.queue.submit(std::iter::empty());
             self.device.poll(wgpu::Maintain::Wait);
-            Ok((pipeline,shadow_pipeline))
+            Ok((pipeline,blend_pipeline,color_layout,shadow_pipeline))
         })?;
-        Ok(GraphicsResources {owner:self.owner.clone(),pipeline,shadow_pipeline,cutout,meshes,materials,textures,normal_maps,bytes:resident,_reservation:reservation})
+        Ok(GraphicsResources {owner:self.owner.clone(),pipeline,blend_pipeline,color_layout,shadow_pipeline,cutout,meshes,materials,textures,normal_maps,alpha_modes,bytes:resident,_reservation:reservation})
     }
 
     /// Compatibility API: prepares a temporary snapshot for one frame.
@@ -390,7 +419,7 @@ impl Gpu {
         self.transfer_scope(||{
             use wgpu::BufferUsages as B;
             use wgpu::util::DeviceExt;
-            let layout=resources.pipeline.get_bind_group_layout(0);
+            let layout=&resources.color_layout;
             let shadow_layout=resources.shadow_pipeline.get_bind_group_layout(0);
             let shadow_texture=self.device.create_texture(&wgpu::TextureDescriptor{
                 label:Some("oe directional shadow depth"),size:wgpu::Extent3d{width:shadow_size,height:shadow_size,depth_or_array_layers:1},
@@ -400,15 +429,21 @@ impl Gpu {
             let shadow_view=shadow_texture.create_view(&Default::default());
             let mut prepared=Vec::new();
             prepared.try_reserve_exact(draws.len()).map_err(transfer_backend)?;
-            for draw in draws {
+            for (order,draw) in draws.iter().enumerate() {
                 let mesh=resources.meshes.get(&draw.mesh).expect("preflight mesh");
                 let visible=mesh.bounds.visible(vp*draw.model);
-                let casts=shadow.is_some_and(|(m,_)|mesh.bounds.visible(m*draw.model));
+                let alpha=resources.alpha_modes.get(&draw.material).copied().unwrap_or_default();
+                let blend=alpha==AlphaMode::Blend;
+                let casts=!blend&&shadow.is_some_and(|(m,_)|mesh.bounds.visible(m*draw.model));
                 if !visible&&!casts{continue;}
                 let material=resources.materials.get(&draw.material).expect("preflight material");
                 let texture=resources.textures.get(&material.texture).expect("snapshot texture");
                 let normal=resources.normal_maps.get(&draw.material).and_then(|id|resources.textures.get(&Some(*id)));
-                let mut params=[0.0f32;64];
+                let mut params=[0.0f32;68];
+                params[64]=match alpha{AlphaMode::Opaque=>0.,AlphaMode::Mask=>1.,AlphaMode::Blend=>2.};
+                let center=mesh.bounds.min*0.5+mesh.bounds.max*0.5;
+                let clip=(vp*draw.model).transform([center.x,center.y,center.z,1.]);
+                let depth=if clip[3]>0.&&clip[2].is_finite(){clip[2]/clip[3]}else{1.};
                 for (i,v) in (vp*draw.model).cols.iter().flatten().enumerate() {params[i]=*v;}
                 for (i,v) in material.color.iter().enumerate() {params[16+i]=*v as f32/255.0;}
                 for (i,v) in draw.model.cols.iter().flatten().enumerate(){params[20+i]=*v;}
@@ -430,7 +465,7 @@ impl Gpu {
                     label:Some("oe draw uniform"),contents:bytemuck::cast_slice(&params),usage:B::UNIFORM,
                 });
                 let bind=self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label:Some("oe draw bindings"),layout:&layout,entries:&[
+                    label:Some("oe draw bindings"),layout,entries:&[
                         wgpu::BindGroupEntry {binding:0,resource:uniform.as_entire_binding()},
                         wgpu::BindGroupEntry {binding:1,resource:wgpu::BindingResource::TextureView(&texture.view)},
                         wgpu::BindGroupEntry {binding:2,resource:wgpu::BindingResource::TextureView(&shadow_view)},
@@ -443,8 +478,9 @@ impl Gpu {
                         wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&texture.view)},
                     ],
                 }))}else{None};
-                prepared.push(Prepared {mesh,_uniform:uniform,bind,shadow_bind,visible});
+                prepared.push(Prepared {mesh,_uniform:uniform,bind,shadow_bind,visible,blend,depth,order});
             }
+            prepared.sort_unstable_by(|a,b|a.blend.cmp(&b.blend).then_with(||if a.blend{b.depth.total_cmp(&a.depth)}else{std::cmp::Ordering::Equal}).then(a.order.cmp(&b.order)));
             let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {label:Some("oe render commands")});
             // Clear even the 1x1 dummy map before binding it in the color pass.
             {
@@ -480,8 +516,10 @@ impl Gpu {
                     }),timestamp_writes:None,occlusion_query_set:None,
                 });
                 pass.set_pipeline(&resources.pipeline);
+                let mut blending=false;
                 for p in &prepared {
                     if !p.visible{continue;}
+                    if p.blend&&!blending{pass.set_pipeline(resources.blend_pipeline.as_ref().expect("blend pipeline"));blending=true;}
                     pass.set_bind_group(0,&p.bind,&[]);
                     pass.set_vertex_buffer(0,p.mesh.vertex.slice(..));
                     pass.set_index_buffer(p.mesh.index.slice(..),wgpu::IndexFormat::Uint32);

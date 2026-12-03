@@ -41,3 +41,36 @@ impl GpuPreview{
         self.gpu.read_target(target).map_err(|e|format!("{e:?}"))
     }
 }
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use oe_core::{assets::{Material,cube},camera::Camera,ecs::World,math::{Quat,Transform},
+        render::{MeshId,MaterialId}};
+    // Explicit CI Vulkan software test, not a physical GPU benchmark.
+    #[test]
+    #[ignore = "requires a Vulkan software adapter"]
+    fn studio_gpu_preview_reuses_and_releases_resources(){
+        let budget=Budget::new(16*1024*1024);
+        let mut assets=Assets::new(budget.clone(),2);
+        let (v,i)=cube();
+        assets.add_mesh(MeshId(1),&v,&i).unwrap();
+        assets.add_material(MaterialId(1),Material{color:[230,154,76,255],texture:None}).unwrap();
+        let mut world=World::new(1);
+        let entity=world.spawn().unwrap();
+        let draw=Draw{entity,mesh:MeshId(1),material:MaterialId(1),
+            model:Transform{translation:Vec3::new(0.,0.,-3.),..Transform::default()}.matrix()};
+        let camera=Camera::perspective(Vec3::ZERO,Quat::IDENTITY,1.,16./9.,0.1,100.).unwrap();
+        let baseline=budget.used();
+        let mut p=GpuPreview::new(budget.clone(),true).unwrap();
+        let image=p.render(&assets,&[draw],camera.view_projection(),(160,90),RenderLimits::default(),false,0.25).unwrap();
+        assert!(image.rgba().chunks_exact(4).any(|x|x==[230,154,76,255]));
+        drop(image);
+        let retained=p.resident_bytes();
+        assert!(retained>0);assert_eq!(budget.used(),baseline+retained);
+        let image=p.render(&assets,&[draw],camera.view_projection(),(160,90),RenderLimits::default(),true,0.25).unwrap();
+        drop(image);assert_eq!(p.resident_bytes(),retained);
+        p.invalidate_assets();assert!(p.resident_bytes()<retained);
+        drop(p);assert_eq!(budget.used(),baseline);
+    }
+}

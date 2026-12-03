@@ -691,3 +691,52 @@ No AI API or node execution changes in this slice. Next: verify V17 and
 V18 CI and device behavior; implement physically based materials with
 actual GPU shader tests, then provider adapters and typed node execution.
 Only debug smoke CI artifacts on this feature branch; no signed upgrade.
+
+## V19 — direct-light PBR and shadow preview; V20 optimization foundations
+
+Development consolidated in rust-universal-core at the owner's request;
+no further per-version branches. V18 head 0ec22e4212065dfd2e5f2e02cac7c0c123224a93
+CI run 47172115914: Android Studio ARM64 and native-adapters successful,
+Linux/Windows core successful at inspection; Studio desktop results were
+still running. These are V18 results, not validation of V19.
+
+V19 adds opt-in direct-light metallic/roughness GPU BRDF (GGX distribution,
+Schlick Fresnel, Smith approximation, sRGB decoding/encoding), per-object
+quantized metallic/roughness, and a GPU PBR toggle. Existing unlit and
+Lambert modes remain. Geometric derivative normals only; no normal maps,
+smooth authored normals, HDR/IBL or full glTF PBR import. OEPROJ04 stores
+two additional bytes per material; V1/V2/V3 readers use defaults.
+Older applications cannot read V4 files; back up projects before saving.
+
+Optional single directional depth map with alpha-cutout caster pass,
+3x3 PCF, finite orthographic region centered on the scene editor focus;
+256/512/1024 resolution for ECO/Balanced/High/Ultra (High and Ultra share
+1024). Shadows outside region are not computed. Fixed bias is an initial
+approximation; acne/peter-panning and performance need device validation.
+Shadows default off. CPU fallback is still unlit/cutout. No smooth
+alpha or point/spot/multiple-light shadows. Resource allocation is
+cooperative; shadow depth is transient and charged during rendering.
+Actual render still synchronous on UI thread, separate GPU device/readback.
+
+V20 foundations: cache local mesh bounds, reject only when all eight
+corners lie outside one homogeneous clip plane; preserve original total
+triangle caps. GPU considers camera-visible draws and shadow-visible
+casters separately. CPU clipping now uses bounded stack arrays instead
+of two heap allocations per triangle. Tint-only edits update the
+resident material snapshot without reuploading geometry/texture; metal
+and roughness are draw parameters. Texture replacement still rebuilds
+the snapshot. No measured speedup asserted. New test cases cover PBR
+pixel response, actual displaced cast shadow, tint changes without
+allocation changes, frustum bounds, clipping and V4 persistence.
+
+Owner requested finishing graphics before delivering an APK. VersionCode
+19 source only; no release APK claimed. Automatic CI still builds per
+existing workflow; new changes must pass Rust/WGSL tests and Android
+link, then verify actual A523 rendering, memory, responsiveness and
+upgrade with the original signing certificate before distribution.
+Remaining visual acceptance work: normal textures and authored normals,
+smooth transparency/material sorting, resource and shadow target reuse,
+shared-device asynchronous GPU presentation, lighting/quality benchmarks,
+editor viewport/asset usability. Larger visual systems (terrain, water,
+particles, skeleton animation, XR) remain separate later work. Do not
+mark the full graphics roadmap finished based on this source slice.

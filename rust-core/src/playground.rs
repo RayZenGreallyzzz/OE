@@ -1,7 +1,7 @@
 //! Small reproducible physics/render integration scene, no platform dependencies.
 use crate::{assets::{Assets,AssetError,Material,Vertex,cube},budget::Budget,
     ecs::{World,Entity,WorldError},fixed_step::FixedStep,math::{Vec2,Vec3,Transform},
-    physics::{self,SphereBody,PhysicsConfig,SpatialConfig,PhysicsError},picking::Ray,
+    physics::{self,SphereBody,PhysicsConfig,SpatialConfig,PhysicsError,ContactConfig,ArenaBounds},picking::Ray,
     render::{self,Draw,MeshId,MaterialId,Renderable}};
 use std::time::Duration;
 
@@ -11,6 +11,8 @@ pub const BALL_MESH:MeshId=MeshId(20);
 pub const FLOOR_MESH:MeshId=MeshId(21);
 const STEP:Duration=Duration::from_millis(10);
 const RESET_STEPS:u64=700;
+/// Diagnostic arena inside the visible floor; walls are logical, not meshes.
+pub const DEMO_ARENA:ArenaBounds=ArenaBounds{min_x:-3.,max_x:3.,min_z:-3.,max_z:3.};
 
 #[derive(Debug)]
 pub enum PlaygroundError{Asset(AssetError),World(WorldError),Physics(PhysicsError)}
@@ -64,12 +66,14 @@ fn initial(i:usize)->(Transform,SphereBody){
 pub struct PlaygroundReport{
     pub steps:u32,pub dropped:Duration,pub floor_contacts:usize,pub sphere_contacts:usize,
     pub sweep_checks:usize,pub pair_checks:usize,pub restarted:bool,
+    pub wall_bodies:usize,
 }
 pub struct Playground{
     world:World,
     balls:[Entity;BALLS],
     clock:FixedStep,
     steps:u64,
+    contacts:ContactConfig,
 }
 impl Playground{
     pub fn new()->Result<Self,PlaygroundError>{
@@ -87,9 +91,16 @@ impl Playground{
             ids.push(e);
         }
         Ok(Self{world,balls:ids.try_into().expect("fixed body count"),
-            clock:FixedStep::new(STEP,8).expect("valid clock"),steps:0})
+            clock:FixedStep::new(STEP,8).expect("valid clock"),steps:0,contacts:ContactConfig::default()})
     }
     pub fn world(&self)->&World{&self.world}
+    pub fn contacts(&self)->ContactConfig{self.contacts}
+    /// Only the fixed demo arena is offered; changing settings is non-destructive.
+    /// New constraints take effect on the next successful simulation step.
+    pub fn set_contacts(&mut self,friction:f32,arena:bool)->Result<(),PhysicsError>{
+        if !(0.0..=1.0).contains(&friction){return Err(PhysicsError::InvalidConfig);}
+        self.contacts=ContactConfig{friction,arena:arena.then_some(DEMO_ARENA)};Ok(())
+    }
     /// Find the nearest analytic sphere, excluding hits behind the floor.
     /// The visual mesh approximates the collider; no GPU readback is used.
     pub fn pick(&self,ray:Ray)->Option<Entity>{
@@ -115,12 +126,21 @@ impl Playground{
     /// Ignore a kick that would push speed beyond the demo limit.
     pub fn kick(&mut self,ray:Ray)->Result<Option<Entity>,PhysicsError>{
         let Some(e)=self.pick(ray)else{return Ok(None);};
-        let mut body=*self.world.get::<SphereBody>(e).expect("picked sphere");
         let d=ray.direction();
-        body.apply_impulse(Vec3::new(d.x*1.5,4.0,d.z*1.5))?;
-        if body.velocity().length()>8.{return Ok(None);}
-        *self.world.get_mut::<SphereBody>(e).expect("picked sphere")=body;
-        Ok(Some(e))
+        Ok(self.try_kick(e,Vec3::new(d.x*1.5,4.0,d.z*1.5))?.then_some(e))
+    }
+    /// Fixed horizontal/upward demonstration impulse for a selected sphere.
+    /// Stale entities and non-dynamic objects are ignored; speed is capped.
+    pub fn kick_selected(&mut self,e:Entity)->Result<bool,PhysicsError>{
+        self.try_kick(e,Vec3::new(3.,4.,1.5))
+    }
+    fn try_kick(&mut self,e:Entity,impulse:Vec3)->Result<bool,PhysicsError>{
+        let Some(current)=self.world.get::<SphereBody>(e)else{return Ok(false);};
+        let mut body=*current;
+        body.apply_impulse(impulse)?;
+        if body.velocity().length()>8.{return Ok(false);}
+        *self.world.get_mut::<SphereBody>(e).expect("preflight body")=body;
+        Ok(true)
     }
     pub fn reset_clock(&mut self){self.clock=FixedStep::new(STEP,8).expect("valid clock");}
     pub fn restart(&mut self){
@@ -136,9 +156,11 @@ impl Playground{
         let mut r=PlaygroundReport{dropped:plan.dropped,..Default::default()};
         for _ in 0..plan.steps{
             if self.steps==RESET_STEPS{self.restart();r.restarted=true;}
-            let p=physics::step_spatial(&mut self.world,STEP,
+            let result=physics::step_spatial_contacts(&mut self.world,STEP,
                 PhysicsConfig{max_bodies:BALLS,..Default::default()},
-                SpatialConfig{iterations:4,max_sweep_checks:264,max_pair_checks:264},budget)?;
+                SpatialConfig{iterations:4,max_sweep_checks:264,max_pair_checks:264},self.contacts,budget)?;
+            let p=result.spatial;
+            r.wall_bodies+=result.wall_bodies;
             self.steps+=1;r.steps+=1;
             r.floor_contacts+=p.collision.physics.floor_contacts;
             r.sphere_contacts+=p.collision.sphere_contacts;
@@ -206,6 +228,34 @@ mod tests{
         let miss=Ray::new(Vec3::new(0.,10.,5.),Vec3::new(0.,1.,0.)).unwrap();
         assert_eq!(p.kick(miss).unwrap(),None);
         assert_eq!(p.kick(ray).unwrap(),None); // second kick exceeds speed cap
+    }
+    #[test]
+    fn opt_in_contacts_and_selected_kick(){
+        let mut p=Playground::new().unwrap();
+        assert_eq!(p.contacts(),ContactConfig::default());
+        assert_eq!(p.set_contacts(f32::NAN,true),Err(PhysicsError::InvalidConfig));
+        assert_eq!(p.contacts(),ContactConfig::default());
+        p.set_contacts(0.35,true).unwrap();
+        let e=p.balls[0];
+        let before=*p.world.get::<Transform>(e).unwrap();
+        assert!(p.kick_selected(e).unwrap());
+        assert_eq!(*p.world.get::<Transform>(e).unwrap(),before);
+        let floor=p.world.query::<Renderable>().find(|(_,r)|r.mesh==FLOOR_MESH).unwrap().0;
+        assert!(!p.kick_selected(floor).unwrap());
+        p.world.get_mut::<Transform>(e).unwrap().translation=Vec3::new(2.67,2.,0.);
+        p.world.get_mut::<SphereBody>(e).unwrap().set_velocity(Vec3::new(5.,0.,0.)).unwrap();
+        let budget=Budget::new(4096);
+        let r=p.advance(STEP,&budget).unwrap();
+        assert!(r.wall_bodies>0);
+        for (_,t,b) in p.world.query2::<Transform,SphereBody>(){
+            assert!(t.translation.x<=DEMO_ARENA.max_x-b.radius());
+            assert!(t.translation.x>=DEMO_ARENA.min_x+b.radius());
+            assert!(t.translation.z<=DEMO_ARENA.max_z-b.radius());
+            assert!(t.translation.z>=DEMO_ARENA.min_z+b.radius());
+        }
+        assert_eq!(budget.used(),0);
+        p.restart();assert_eq!(p.contacts().friction,0.35);
+        assert_eq!(p.contacts().arena,Some(DEMO_ARENA));
     }
     #[test]
     fn stalls_have_bounded_catchup(){

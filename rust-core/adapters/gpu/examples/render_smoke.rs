@@ -1,7 +1,7 @@
 use oe_core::{assets::{Assets,Material,TextureId,quad,cube},budget::Budget,camera::Camera,
     compute::ComputeBackend,lighting::DirectionalLight,ecs::World,math::{Vec3,Quat,Transform},
     render::{extract,Renderable,MeshId,MaterialId}};
-use oe_gpu::{Gpu,graphics::{RenderLimits,RenderedImage}};
+use oe_gpu::{Gpu,graphics::{RenderLimits,RenderedImage,PbrSurface,PbrView,ShadowView}};
 use std::io::Write;
 
 fn pixel(image:&RenderedImage,x:usize,y:usize)->[u8;4] {
@@ -80,6 +80,50 @@ fn main() {
     let preserved=gpu.read_target(&target).unwrap();
     assert_eq!(original.rgba(),preserved.rgba());
     drop(preserved);drop(original);
+    // PBR parameters must change real pixels without changing the upload.
+    {
+        let mut surfaces=std::collections::HashMap::new();
+        let light=DirectionalLight::new(Vec3::new(0.,0.,1.),0.15).unwrap();
+        let mut images=Vec::new();
+        for surface in [PbrSurface{metallic:0,roughness:200},
+            PbrSurface{metallic:255,roughness:200},PbrSurface{metallic:255,roughness:80}]{
+            surfaces.insert(MaterialId(1),surface);
+            gpu.render_to_target_pbr(&resources,&mut target,&draws,vp,clear,limits,
+                PbrView{eye:Vec3::ZERO,light,surfaces:&surfaces,shadow:None}).unwrap();
+            let image=gpu.read_target(&target).unwrap();
+            assert_eq!(pixel(&image,0,0),clear);
+            let center=pixel(&image,64,48);
+            assert_eq!(center[3],255);
+            images.push(center);
+        }
+        assert_ne!(images[0],images[1]);assert_ne!(images[1],images[2]);
+        assert!(gpu.render_to_target_pbr(&resources,&mut target,&draws,vp,clear,limits,
+            PbrView{eye:Vec3::new(f32::NAN,0.,0.),light,surfaces:&surfaces,shadow:None}).is_err());
+        assert!(target.has_frame());
+        // A small front quad casts a displaced shadow on a larger rear quad.
+        let mut front=draws[0];front.material=MaterialId(1);
+        front.model=Transform{translation:Vec3::new(0.,0.,-2.),
+            scale:Vec3::new(0.6,0.6,1.),..Transform::default()}.matrix();
+        let mut back=draws[0];back.material=MaterialId(2);
+        back.model=Transform{translation:Vec3::new(0.,0.,-3.),
+            scale:Vec3::new(3.,2.,1.),..Transform::default()}.matrix();
+        let view=Camera::orthographic(Vec3::ZERO,Quat::IDENTITY,4.,3.,0.1,10.).unwrap().view_projection();
+        let light=DirectionalLight::new(Vec3::new(0.7,0.,1.),0.12).unwrap();
+        surfaces.clear();
+        gpu.render_to_target_pbr(&resources,&mut target,&[back,front],view,clear,limits,
+            PbrView{eye:Vec3::ZERO,light,surfaces:&surfaces,shadow:None}).unwrap();
+        let lit=gpu.read_target(&target).unwrap();
+        gpu.render_to_target_pbr(&resources,&mut target,&[back,front],view,clear,limits,
+            PbrView{eye:Vec3::ZERO,light,surfaces:&surfaces,
+                shadow:Some(ShadowView{center:Vec3::new(0.,0.,-2.5),radius:3.,resolution:256})}).unwrap();
+        let shaded=gpu.read_target(&target).unwrap();
+        let darkened=lit.rgba().chunks_exact(4).zip(shaded.rgba().chunks_exact(4))
+            .filter(|(a,b)|a[2]>a[0]&&a[2]>60&&a[2].saturating_sub(b[2])>15).count();
+        assert!(darkened>10,"expected visible shadow on blue receiver, got {darkened}");
+        assert_eq!(pixel(&shaded,0,0),clear);
+        assert_eq!(pixel(&lit,100,48),pixel(&shaded,100,48));
+        println!("PBR/shadow checks: metallic and roughness pixels {images:?}, {darkened} darkened receiver pixels");
+    }
     // Tilt a nonuniformly scaled quad. Its center remains in view; the
     // geometric normal should match a CPU reference in world space.
     let mut tilted=draws[0];

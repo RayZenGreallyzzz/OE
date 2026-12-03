@@ -252,13 +252,13 @@ fn pair_contact(a:&mut Pending,b:&mut Pending,threshold:f32,friction:f32)->Resul
     let pb=to_vec(std::array::from_fn(|i|bp[i]+n[i]*penetration*wb));
     // Tangential relative velocity is independent of the normal impulse.
     // Apply opposite mass-weighted corrections; clamp to avoid reversing slip.
-    let tangent:[f64;3]=std::array::from_fn(|i|bv[i]-av[i]-n[i]*relative);
-    let speed=tangent[0].hypot(tangent[1]).hypot(tangent[2]);
-    let ratio=if speed>0.&&impulse>0.&&friction>0.{
-        (f64::from(friction)*impulse/speed).min(1.)
-    }else{0.};
-    let va=to_vec(std::array::from_fn(|i|av[i]-n[i]*impulse*wa+tangent[i]*ratio*wa));
-    let vb=to_vec(std::array::from_fn(|i|bv[i]+n[i]*impulse*wb-tangent[i]*ratio*wb));
+    let correction:[f64;3]=if impulse>0.&&friction>0.{
+        let tangent:[f64;3]=std::array::from_fn(|i|bv[i]-av[i]-n[i]*relative);
+        let speed=tangent[0].hypot(tangent[1]).hypot(tangent[2]);
+        if speed>0.{tangent.map(|t|t*(f64::from(friction)*impulse/speed).min(1.))}else{[0.;3]}
+    }else{[0.;3]};
+    let va=to_vec(std::array::from_fn(|i|av[i]-n[i]*impulse*wa+correction[i]*wa));
+    let vb=to_vec(std::array::from_fn(|i|bv[i]+n[i]*impulse*wb-correction[i]*wb));
     if !finite(pa)||!finite(va){return Err(PhysicsError::NonFinite(a.entity));}
     if !finite(pb)||!finite(vb){return Err(PhysicsError::NonFinite(b.entity));}
     a.translation=pa;a.velocity=va;b.translation=pb;b.velocity=vb;

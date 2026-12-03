@@ -79,6 +79,12 @@ impl Language{
             "Save current scene and animation? Existing slot will be replaced."=>"Сохранить сцену и анимацию? Содержимое слота будет заменено.",
             "Confirm"=>"Подтвердить","Cancel"=>"Отмена","New demo project ready"=>"Новый демо-проект создан",
             "Project saved"=>"Проект сохранён","Project loaded"=>"Проект загружен","Project operation failed"=>"Ошибка операции с проектом",
+            "Batch import"=>"Массовый импорт","PNG and restricted GLB (first mesh primitive only)"=>"PNG и ограниченный GLB (первый примитив меша)",
+            "Select multiple files"=>"Выбрать несколько файлов","Drop files here or enter one file path per line."=>"Перетащите файлы или введите по одному пути на строку.",
+            "Add files to queue"=>"Добавить файлы в очередь","Cancel waiting files"=>"Отменить ожидающие файлы",
+            "Clear imported assets"=>"Очистить импортированные ресурсы","Imported"=>"Импортировано","Failed"=>"Ошибок","Queued"=>"В очереди",
+            "Importing"=>"Импорт","Session assets only; project references and model viewport pending."=>"Ресурсы текущего сеанса; сохранение в проекте и просмотр модели в разработке.",
+            "Open resource manager"=>"Открыть менеджер ресурсов",
             _=>en,
         }
     }

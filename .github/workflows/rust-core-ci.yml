@@ -2,7 +2,7 @@ name: OE Rust core CI
 on:
   workflow_dispatch:
   push:
-    branches: [rust-universal-core, feature/inferno-v17-gpu-viewport]
+    branches: [rust-universal-core, feature/inferno-v17-gpu-viewport, feature/inferno-v18-materials]
     paths:
       - 'rust-core/**'
       - '.github/workflows/rust-core-ci.yml'

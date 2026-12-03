@@ -105,7 +105,7 @@ impl Imports{
             }
         }
         ui.horizontal_wrapped(|ui|{
-            if ui.button(lang.text("Cancel waiting files")).clicked(){self.queue.clear();}
+            if ui.button(lang.text("Cancel waiting files")).clicked(){let n=self.queue.len();self.queue.clear();self.notice=format!("{}: {n}",lang.text("Cancelled waiting files"));}
             if ui.add_enabled(self.idle(),egui::Button::new(lang.text("Clear imported assets"))).clicked(){
                 self.entries.clear();self.texture=None;self.selected=None;self.notice.clear();
             }
@@ -133,15 +133,27 @@ impl Imports{
 mod tests{
     use super::*;
     const PNG:&[u8]=&[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,6,0,0,0,31,21,196,137,0,0,0,13,73,68,65,84,120,156,99,120,61,81,227,63,0,6,179,2,164,103,21,220,18,0,0,0,0,73,69,78,68,174,66,96,130];
+    fn glb_fixture()->Vec<u8>{
+        let mut json=br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":66}],"bufferViews":[{"buffer":0,"byteLength":60,"byteStride":20},{"buffer":0,"byteOffset":60,"byteLength":6}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-0.5,-0.5,0],"max":[0.5,0.5,0]},{"bufferView":0,"byteOffset":12,"componentType":5126,"count":3,"type":"VEC2"},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2}]}]}"#.to_vec();
+        while json.len()%4!=0{json.push(b' ');}
+        let mut bin=Vec::new();
+        for v in [[-0.5f32,-0.5,0.,0.,1.],[0.5,-0.5,0.,1.,1.],[0.,0.5,0.,0.5,0.]]{for x in v{bin.extend(x.to_le_bytes());}}
+        for i in [0u16,1,2]{bin.extend(i.to_le_bytes());}
+        while bin.len()%4!=0{bin.push(0);}
+        let mut out=b"glTF".to_vec();out.extend(2u32.to_le_bytes());out.extend(((28+json.len()+bin.len()) as u32).to_le_bytes());
+        out.extend((json.len() as u32).to_le_bytes());out.extend(b"JSON");out.extend(json);
+        out.extend((bin.len() as u32).to_le_bytes());out.extend(b"BIN\0");out.extend(bin);out
+    }
     #[test]fn real_batch_continues_after_invalid_file(){
         let root=std::env::temp_dir().join(format!("oe-import-{}",std::process::id()));
         let _=fs::remove_dir_all(&root);fs::create_dir_all(&root).unwrap();
-        let a=root.join("a.bin");let b=root.join("b.png");let c=root.join("c.png");
-        fs::write(&a,PNG).unwrap();fs::write(&b,b"bad").unwrap();fs::write(&c,PNG).unwrap();
-        let mut q=Imports::new(None);q.enqueue([a,b,c]);let ctx=egui::Context::default();
+        let a=root.join("a.bin");let b=root.join("b.png");let c=root.join("c.png");let d=root.join("d.glb");
+        fs::write(&a,PNG).unwrap();fs::write(&b,b"bad").unwrap();fs::write(&c,PNG).unwrap();fs::write(&d,glb_fixture()).unwrap();
+        let mut q=Imports::new(None);q.enqueue([a,b,d,c]);let ctx=egui::Context::default();
         for _ in 0..500{q.poll(&ctx,false);if q.idle(){break;}thread::sleep(Duration::from_millis(10));}
-        assert!(q.idle());assert_eq!(q.entries.len(),3);assert!(q.entries[0].result.is_ok());assert!(q.entries[1].result.is_err());assert!(q.entries[2].result.is_ok());
-        assert_eq!(q.budget.used(),8);q.entries.clear();assert_eq!(q.budget.used(),0);fs::remove_dir_all(root).unwrap();
+        assert!(q.idle());assert_eq!(q.entries.len(),4);assert!(q.entries[0].result.is_ok());assert!(q.entries[1].result.is_err());
+        assert!(matches!(&q.entries[2].result,Ok(Asset::Mesh(m)) if m.indices()==[0,1,2]));assert!(q.entries[3].result.is_ok());
+        assert_eq!(q.budget.used(),8+3*std::mem::size_of::<oe_core::assets::Vertex>()+12);q.entries.clear();assert_eq!(q.budget.used(),0);fs::remove_dir_all(root).unwrap();
     }
     #[test]fn queue_is_bounded(){
         let mut q=Imports::new(None);q.enqueue((0..100).map(|i|PathBuf::from(format!("{i}.png"))));assert_eq!(q.queue.len(),MAX_FILES);

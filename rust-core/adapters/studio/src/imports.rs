@@ -223,6 +223,25 @@ mod tests{
         if let Ok(Asset::Mesh(mesh))=&q.entries[2].result{assert!(crate::model_preview::ModelPreview::new(mesh).check_preview());}assert!(q.entries[3].result.is_ok());
         assert_eq!(q.budget.used(),8+3*std::mem::size_of::<oe_core::assets::Vertex>()+12);q.entries.clear();assert_eq!(q.budget.used(),0);fs::remove_dir_all(root).unwrap();
     }
+    #[test]fn imported_mesh_scene_roundtrip_and_shared_geometry(){
+        let root=std::env::temp_dir().join(format!("oe-scene-asset-{}",std::process::id()));
+        let _=fs::remove_dir_all(&root);fs::create_dir_all(&root).unwrap();
+        let input=root.join("test.glb");let lib=root.join("library");
+        fs::write(&input,glb_fixture()).unwrap();
+        let budget=Budget::new(MEMORY);
+        let loaded=read_asset_store(&input,&budget,Some(&lib)).unwrap();
+        let source=loaded.saved.as_ref().unwrap().file_name().unwrap().to_str().unwrap();
+        let Asset::Mesh(mesh)=&loaded.asset else{panic!("GLB fixture")};
+        let mut scene=crate::scene_editor::SceneEditor::new(budget.clone());
+        scene.add(source,Some(mesh)).unwrap();let used=budget.used();
+        scene.add(source,Some(mesh)).unwrap();assert_eq!(budget.used(),used);
+        let records=scene.records();drop(scene);drop(loaded);
+        fs::remove_file(input).unwrap();
+        let rebuilt=crate::scene_editor::SceneEditor::restore(&records,Some(&lib),budget.clone()).unwrap();
+        assert_eq!(rebuilt.records(),records);
+        drop(rebuilt);assert_eq!(budget.used(),0);
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]fn validated_original_persists_and_reopens(){
         let root=std::env::temp_dir().join(format!("oe-import-library-{}",std::process::id()));
         let _=fs::remove_dir_all(&root);fs::create_dir_all(&root).unwrap();

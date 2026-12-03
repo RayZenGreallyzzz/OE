@@ -139,22 +139,24 @@ impl SceneEditor{
         frame.draw_cutout(&self.assets,&self.draws,camera.view_projection(),PREVIEW_TRIANGLES).unwrap();
         frame
     }
-    fn render(&mut self,ctx:&egui::Context)->Result<(),String>{
+    fn render(&mut self,ctx:&egui::Context,profile:crate::state::Profile)->Result<(),String>{
+        let (w,h)=profile.dimensions();
+        if self.texture.as_ref().map(|t|t.size())!=Some([w as usize,h as usize]){self.dirty=true;}
         if !self.dirty{return Ok(());}
         self.dirty=false;
         render::extract(&self.world,MAX_OBJECTS,&mut self.draws);
-        let mut frame=Frame::new(320,180,&self.budget).map_err(|e|format!("{e:?}"))?;
+        let mut frame=Frame::new(w,h,&self.budget).map_err(|e|format!("{e:?}"))?;
         let q=Quat::from_axis_angle(Vec3::new(1.,0.,0.),-0.25).unwrap();
         let camera=Camera::perspective(Vec3::new(0.,1.,0.)+q.rotate(Vec3::new(0.,0.,self.camera_distance)),q,0.9,16./9.,0.1,100.).unwrap();
         frame.clear([15,20,31,255]);
         frame.draw_cutout(&self.assets,&self.draws,camera.view_projection(),PREVIEW_TRIANGLES).map_err(|e|format!("Scene preview: {e:?}"))?;
-        let img=egui::ColorImage::from_rgba_unmultiplied([320,180],frame.rgba());
+        let img=egui::ColorImage::from_rgba_unmultiplied([w as usize,h as usize],frame.rgba());
         if let Some(t)=&mut self.texture{t.set(img,TextureOptions::LINEAR);}else{
             self.texture=Some(ctx.load_texture("oe-editable-scene",img,TextureOptions::LINEAR));
         }
         Ok(())
     }
-    pub fn show(&mut self,ui:&mut egui::Ui,lang:Language){
+    pub fn show(&mut self,ui:&mut egui::Ui,lang:Language,profile:crate::state::Profile){
         ui.heading(lang.text("Editable scene"));
         ui.label(lang.text("Static objects and PNG sprites; no physics simulation in this editor yet."));
         ui.horizontal_wrapped(|ui|{
@@ -163,7 +165,7 @@ impl SceneEditor{
             if ui.add_enabled(self.selected.is_some(),egui::Button::new(lang.text("Delete object"))).clicked(){self.notice=self.remove().err().unwrap_or_default();}
         });
         if ui.add(egui::Slider::new(&mut self.camera_distance,2.0..=30.).text(lang.text("Camera distance"))).changed(){self.dirty=true;}
-        if let Err(e)=self.render(ui.ctx()){self.texture=None;self.notice=e;}
+        if let Err(e)=self.render(ui.ctx(),profile){self.texture=None;self.notice=e;}
         if let Some(t)=&self.texture{
             let width=ui.available_width().clamp(1.,640.);
             ui.add(egui::Image::new((t.id(),Vec2::new(width,width*9./16.))));

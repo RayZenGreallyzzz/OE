@@ -94,6 +94,21 @@ impl Gpu {
     pub fn prepare_graphics(&self, assets: &Assets, draws: &[Draw], limits: RenderLimits)
         -> Result<GraphicsResources, TransferError>
     {
+        self.prepare_graphics_impl(assets, draws, limits, false)
+    }
+
+    /// Opt-in binary alpha cutout. Matches CPU draw_cutout: final alpha
+    /// below 128 discards the fragment; surviving fragments are opaque.
+    /// The original opaque API still rejects alpha-bearing assets.
+    pub fn prepare_graphics_cutout(&self, assets: &Assets, draws: &[Draw], limits: RenderLimits)
+        -> Result<GraphicsResources, TransferError>
+    {
+        self.prepare_graphics_impl(assets, draws, limits, true)
+    }
+
+    fn prepare_graphics_impl(&self, assets: &Assets, draws: &[Draw], limits: RenderLimits, cutout: bool)
+        -> Result<GraphicsResources, TransferError>
+    {
         if draws.len() > limits.max_draws { return Err(invalid("draw limit exceeded")); }
         let device_limits = self.device.limits();
         let mut mesh_ids = HashSet::new();
@@ -120,7 +135,7 @@ impl Gpu {
                 resident=add(resident,add(vb,ib)?)?;
                 staging=add(staging,vb)?;
             }
-            if material.color[3]!=255 { return Err(invalid("opaque renderer does not support material alpha")); }
+            if !cutout && material.color[3]!=255 { return Err(invalid("opaque renderer does not support material alpha")); }
             materials.insert(draw.material,material);
             if texture_ids.insert(material.texture) {
                 let (bytes,upload) = if let Some(id)=material.texture {
@@ -128,7 +143,7 @@ impl Gpu {
                     if t.width()>device_limits.max_texture_dimension_2d || t.height()>device_limits.max_texture_dimension_2d {
                         return Err(TransferError::DeviceLimit);
                     }
-                    if t.rgba().chunks_exact(4).any(|p|p[3]!=255) {
+                    if !cutout && t.rgba().chunks_exact(4).any(|p|p[3]!=255) {
                         return Err(invalid("opaque renderer does not support texture alpha"));
                     }
                     let pitch=mul(add(mul(t.width() as usize,4)?,255)?/256,256)?;

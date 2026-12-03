@@ -52,6 +52,7 @@ jobs:
           node tests/settings.test.js
           node --check app/src/main/assets/arena.js
           node tests/arena.test.js
+          node tests/combat.test.js
       - name: Prepare shared branding
         run: |
           python3 -m venv /tmp/phoenix-studio-brand
@@ -65,8 +66,15 @@ jobs:
             "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_ROOT" "platforms;android-35" "build-tools;35.0.0"
           fi
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-      - name: Assemble debug APK
-        run: gradle :app:assembleDebug --no-daemon
+      - name: Assemble unsigned APK
+        run: gradle :app:assembleRelease --no-daemon
+      - name: Upload unsigned build input (NOT installable)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Phoenix-Game-Studio-v0.5.8-UNSIGNED-build-input
+          path: phoenix-game-studio/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 7
       - name: Sign APK with permanent Phoenix Studio key
         env:
           PHOENIX_STUDIO_KEYSTORE_B64: ${{ secrets.PHOENIX_STUDIO_KEYSTORE_B64 }}
@@ -82,13 +90,13 @@ jobs:
           trap 'rm -f "$ks"' EXIT
           printf '%s' "$PHOENIX_STUDIO_KEYSTORE_B64" | base64 --decode > "$ks"
           signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          "$signer" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias phoenix-studio --ks-pass env:PHOENIX_STUDIO_KEYSTORE_PASSWORD --key-pass env:PHOENIX_STUDIO_KEYSTORE_PASSWORD --v1-signing-enabled false --v2-signing-enabled true --out app/build/outputs/apk/debug/Phoenix-Game-Studio-signed.apk app/build/outputs/apk/debug/app-debug.apk
-          "$signer" verify --verbose --print-certs app/build/outputs/apk/debug/Phoenix-Game-Studio-signed.apk | tee "$RUNNER_TEMP/phoenix-studio-cert.txt"
+          "$signer" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias phoenix-studio --ks-pass env:PHOENIX_STUDIO_KEYSTORE_PASSWORD --key-pass env:PHOENIX_STUDIO_KEYSTORE_PASSWORD --v1-signing-enabled false --v2-signing-enabled true --out app/build/outputs/apk/release/Phoenix-Game-Studio-signed.apk app/build/outputs/apk/release/app-release-unsigned.apk
+          "$signer" verify --verbose --print-certs app/build/outputs/apk/release/Phoenix-Game-Studio-signed.apk | tee "$RUNNER_TEMP/phoenix-studio-cert.txt"
           grep -Fx 'Signer #1 certificate SHA-256 digest: 6c8731c6e0836dcca501bfd8e166f1a28395e85327f9687f2fa3292ed7f8097b' "$RUNNER_TEMP/phoenix-studio-cert.txt"
       - name: Upload permanently signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: Phoenix-Game-Studio-v0.5.7-signed
-          path: phoenix-game-studio/app/build/outputs/apk/debug/Phoenix-Game-Studio-signed.apk
+          name: Phoenix-Game-Studio-v0.5.8-signed
+          path: phoenix-game-studio/app/build/outputs/apk/release/Phoenix-Game-Studio-signed.apk
           if-no-files-found: error
           retention-days: 30

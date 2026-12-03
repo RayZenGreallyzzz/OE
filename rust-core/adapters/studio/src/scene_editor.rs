@@ -1,11 +1,12 @@
 //! Editable static scene, independent of the auto-reset physics playground.
-use std::{collections::BTreeMap,path::Path};
+use std::{collections::{BTreeMap,HashMap},path::Path};
 use eframe::egui::{self,Color32,TextureHandle,TextureOptions,Vec2};
 use oe_core::{assets::{Assets,Material,Vertex,TextureId,cube,quad},budget::Budget,ecs::{Entity,World},
     math::{Quat,Transform,Vec3},render::{self,Draw,MeshId,MaterialId,Renderable},camera::Camera,software::Frame};
 use oe_import::glb::ImportedMesh;
 use crate::{locale::Language,gpu_preview::GpuPreview};
-use oe_gpu::graphics::RenderLimits;
+use oe_gpu::graphics::{RenderLimits,PbrSurface,PbrView};
+use oe_core::lighting::DirectionalLight;
 
 pub const MAX_OBJECTS:usize=4096; // runtime ECS slot capacity, not import count
 const PREVIEW_TRIANGLES:usize=60_000;
@@ -14,6 +15,7 @@ pub struct MaterialSpec{
     // None restores the source-dependent default.
     pub tint:Option<[u8;4]>,
     pub texture:Option<String>,
+    pub surface:PbrSurface,
 }
 impl MaterialSpec{
     pub fn valid(&self)->bool{
@@ -53,14 +55,14 @@ pub struct SceneEditor{
     world:World,assets:Assets,budget:Budget,objects:Vec<Object>,meshes:BTreeMap<String,MeshId>,textures:BTreeMap<String,TextureId>,
     next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
     draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,
-    gpu:Option<GpuPreview>,lit:bool,ambient:f32,backend_notice:String,
+    gpu:Option<GpuPreview>,lit:bool,pbr:bool,ambient:f32,backend_notice:String,
 }
 impl SceneEditor{
     pub fn new(budget:Budget)->Self{
         let assets=Assets::new(budget.clone(),MAX_OBJECTS*3+1);
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
             next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,
-            gpu:None,lit:true,ambient:0.25,backend_notice:String::new()}
+            gpu:None,lit:true,pbr:true,ambient:0.25,backend_notice:String::new()}
     }
     pub fn records(&self)->Vec<Record>{self.objects.iter().map(|o|o.record.clone()).collect()}
     fn ensure_mesh(&mut self,source:&str,mesh:Option<&ImportedMesh>,image:Option<&oe_import::ImportedImage>)->Result<MeshId,String>{
@@ -225,7 +227,20 @@ impl SceneEditor{
             })();
             self.notice=result.err().unwrap_or_default();
         }
-        ui.label(lang.text("Alpha cutout only; PBR and smooth transparency pending."));
+        let mut surface=record.material.surface;
+        let mut metal=surface.metallic as f32/255.;
+        let mut rough=surface.roughness as f32/255.;
+        let mut changed=ui.add(egui::Slider::new(&mut metal,0.0..=1.0).text(lang.text("Metallic"))).changed();
+        changed|=ui.add(egui::Slider::new(&mut rough,0.0..=1.0).text(lang.text("Roughness"))).changed();
+        if changed{
+            surface.metallic=(metal*255.).round() as u8;
+            surface.roughness=(rough*255.).round() as u8;
+            if let Some(o)=self.objects.iter_mut().find(|o|Some(o.record.id)==self.selected){
+                o.record.material.surface=surface;self.dirty=true;
+            }
+        }
+        ui.label(lang.text("Metallic and roughness affect PBR GPU mode only. Alpha cutout; no smooth blending."));
+        if self.gpu.is_none(){ui.label(lang.text("Enable GPU PBR in Game to preview lighting."));}
         if self.dirty{ui.ctx().request_repaint();}
         if !self.notice.is_empty(){ui.colored_label(Color32::LIGHT_RED,&self.notice);}
     }
@@ -252,7 +267,14 @@ impl SceneEditor{
         let limits=RenderLimits{max_draws:MAX_OBJECTS,max_triangles:PREVIEW_TRIANGLES};
         let mut gpu_image=None;
         if let Some(gpu)=&mut self.gpu{
-            match gpu.render(&self.assets,&self.draws,vp,(w,h),limits,self.lit,self.ambient){
+            let surfaces:HashMap<MaterialId,PbrSurface>=if self.pbr&&self.lit{
+                self.objects.iter().map(|o|(MaterialId(o.record.id),o.record.material.surface)).collect()
+            }else{HashMap::new()};
+            let pbr=if self.pbr&&self.lit{
+                Some(PbrView{eye:camera.position,light:DirectionalLight::new(Vec3::new(-0.5,0.8,1.),self.ambient)
+                    .ok_or("Invalid ambient light")?,surfaces:&surfaces})
+            }else{None};
+            match gpu.render(&self.assets,&self.draws,vp,(w,h),limits,self.lit,self.ambient,pbr){
                 Ok(image)=>gpu_image=Some(image),
                 Err(e)=>{self.backend_notice=format!("GPU preview failed: {e}");}
             }
@@ -293,6 +315,7 @@ impl SceneEditor{
             }
             if self.gpu.is_some(){
                 if ui.checkbox(&mut self.lit,lang.text("Directional light")).changed(){self.dirty=true;}
+                if self.lit&&ui.checkbox(&mut self.pbr,lang.text("PBR direct light")).changed(){self.dirty=true;}
                 if self.lit&&ui.add(egui::Slider::new(&mut self.ambient,0.0..=1.).text(lang.text("Ambient"))).changed(){self.dirty=true;}
             }
         });
@@ -369,7 +392,7 @@ mod tests{
         scene.add("cube",None).unwrap();
         let first=scene.selected.unwrap();
         scene.assign_texture("stone.png",&image).unwrap();
-        scene.apply_material(MaterialSpec{tint:Some([255;4]),texture:Some("stone.png".into())},None).unwrap();
+        scene.apply_material(MaterialSpec{tint:Some([255;4]),texture:Some("stone.png".into()),..MaterialSpec::default()},None).unwrap();
         let frame=scene.test_frame();
         assert!(frame.rgba().chunks_exact(4).any(|p|p==image.rgba()));
         drop(frame);
@@ -378,7 +401,7 @@ mod tests{
         let second=scene.selected.unwrap();
         assert_eq!(budget.used(),used);
         assert_eq!(scene.textures.len(),1);
-        scene.apply_material(MaterialSpec{tint:Some([10,20,30,255]),texture:Some("stone.png".into())},None).unwrap();
+        scene.apply_material(MaterialSpec{tint:Some([10,20,30,255]),texture:Some("stone.png".into()),..MaterialSpec::default()},None).unwrap();
         assert_eq!(scene.assets.material(MaterialId(first)).unwrap().color,[255;4]);
         assert_eq!(scene.assets.material(MaterialId(second)).unwrap().color,[10,20,30,255]);
         let records=scene.records();
@@ -386,7 +409,7 @@ mod tests{
         assert_eq!(restored.records(),records);
         assert_eq!(restored.textures.len(),1);
         let before=scene.records();
-        assert!(scene.apply_material(MaterialSpec{tint:None,texture:Some("missing.png".into())},None).is_err());
+        assert!(scene.apply_material(MaterialSpec{tint:None,texture:Some("missing.png".into()),..MaterialSpec::default()},None).is_err());
         assert_eq!(scene.records(),before);
         assert!(scene.assign_texture("../escape.png",&image).is_err());
         scene.apply_material(MaterialSpec::default(),None).unwrap();

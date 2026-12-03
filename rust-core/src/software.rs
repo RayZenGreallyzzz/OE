@@ -1,5 +1,5 @@
 //! Reference CPU triangle rasterizer with homogeneous clipping and depth.
-//! Opaque RGBA8 only; no lighting, blending, culling, or MSAA.
+//! Opaque RGBA8 by default, optional alpha cutout; no lighting, blending, culling, or MSAA.
 use crate::{assets::{Assets,Texture},budget::{Budget,Reservation},math::{Mat4,Vec2},render::Draw};
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
@@ -27,6 +27,15 @@ impl Frame{
     }
     /// Preflights assets and triangle count before mutating the framebuffer.
     pub fn draw(&mut self,assets:&Assets,draws:&[Draw],vp:Mat4,max_triangles:usize)->Result<(),RasterError>{
+        self.draw_impl(assets,draws,vp,max_triangles,false)
+    }
+    /// Optional binary alpha cutout for sprite/scene previews. Pixels below
+    /// 128 alpha write neither color nor depth. Other pixels are opaque.
+    /// The original draw API keeps its exact historical behavior.
+    pub fn draw_cutout(&mut self,assets:&Assets,draws:&[Draw],vp:Mat4,max_triangles:usize)->Result<(),RasterError>{
+        self.draw_impl(assets,draws,vp,max_triangles,true)
+    }
+    fn draw_impl(&mut self,assets:&Assets,draws:&[Draw],vp:Mat4,max_triangles:usize,cutout:bool)->Result<(),RasterError>{
         let mut total=0usize;
         for d in draws{
             let mesh=assets.mesh(d.mesh).ok_or(RasterError::MissingAsset)?;
@@ -50,7 +59,7 @@ impl Frame{
                     let Some(a)=self.screen(polygon[0]) else{continue;};
                     let Some(b)=self.screen(polygon[i]) else{continue;};
                     let Some(c)=self.screen(polygon[i+1]) else{continue;};
-                    self.raster(a,b,c,material.color,texture);
+                    self.raster(a,b,c,material.color,texture,cutout);
                 }
             }
         }
@@ -65,7 +74,7 @@ impl Frame{
         if ![x,y,z,inv_w].iter().all(|v|v.is_finite()){return None;}
         Some(Screen{x,y,z,inv_w,uv:v.uv})
     }
-    fn raster(&mut self,a:Screen,b:Screen,c:Screen,color:[u8;4],texture:Option<&Texture>){
+    fn raster(&mut self,a:Screen,b:Screen,c:Screen,color:[u8;4],texture:Option<&Texture>,cutout:bool){
         let area=edge(a,b,c.x,c.y);
         if !area.is_finite()||area.abs()<1e-8{return;}
         let min_x=a.x.min(b.x).min(c.x).floor().max(0.) as u32;
@@ -88,6 +97,7 @@ impl Frame{
                 let tex=t.sample(uv);
                 for j in 0..4{rgba[j]=(u16::from(rgba[j])*u16::from(tex[j])/255) as u8;}
             }
+            if cutout{if rgba[3]<128{continue;}rgba[3]=255;}
             self.depth[i]=z;
             self.rgba[i*4..i*4+4].copy_from_slice(&rgba);
         }}
@@ -119,4 +129,30 @@ fn clip_triangle(input:[Clip;3])->Vec<Clip>{
         std::mem::swap(&mut polygon,&mut next);
     }
     polygon
+}
+
+#[cfg(test)]
+mod cutout_tests{
+    use super::*;
+    use crate::{assets::{quad,Material,TextureId},render::{MeshId,MaterialId},math::{Transform,Vec3},ecs::World};
+    #[test]
+    fn transparent_pixels_do_not_write_depth_or_color(){
+        let budget=Budget::new(1024*1024);
+        let mut assets=Assets::new(budget.clone(),8);
+        let (v,i)=quad();assets.add_mesh(MeshId(1),&v,&i).unwrap();
+        assets.add_texture(TextureId(1),2,1,&[255,0,0,0,255,0,0,255]).unwrap();
+        assets.add_material(MaterialId(1),Material{color:[255;4],texture:Some(TextureId(1))}).unwrap();
+        assets.add_material(MaterialId(2),Material{color:[0,255,0,255],texture:None}).unwrap();
+        let mut world=World::new(2);
+        for (z,material) in [(0.2,MaterialId(1)),(0.8,MaterialId(2))]{
+            let e=world.spawn().unwrap();
+            world.insert(e,Transform{translation:Vec3::new(0.,0.,z),..Transform::default()}).unwrap();
+            world.insert(e,crate::render::Renderable{mesh:MeshId(1),material,visible:true}).unwrap();
+        }
+        let mut draws=Vec::new();crate::render::extract(&world,2,&mut draws);
+        let mut frame=Frame::new(32,32,&budget).unwrap();
+        frame.clear([0,0,0,255]);frame.draw_cutout(&assets,&draws,Transform::default().matrix(),4).unwrap();
+        let pixel=|x:usize|&frame.rgba()[(16*32+x)*4..(16*32+x)*4+4];
+        assert_eq!(pixel(12),[0,255,0,255]);assert_eq!(pixel(20),[255,0,0,255]);
+    }
 }

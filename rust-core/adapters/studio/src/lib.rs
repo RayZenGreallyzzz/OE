@@ -45,7 +45,7 @@ struct Preview{
 impl Preview{
     fn new(profile:Profile)->Self{
         let (w,h)=profile.dimensions();
-        let budget=Budget::new(8*1024*1024);
+        let budget=Budget::new(24*1024*1024);
         let mut assets=Assets::new(budget.clone(),6);
         playground::add_assets(&mut assets).expect("playground assets");
         let rotation=Quat::from_axis_angle(Vec3::new(1.,0.,0.),-0.36).unwrap();
@@ -246,7 +246,7 @@ impl Studio{
                     ui.separator();
                     ui.checkbox(&mut self.state.glow,lang.text("Neon glow"));
                     ui.label(lang.text("Preview quality"));
-                    for (profile,label) in [(Profile::Eco,"ECO / A523"),(Profile::Balanced,lang.text("Balanced"))]{
+                    for (profile,label) in [(Profile::Eco,"ECO / 256×144"),(Profile::Balanced,lang.text("Balanced / 384×216")),(Profile::High,lang.text("High / 640×360")),(Profile::Ultra,lang.text("Ultra / 960×540"))]{
                         if ui.selectable_label(self.preview.profile==profile,label).clicked(){
                             if let Err(e)=self.preview.set_profile(profile){self.log(e);}
                         }
@@ -304,7 +304,7 @@ impl Studio{
             ui.horizontal_wrapped(|ui|{
                 ui.label(RichText::new(lang.text("● CORE READY")).color(GREEN).strong());ui.separator();
                 if let Some((ok,msg))=&self.project_notice{ui.colored_label(if *ok{GREEN}else{RED},msg);ui.separator();}
-                ui.label(format!("{} | {:.2} {}",match self.preview.profile{Profile::Eco=>"ECO",Profile::Balanced=>lang.text("Balanced")},self.preview.work_ms,lang.text("ms")));ui.separator();
+                ui.label(format!("{} | {:.2} {}",match self.preview.profile{Profile::Eco=>"ECO",Profile::Balanced=>lang.text("Balanced"),Profile::High=>lang.text("High"),Profile::Ultra=>lang.text("Ultra")},self.preview.work_ms,lang.text("ms")));ui.separator();
                 if !compact{theme::sparkline(ui,&self.preview.metrics,AMBER,70.,20.);}
                 ui.label(format!("{} {:.2} {}",lang.text("Logical RAM"),self.preview.budget.used() as f64/1048576.,lang.text("MiB")));ui.separator();
                 if !compact{
@@ -524,11 +524,11 @@ impl Studio{
                     if ui.button(lang.text("Open resource manager")).clicked(){self.state.workspace=Workspace::Assets;ctx.request_repaint();}
                     if ui.button(lang.text("Return to live physics scene")).clicked(){self.editable=false;self.preview.dirty=true;ctx.request_repaint();}
                 });
-                egui::ScrollArea::vertical().id_source("editable_scene_scroll").show(ui,|ui|self.editor.show(ui,lang));
+                egui::ScrollArea::vertical().id_source("editable_scene_scroll").show(ui,|ui|self.editor.show(ui,lang,self.preview.profile));
             }else if matches!(self.state.workspace,Workspace::Game|Workspace::Hybrid){
                 if self.state.workspace==Workspace::Game&&ui.button(lang.text("Open scene editor")).clicked(){self.editable=true;self.state.pause();ctx.request_repaint();}
                 ui.horizontal_wrapped(|ui|{
-                    ui.label(lang.text("Perspective"));ui.separator();ui.label(lang.text("CPU reference / unlit"));
+                    ui.label(lang.text("Perspective"));ui.separator();ui.label(lang.text("CPU reference / unlit"));ui.label(format!("{} × {}",self.preview.frame.width(),self.preview.frame.height()));
                     ui.label(RichText::new(lang.text("Click a sphere to select")).color(MUTED));
                 });
                 if let Some(t)=&self.preview.texture{

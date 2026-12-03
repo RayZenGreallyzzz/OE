@@ -160,7 +160,9 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 25–26 build QA: [CI #394](https://github.com/RayZenGreallyzzz/OE/actions/runs/46950430894), 11 successful jobs, two macOS core jobs queued; Linux stable 116 core + 18 importer tests, Android GPU/native adapters/desktop builds passed. [APK v6](https://github.com/RayZenGreallyzzz/OE/actions/runs/46950430894/artifacts/15643780885), 8323522 bytes SHA-256 9f07ff4dde79bbb6f9b19b359b7cf85ec87910cfafc73d610b857cc7b7c6d0bf; archive/APK integrity and ELF AArch64 verified; CI v2/v3 signatures verified. Physical v6 pending.
 - [x] Stage 27: bounded host-polled TaskRuntime over ResourceController, monotonic local IDs, priority/deadline/cancel, scan and delivery caps, retained output Budget, no join on group drop, six unit tests and eight-job generational ECS completion smoke. New CI pending. No async GPU or Future executor; controller shutdown still blocking.
 - [x] Stage 27 QA: CI #407 (46955393052), Linux stable 122 core + 18 importer tests; six task runtime tests passed, smoke 8 completions/7 applied/1 stale rejected/27 host polls, budget released. Ten jobs successful, three macOS jobs queued at inspection.
-- [ ] Confirm remaining macOS checks and physical v6 interactions; Stage 28 physics friction/constraints remains next core milestone, parallel OE Studio foundation.
+- [x] Stage 28 code: opt-in ContactConfig (uniform Coulomb friction 0..1, optional four arena walls), step_spatial_contacts, ContactReport with wall-body visits; normal-impulse-limited tangent correction, mass-weighted pair friction, static contact constraints after each solver pass. Existing APIs keep zero friction/no walls. Five added unit tests (floor friction/no reversal, pair momentum/energy, arena corner bounce, invalid settings/oversized sphere rollback, limit rollback), 16-body/500-step contact arena smoke wired into core CI. New CI pending. Discrete translational model only; no angular inertia/rolling/static-vs-kinetic distinction, ceiling, CCD or stacking guarantee. Playground remains on prior API; Stage 28 not yet connected to Studio controls.
+- [ ] Stage 28 QA: verify new core tests and arena smoke; add optional playground controls, physical-device QA. Stage 29 animation follows successful checks.
+- [ ] Remaining macOS checks for current head and physical v6 interactions remain open.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
 
@@ -432,3 +434,7 @@ No higher-resolution header integrated yet: original lossless source
 preserved separately, existing header and launcher assets unchanged.
 Need actual V8 screenshots/device validation before claiming visual
 improvement or performance. Main and core untouched.
+
+## UI-02.10 QA — V8 confirmed on CI
+
+CI #554 (47071839743), head c9328eb9e5eff341a83e29ede99d9450a87414b2: 13 of 17 jobs successful, four macOS jobs queued. Studio Linux 10 tests and seven live layout captures successful; Windows and Android succeeded. V8 APK artifact 15703127663, 12833297 bytes, SHA-256 7a559953272a9a6378f85ba81dab00627ddcc2c78fb9874bcaa7946a427ee103. ZIP/APK CRC and AArch64 ELF checked locally. CI signature v2/v3 true, launcher icon checksum matches previous derivative. All seven PNGs from artifact 15702288037 decoded. Physical V8 validation pending. Return to Stage 28 core roadmap in parallel with Studio visual fidelity work. Original dragon and existing editor preserved; main untouched.

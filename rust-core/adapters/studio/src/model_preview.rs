@@ -23,6 +23,11 @@ impl ModelPreview{
         for tri in &mut triangles{for p in tri{for i in 0..3{p[i]=((f64::from(p[i])-center[i])/extent) as f32;}}}
         Self{triangles,total,yaw:0.45,pitch:0.25,zoom:1.}
     }
+    #[cfg(test)]
+    pub fn check_preview(&self)->bool{
+        !self.triangles.is_empty()&&self.triangles.len()<=PREVIEW_TRIANGLES&&
+        self.triangles.iter().flatten().all(|&p|self.project(p).iter().all(|x|x.is_finite()))
+    }
     fn project(&self,p:[f32;3])->[f32;2]{
         let (sy,cy)=self.yaw.sin_cos();let (sp,cp)=self.pitch.sin_cos();
         let x=cy*p[0]+sy*p[2];let z=-sy*p[0]+cy*p[2];
@@ -31,13 +36,13 @@ impl ModelPreview{
     pub fn show(&mut self,ui:&mut egui::Ui,lang:crate::locale::Language){
         ui.label(format!("{}: {} / {}",lang.text("Wireframe preview triangles"),self.triangles.len(),self.total));
         ui.horizontal_wrapped(|ui|{
-            ui.add(egui::Slider::new(&mut self.yaw,-3.14..=3.14).text(lang.text("Yaw")));
+            ui.add(egui::Slider::new(&mut self.yaw,-std::f32::consts::PI..=std::f32::consts::PI).text(lang.text("Yaw")));
             ui.add(egui::Slider::new(&mut self.pitch,-1.57..=1.57).text(lang.text("Pitch")));
             ui.add(egui::Slider::new(&mut self.zoom,0.3..=2.).text(lang.text("Zoom")));
         });
         let width=ui.available_width().clamp(1.,600.);
         let (r,response)=ui.allocate_exact_size(Vec2::new(width,240.),egui::Sense::drag());
-        if response.dragged(){let d=ui.input(|i|i.pointer.delta());self.yaw=(self.yaw+d.x*0.01).rem_euclid(std::f32::consts::TAU);self.pitch=(self.pitch+d.y*0.01).clamp(-1.57,1.57);}
+        if response.dragged(){let d=ui.input(|i|i.pointer.delta());self.yaw=(self.yaw+d.x*0.01+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;self.pitch=(self.pitch+d.y*0.01).clamp(-1.57,1.57);}
         let painter=ui.painter().with_clip_rect(r);
         painter.rect_filled(r,2.,Color32::from_rgb(15,20,31));
         let scale=r.width().min(r.height())*0.75*self.zoom;

@@ -99,6 +99,7 @@ impl Language{
             "Select an imported PNG or GLB below."=>"Выберите импортированный PNG или GLB ниже.",
             "Select a PNG or GLB above, then add it to the scene."=>"Выберите PNG или GLB выше, затем добавьте на сцену.",
             "Static objects and PNG sprites; no physics simulation in this editor yet."=>"Статические объекты и PNG-спрайты; физика в редакторе пока не подключена.",
+            "Camera distance"=>"Расстояние камеры",
             _=>en,
         }
     }

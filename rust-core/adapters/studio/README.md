@@ -570,3 +570,39 @@ package, signing and artwork. Source committed; new CI/device QA pending.
 Next: verify, improve inspector transforms/picking/scene hierarchy,
 material editing, project portability and background loading. XR remains
 mandatory optional direction; no new placeholder workspaces.
+
+## V16 — PNG sprites and practical scene workflow (owner device feedback)
+
+Owner tested V14 and reports seeing animations/spheres and imported PNGs
+without useful editing actions. Uploaded APK inspected: ZIP CRC valid,
+AArch64 native library, certificate SHA256 pin matches both signing
+schemes, native text confirms scene insertion pending. V15 source already
+implements static GLB/cube scene editor and project V2; CI #693 queued
+at inspection, not yet certified. Prioritize actual resource usage over
+new formats or workspaces.
+
+V16 connects existing saved PNG resources to real core texture/material/
+quad assets and ECS entities. Aspect-correct sprite quad, initial scale
+3, translation and scale XYZ, Z-axis rotation for PNG (GLB/cube retain Y
+rotation), duplicate/delete and shared mesh/texture resources. Original
+pixels stored in texture under shared import budget; source file remains
+unchanged. Restore PNG references from library using existing OEPROJ02
+record layout (new PNG records require V16+; V1/V2 GLB records retain
+meaning). Opt-in CPU alpha cutout: alpha below 128 skips color/depth,
+remaining pixels opaque. No smooth alpha blending or arbitrary material
+assignment yet. Existing opaque draw API unchanged. Scene camera
+distance control, viewport above object list, obvious resource insertion
+buttons, selected asset label, auto-select reopened assets, shortcut back
+to library. Normal startup and New Project now open editable blank scene,
+physics demo remains accessible; old demo smoke behavior retained.
+New regressions for cutout depth, imported sprite render/shared texture/
+restore, PNG project record roundtrip and unsafe paths. Static editor
+only, no general gameplay, sprite animation, material assignment to
+arbitrary meshes, or scene picking gizmos yet. VersionCode 16, same
+package and certificate policy. Original brand and existing batch test
+limits retained. V16 compilation and physical device QA pending. Signing
+private key not mounted in current execution session; do not regenerate
+or distribute debug APK as upgrade. Use original key or configured CI
+secrets when available. Next: verify V16 and real user resource workflow;
+then editable materials, texture assignment and animation of project
+objects before expanding formats. XR requirements preserved.

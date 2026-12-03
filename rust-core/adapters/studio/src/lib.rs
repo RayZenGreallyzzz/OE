@@ -549,15 +549,26 @@ impl Studio{
                 }
             }else if self.state.workspace==Workspace::Assets{
                 egui::ScrollArea::vertical().id_source("asset_imports").show(ui,|ui|{
-                    self.imports.show(ui,lang);
-                    if let Some((source,mesh))=self.imports.selected_mesh(){
-                        if ui.button(lang.text("Add selected model to scene")).clicked(){
-                            match self.editor.add(source,Some(mesh)){
-                                Ok(())=>{self.editable=true;self.state.pause();self.state.workspace=Workspace::Game;self.mobile_page=MobilePage::Scene;ctx.request_repaint();}
+                    ui.horizontal_wrapped(|ui|{
+                        if ui.button(lang.text("Open scene editor")).clicked(){
+                            self.editable=true;self.state.pause();self.state.workspace=Workspace::Game;self.mobile_page=MobilePage::Scene;ctx.request_repaint();
+                        }
+                        let png=self.imports.selected_image().is_some();
+                        let glb=self.imports.selected_mesh().is_some();
+                        if ui.add_enabled(png||glb,egui::Button::new(lang.text(if png{"Add PNG sprite to scene"}else{"Add selected model to scene"}))).clicked(){
+                            let result=if let Some((source,image))=self.imports.selected_image(){self.editor.add_image(source,image)}
+                                else if let Some((source,mesh))=self.imports.selected_mesh(){self.editor.add(source,Some(mesh))}
+                                else{Err("Select a saved asset".into())};
+                            match result{
+                                Ok(())=>{self.project_notice=None;self.editable=true;self.state.pause();self.state.workspace=Workspace::Game;self.mobile_page=MobilePage::Scene;ctx.request_repaint();}
                                 Err(e)=>{self.project_notice=Some((false,e));}
                             }
                         }
-                    }
+                    });
+                    if let Some(name)=self.imports.selected_name(){ui.label(format!("{}: {name}",lang.text("Selected resource")));}
+                    else{ui.label(lang.text("Select an imported PNG or GLB below."));}
+                    if let Some((false,msg))=&self.project_notice{ui.colored_label(RED,msg);}
+                    self.imports.show(ui,lang);
                 });
             }else if self.state.workspace==Workspace::Animation{
                 let focused=ctx.input(|i|i.focused)||self.smoke;

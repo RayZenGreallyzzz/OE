@@ -1,7 +1,7 @@
 //! Editable static scene, independent of the auto-reset physics playground.
 use std::{collections::{BTreeMap,HashMap},path::Path};
 use eframe::egui::{self,Color32,TextureHandle,TextureOptions,Vec2};
-use oe_core::{assets::{Assets,Material,Vertex,TextureId,cube,quad},budget::Budget,ecs::{Entity,World},
+use oe_core::{assets::{AlphaMode,Assets,Material,Vertex,TextureId,cube,quad},budget::Budget,ecs::{Entity,World},
     math::{Quat,Transform,Vec3},render::{self,Draw,MeshId,MaterialId,Renderable},camera::Camera,software::Frame};
 use oe_import::glb::ImportedMesh;
 use crate::{locale::Language,gpu_preview::GpuPreview};
@@ -17,6 +17,7 @@ pub struct MaterialSpec{
     pub texture:Option<String>,
     pub surface:PbrSurface,
     pub normal_map:Option<String>,
+    pub alpha:AlphaMode,
 }
 impl MaterialSpec{
     pub fn valid(&self)->bool{
@@ -123,6 +124,7 @@ impl SceneEditor{
             self.assets.add_material(material,Material{color:record.material.color(&record.source),texture})
                 .map_err(|e|format!("{e:?}"))?;
             if let Err(e)=self.assets.set_normal_map(material,normal){self.assets.remove_material(material);return Err(format!("{e:?}"));}
+            if let Err(e)=self.assets.set_alpha_mode(material,record.material.alpha){self.assets.remove_material(material);return Err(format!("{e:?}"));}
             let entity=match self.world.spawn(){
                 Ok(e)=>e,Err(e)=>{self.assets.remove_material(material);return Err(format!("{e:?}"));}
             };
@@ -202,6 +204,7 @@ impl SceneEditor{
             None=>None,
         };
         let old_normal=self.assets.normal_map(MaterialId(id));
+        let old_alpha=self.assets.alpha_mode(MaterialId(id));
         let normal=spec.normal_map.as_deref().map(|name|self.textures.get(name).copied().ok_or("Missing normal map")).transpose()?;
         let material=Material{color:spec.color(&source),texture};
         let old=match self.assets.replace_material(MaterialId(id),material){
@@ -210,8 +213,10 @@ impl SceneEditor{
         if let Err(e)=self.assets.set_normal_map(MaterialId(id),normal){
             let _=self.assets.replace_material(MaterialId(id),old);self.collect_unused();return Err(format!("{e:?}"));
         }
+        self.assets.set_alpha_mode(MaterialId(id),spec.alpha).map_err(|e|format!("{e:?}"))?;
+        let same_alpha=old_alpha==spec.alpha;
         self.objects[index].record.material=spec;
-        if old.texture==texture&&old_normal==normal{
+        if old.texture==texture&&old_normal==normal&&same_alpha{
             if let Some(gpu)=&mut self.gpu{gpu.update_tint(MaterialId(id),material);}
             self.dirty=true;
         }else{self.collect_unused();self.invalidate_assets();}
@@ -246,6 +251,19 @@ impl SceneEditor{
                 self.notice=self.apply_material(spec,None).err().unwrap_or_default();
             }
         });
+        let mut alpha=record.material.alpha;
+        ui.horizontal_wrapped(|ui|{
+            ui.label(lang.text("Alpha mode"));
+            for (mode,label) in [(AlphaMode::Opaque,"Opaque"),(AlphaMode::Mask,"Mask"),(AlphaMode::Blend,"Blend")]{
+                ui.selectable_value(&mut alpha,mode,lang.text(label));
+            }
+        });
+        if alpha!=record.material.alpha{
+            // Read current spec again so a same-frame color change is preserved.
+            if let Some(mut spec)=self.objects.iter().find(|o|Some(o.record.id)==self.selected).map(|o|o.record.material.clone()){
+                spec.alpha=alpha;self.notice=self.apply_material(spec,None).err().unwrap_or_default();
+            }
+        }
         ui.label(format!("{}: {}",lang.text("Texture"),record.material.texture_source(&record.source).unwrap_or("—")));
         ui.label(lang.text("Choose a saved PNG in Assets and assign it to the selected object."));
         ui.label(format!("{}: {}",lang.text("Normal map"),record.material.normal_map.as_deref().unwrap_or("—")));
@@ -277,7 +295,8 @@ impl SceneEditor{
                 o.record.material.surface=surface;self.dirty=true;
             }
         }
-        ui.label(lang.text("Metallic and roughness affect PBR GPU mode only. Alpha cutout; no smooth blending."));
+        ui.label(lang.text("Metallic and roughness affect PBR GPU mode only."));
+        ui.label(lang.text("Blend: sorted GPU surfaces, no cast shadows. CPU uses alpha mask fallback."));
         if self.gpu.is_none(){ui.label(lang.text("Enable GPU PBR in Game to preview lighting."));}
         if self.dirty{ui.ctx().request_repaint();}
         if !self.notice.is_empty(){ui.colored_label(Color32::LIGHT_RED,&self.notice);}
@@ -443,6 +462,8 @@ mod tests{
         assert!(frame.rgba().chunks_exact(4).any(|p|p==image.rgba()));
         drop(frame);
         scene.set_normal_map(Some("stone.png"),Some(&image)).unwrap();
+        let mut spec=scene.records()[0].material.clone();spec.alpha=AlphaMode::Blend;
+        scene.apply_material(spec,None).unwrap();
         let used=budget.used();
         scene.duplicate().unwrap();
         let second=scene.selected.unwrap();
@@ -456,6 +477,8 @@ mod tests{
         assert_eq!(restored.records(),records);
         assert_eq!(restored.textures.len(),1);
         assert!(restored.assets.normal_map(MaterialId(first)).is_some());
+        assert_eq!(restored.assets.alpha_mode(MaterialId(first)),AlphaMode::Blend);
+        assert_eq!(restored.assets.alpha_mode(MaterialId(second)),AlphaMode::Mask);
         assert!(restored.assets.normal_map(MaterialId(second)).is_none());
         let before=scene.records();
         assert!(scene.apply_material(MaterialSpec{tint:None,texture:Some("missing.png".into()),..MaterialSpec::default()},None).is_err());

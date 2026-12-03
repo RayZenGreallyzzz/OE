@@ -1,6 +1,6 @@
 //! Reference CPU triangle rasterizer with homogeneous clipping and depth.
 //! Opaque RGBA8 by default, optional alpha cutout; no lighting, blending, culling, or MSAA.
-use crate::{assets::{Assets,Texture},budget::{Budget,Reservation},math::{Mat4,Vec2},render::Draw};
+use crate::{assets::{AlphaMode,Assets,Texture},budget::{Budget,Reservation},math::{Mat4,Vec2},render::Draw};
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum RasterError{Dimensions,Budget,Allocation,MissingAsset,TriangleLimit}
@@ -61,7 +61,7 @@ impl Frame{
                     let Some(a)=self.screen(polygon[0]) else{continue;};
                     let Some(b)=self.screen(polygon[i]) else{continue;};
                     let Some(c)=self.screen(polygon[i+1]) else{continue;};
-                    self.raster(a,b,c,material.color,texture,cutout);
+                    self.raster(a,b,c,material.color,texture,cutout,assets.alpha_mode(d.material));
                 }
             }
         }
@@ -76,7 +76,7 @@ impl Frame{
         if ![x,y,z,inv_w].iter().all(|v|v.is_finite()){return None;}
         Some(Screen{x,y,z,inv_w,uv:v.uv})
     }
-    fn raster(&mut self,a:Screen,b:Screen,c:Screen,color:[u8;4],texture:Option<&Texture>,cutout:bool){
+    fn raster(&mut self,a:Screen,b:Screen,c:Screen,color:[u8;4],texture:Option<&Texture>,cutout:bool,alpha:AlphaMode){
         let area=edge(a,b,c.x,c.y);
         if !area.is_finite()||area.abs()<1e-8{return;}
         let min_x=a.x.min(b.x).min(c.x).floor().max(0.) as u32;
@@ -99,7 +99,7 @@ impl Frame{
                 let tex=t.sample(uv);
                 for j in 0..4{rgba[j]=(u16::from(rgba[j])*u16::from(tex[j])/255) as u8;}
             }
-            if cutout{if rgba[3]<128{continue;}rgba[3]=255;}
+            if cutout{if alpha!=AlphaMode::Opaque&&rgba[3]<128{continue;}rgba[3]=255;}
             self.depth[i]=z;
             self.rgba[i*4..i*4+4].copy_from_slice(&rgba);
         }}

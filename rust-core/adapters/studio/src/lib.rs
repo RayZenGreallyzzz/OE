@@ -2,6 +2,8 @@
 #![deny(unsafe_code)]
 mod theme;
 mod timeline;
+mod project;
+use project::Project;
 use timeline::Timeline;
 mod icons;
 mod thumbnails;
@@ -76,6 +78,8 @@ impl Preview{
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum MobilePage{Scene,Hierarchy,Inspector,Resources,Assistant}
+#[derive(Clone,Copy)]
+enum ProjectAction{New,Save(usize),Load(usize)}
 struct Studio{
     state:StudioState,preview:Preview,timeline:Timeline,filter:String,logs:Vec<String>,
     brand:TextureHandle,
@@ -84,6 +88,7 @@ struct Studio{
     mobile_page:MobilePage,
     preview_was_active:bool,
     language:Language,language_path:Option<PathBuf>,
+    project_root:Option<PathBuf>,project_slot:usize,project_pending:Option<ProjectAction>,project_notice:Option<(bool,String)>,
     smoke:bool,smoke_profiler:bool,smoke_animation:bool,frames:usize,started:Instant,
 }
 impl Studio{
@@ -92,12 +97,76 @@ impl Studio{
         let preview=Preview::new(profile);
         let asset_thumbnails=thumbnails::load(&cc.egui_ctx,&preview.assets,preview.draws[0],&preview.budget).ok();
         let timeline=Timeline::new(&preview.budget);
+        let project_root=language_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("projects"));
         Self{state:StudioState::default(),preview,timeline,asset_thumbnails,filter:String::new(),brand:brand::load(&cc.egui_ctx),asset_selected:0,mobile_page:MobilePage::Scene,preview_was_active:false,language,language_path,
+            project_root,project_slot:1,project_pending:None,project_notice:None,
             logs:vec!["OE Core / physics playground ready".into(),"INFERNO UI foundation / experimental".into()],
             smoke,smoke_profiler:false,smoke_animation:false,frames:0,started:Instant::now()}
     }
     fn accent(&self)->Color32{match self.state.workspace{Workspace::Ai=>VIOLET,Workspace::Hybrid=>AMBER,_=>FIRE}}
     fn log(&mut self,s:impl Into<String>){if self.logs.len()>=128{self.logs.remove(0);}self.logs.push(s.into());}
+    fn project_data(&self)->Project{
+        Project{scene:self.preview.scene.snapshot(),keys:self.timeline.export_keys(),
+            linear:self.timeline.linear(),looping:self.timeline.looping()}
+    }
+    fn apply_project(&mut self,p:&Project)->Result<(),String>{
+        let scene=Playground::from_snapshot(p.scene).map_err(|e|format!("{e:?}"))?;
+        let timeline=Timeline::from_project(p,&self.preview.budget)?;
+        self.preview.scene=scene;self.timeline=timeline;
+        self.preview.selected=None;self.preview.contacts=PlaygroundReport::default();
+        self.preview.scene.extract(&mut self.preview.draws);
+        self.preview.dirty=true;self.preview.reset_clock();self.preview.metrics=PreviewMetrics::default();
+        self.state.stop();self.state.workspace=Workspace::Game;self.mobile_page=MobilePage::Scene;
+        Ok(())
+    }
+    fn execute_project(&mut self,action:ProjectAction)->Result<&'static str,String>{
+        match action{
+            ProjectAction::New=>{
+                let mut scene=Playground::new().map_err(|e|format!("{e:?}"))?;
+                scene.set_contacts(0.35,true).map_err(|e|format!("{e:?}"))?;
+                let timeline=Timeline::new(&self.preview.budget);
+                let p=Project{scene:scene.snapshot(),keys:timeline.export_keys(),linear:true,looping:true};
+                drop(timeline);
+                self.apply_project(&p)?;Ok("New demo project ready")
+            }
+            ProjectAction::Save(slot)=>{
+                let root=self.project_root.as_ref().ok_or("project storage unavailable")?;
+                project::save(root,slot,&self.project_data()).map_err(|e|e.to_string())?;
+                Ok("Project saved")
+            }
+            ProjectAction::Load(slot)=>{
+                let root=self.project_root.as_ref().ok_or("project storage unavailable")?;
+                let p=project::load(root,slot).map_err(|e|e.to_string())?;
+                self.apply_project(&p)?;Ok("Project loaded")
+            }
+        }
+    }
+    fn project_confirmation(&mut self,ctx:&egui::Context){
+        let Some(action)=self.project_pending else{return;};
+        let lang=self.language;let mut decision=None;
+        egui::Window::new(lang.text("Confirm project action")).id(egui::Id::new("project_confirm"))
+            .collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
+                match action{
+                    ProjectAction::New=>{ui.label(lang.text("Start a new demo? Unsaved changes will be lost."));}
+                    ProjectAction::Load(slot)=>{ui.label(format!("{} {slot}",lang.text("Slot")));ui.label(lang.text("Load saved project? Unsaved changes will be lost."));}
+                    ProjectAction::Save(slot)=>{ui.label(format!("{} {slot}",lang.text("Slot")));ui.label(lang.text("Save current scene and animation? Existing slot will be replaced."));}
+                }
+                ui.horizontal(|ui|{
+                    if ui.add_sized([100.,38.],egui::Button::new(lang.text("Confirm"))).clicked(){decision=Some(true);}
+                    if ui.add_sized([100.,38.],egui::Button::new(lang.text("Cancel"))).clicked(){decision=Some(false);}
+                });
+            });
+        if let Some(confirm)=decision{
+            self.project_pending=None;
+            if confirm{
+                self.project_notice=Some(match self.execute_project(action){
+                    Ok(msg)=>(true,lang.text(msg).to_owned()),
+                    Err(e)=>(false,format!("{}: {e}",lang.text("Project operation failed"))),
+                });
+                ctx.request_repaint();
+            }
+        }
+    }
     fn header(&mut self,ctx:&egui::Context){
         let lang=self.language;
         let accent=self.accent();
@@ -126,6 +195,22 @@ impl Studio{
         egui::TopBottomPanel::top("commands").frame(theme::frame()).show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{
                 ui.menu_button(lang.text("File"),|ui|{
+                    if ui.button(lang.text("New demo project")).clicked(){self.project_pending=Some(ProjectAction::New);ui.close_menu();}
+                    ui.separator();
+                    ui.label(lang.text("Local projects"));
+                    for slot in 1..=3{
+                        let exists=self.project_root.as_ref().and_then(|p|project::slot_path(p,slot).ok()).is_some_and(|p|p.is_file());
+                        if ui.selectable_label(self.project_slot==slot,format!("{} {} — {}",lang.text("Slot"),slot,lang.text(if exists{"Saved"}else{"Empty"}))).clicked(){self.project_slot=slot;}
+                    }
+                    if ui.add_enabled(self.project_root.is_some(),egui::Button::new(lang.text("Save project"))).clicked(){
+                        self.project_pending=Some(ProjectAction::Save(self.project_slot));ui.close_menu();
+                    }
+                    if ui.add_enabled(self.project_root.is_some(),egui::Button::new(lang.text("Load project"))).clicked(){
+                        self.project_pending=Some(ProjectAction::Load(self.project_slot));ui.close_menu();
+                    }
+                    if self.project_root.is_none(){ui.label(lang.text("Project storage unavailable"));}
+                    if let Some((ok,msg))=&self.project_notice{ui.colored_label(if *ok{GREEN}else{RED},msg);}
+                    ui.separator();
                     if ui.button(lang.text("Reset demo scene")).clicked(){self.preview.reset();self.state.stop();ui.close_menu();}
                     if ui.button(lang.text("Exit")).clicked(){ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
                 });
@@ -205,6 +290,7 @@ impl Studio{
         egui::TopBottomPanel::bottom("status").frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(7.))).show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{
                 ui.label(RichText::new(lang.text("● CORE READY")).color(GREEN).strong());ui.separator();
+                if let Some((ok,msg))=&self.project_notice{ui.colored_label(if *ok{GREEN}else{RED},msg);ui.separator();}
                 ui.label(format!("{} | {:.2} {}",match self.preview.profile{Profile::Eco=>"ECO",Profile::Balanced=>lang.text("Balanced")},self.preview.work_ms,lang.text("ms")));ui.separator();
                 if !compact{theme::sparkline(ui,&self.preview.metrics,AMBER,70.,20.);}
                 ui.label(format!("{} {:.2} {}",lang.text("Logical RAM"),self.preview.budget.used() as f64/1048576.,lang.text("MiB")));ui.separator();
@@ -507,6 +593,7 @@ impl eframe::App for Studio{
             if !tablet{self.navigation(ctx);}
             self.inspector(ctx,tablet);self.bottom(ctx,tablet);self.hierarchy(ctx,tablet);self.center(ctx);
         }}
+        self.project_confirmation(ctx);
         let visible_now=preview_active(self.state.workspace,!compact||self.mobile_page==MobilePage::Scene,ctx.input(|i|i.focused)||self.smoke);
         if visible_now!=active{ctx.request_repaint();}
         self.frames+=1;

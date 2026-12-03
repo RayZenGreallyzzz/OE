@@ -834,3 +834,18 @@ VersionCode 22 source only; CI not yet confirmed for V22.
 Remaining: richer HDRI and authored normals, broad bloom, viewport tools,
 asynchronous shared-device presentation, shadow/HDR attachment reuse,
 particles/VFX, hardware QA. No release APK requested at this stage.
+
+## V23 — interactive viewport
+
+Scene preview supports nearest transformed local AABB picking, camera orbit
+and focus/reset, world XYZ translation, local axis scaling, single-axis
+rotation (Y for models, Z for sprites), screen-space grid and handles.
+Snap steps: 0.5 units, 0.1 scale, 15 degrees. Bounded 64-entry transform
+history; one entry per viewport drag, numeric inspector changes recorded
+individually. Deletion removes history for that object. No undo of asset
+or material edits, no arbitrary three-axis rotation or exact triangle
+picking. Grid and handles are editor overlays, not depth-tested geometry.
+Camera/tools/history are session-only; project format OEPROJ07 unchanged.
+New picking, projection, snap, history and scene integration tests.
+V22 CI still running at inspection; V23 source requires CI and physical
+touch validation. No APK release or signing changes.

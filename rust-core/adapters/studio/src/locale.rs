@@ -67,6 +67,10 @@ impl Language{
             "Kick selected sphere"=>"Толкнуть выбранную сферу","Impulse rejected (speed limit)"=>"Импульс отклонён (лимит скорости)",
             "Last simulation batch"=>"Последний пакет шагов","Floor contacts"=>"Контакты с полом","Wall contacts"=>"Контакты со стенами",
             "Sphere contact visits"=>"Обработки контактов сфер",
+            "Animation timeline"=>"Таймлайн анимации","Open animation timeline"=>"Открыть таймлайн анимации",
+            "Loop"=>"Повтор","Time"=>"Время","Separate demo clip; physics scene unchanged."=>"Отдельный демо-клип; физическая сцена не меняется.",
+            "Edit selected keyframe"=>"Редактировать ключевой кадр","Rotation Z (rad)"=>"Вращение Z (рад)",
+            "Linear"=>"Плавная","Step"=>"Пошаговая",
             _=>en,
         }
     }

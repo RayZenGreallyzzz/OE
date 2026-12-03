@@ -37,13 +37,13 @@ pub fn layout_for(width:f32,height:f32)->Layout{
 pub fn compact_layout(width:f32,height:f32)->bool{layout_for(width,height)==Layout::Compact}
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub enum Profile{Eco,Balanced}
+pub enum Profile{Eco,Balanced,High,Ultra}
 impl Profile{
-    pub fn dimensions(self)->(u32,u32){match self{Self::Eco=>(256,144),Self::Balanced=>(384,216)}}
+    pub fn dimensions(self)->(u32,u32){match self{Self::Eco=>(256,144),Self::Balanced=>(384,216),Self::High=>(640,360),Self::Ultra=>(960,540)}}
     pub fn period(self)->std::time::Duration{
-        std::time::Duration::from_millis(match self{Self::Eco=>80,Self::Balanced=>50})
+        std::time::Duration::from_millis(match self{Self::Eco=>80,Self::Balanced=>50,Self::High=>80,Self::Ultra=>100})
     }
-    pub fn for_host()->Self{if cfg!(target_os="android"){Self::Eco}else{Self::Balanced}}
+    pub fn for_host()->Self{Self::Balanced}
 }
 /// The diagnostic simulation is paused when its viewport is hidden or
 /// the app loses focus. This is not a general gameplay scheduler.
@@ -70,6 +70,8 @@ mod tests{
         assert_eq!((w,h),(256,144));
         assert_eq!(Profile::Eco.period().as_millis(),80);
         assert!(Profile::Eco.period()>Profile::Balanced.period());
+        assert_eq!(Profile::High.dimensions(),(640,360));assert_eq!(Profile::Ultra.dimensions(),(960,540));
+        for p in [Profile::Eco,Profile::Balanced,Profile::High,Profile::Ultra]{let (w,h)=p.dimensions();assert_eq!(w*9,h*16);}
         assert!(preview_active(Workspace::Game,true,true));
         assert!(!preview_active(Workspace::Game,false,true));
         assert!(!preview_active(Workspace::Game,true,false));

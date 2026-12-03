@@ -6,6 +6,8 @@ mod project;
 mod imports;
 mod library;
 mod model_preview;
+mod scene_editor;
+use scene_editor::SceneEditor;
 #[cfg(target_os="android")]
 mod android_picker;
 use imports::Imports;
@@ -87,7 +89,7 @@ enum MobilePage{Scene,Hierarchy,Inspector,Resources,Assistant}
 #[derive(Clone,Copy)]
 enum ProjectAction{New,Save(usize),Load(usize)}
 struct Studio{
-    state:StudioState,preview:Preview,timeline:Timeline,imports:Imports,filter:String,logs:Vec<String>,
+    state:StudioState,preview:Preview,timeline:Timeline,imports:Imports,editor:SceneEditor,editable:bool,filter:String,logs:Vec<String>,
     brand:TextureHandle,
     asset_selected:usize,
     asset_thumbnails:Option<[TextureHandle;3]>,
@@ -105,7 +107,8 @@ impl Studio{
         let timeline=Timeline::new(&preview.budget);
         let project_root=language_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("projects"));
         let imports=Imports::new(language_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("imports")));
-        Self{state:StudioState::default(),preview,timeline,imports,asset_thumbnails,filter:String::new(),brand:brand::load(&cc.egui_ctx),asset_selected:0,mobile_page:MobilePage::Scene,preview_was_active:false,language,language_path,
+        let editor=SceneEditor::new(imports.budget());
+        Self{state:StudioState::default(),preview,timeline,imports,editor,editable:false,asset_thumbnails,filter:String::new(),brand:brand::load(&cc.egui_ctx),asset_selected:0,mobile_page:MobilePage::Scene,preview_was_active:false,language,language_path,
             project_root,project_slot:1,project_pending:None,project_notice:None,
             logs:vec!["OE Core / physics playground ready".into(),"INFERNO UI foundation / experimental".into()],
             smoke,smoke_profiler:false,smoke_animation:false,frames:0,started:Instant::now()}
@@ -134,17 +137,18 @@ impl Studio{
                 let timeline=Timeline::new(&self.preview.budget);
                 let p=Project{scene:scene.snapshot(),keys:timeline.export_keys(),linear:true,looping:true};
                 drop(timeline);
-                self.apply_project(&p)?;Ok("New demo project ready")
+                self.apply_project(&p)?;self.editor=SceneEditor::new(self.imports.budget());self.editable=false;Ok("New demo project ready")
             }
             ProjectAction::Save(slot)=>{
                 let root=self.project_root.as_ref().ok_or("project storage unavailable")?;
-                project::save(root,slot,&self.project_data()).map_err(|e|e.to_string())?;
+                project::save_full(root,slot,&self.project_data(),self.editable,&self.editor.records()).map_err(|e|e.to_string())?;
                 Ok("Project saved")
             }
             ProjectAction::Load(slot)=>{
                 let root=self.project_root.as_ref().ok_or("project storage unavailable")?;
-                let p=project::load(root,slot).map_err(|e|e.to_string())?;
-                self.apply_project(&p)?;Ok("Project loaded")
+                let (p,editable,records)=project::load_full(root,slot).map_err(|e|e.to_string())?;
+                let editor=SceneEditor::restore(&records,self.imports.library_root(),self.imports.budget())?;
+                self.apply_project(&p)?;self.editor=editor;self.editable=editable;Ok("Project loaded")
             }
         }
     }
@@ -513,7 +517,11 @@ impl Studio{
         let lang=self.language;
         egui::CentralPanel::default().frame(theme::frame()).show(ctx,|ui|{
             theme::title(ui,&format!("{} / {}",workspace_name(lang,self.state.workspace),lang.text("MAIN WORKSPACE")),self.accent());
-            if matches!(self.state.workspace,Workspace::Game|Workspace::Hybrid){
+            if self.state.workspace==Workspace::Game&&self.editable{
+                if ui.button(lang.text("Return to live physics scene")).clicked(){self.editable=false;self.preview.dirty=true;ctx.request_repaint();}
+                egui::ScrollArea::vertical().id_source("editable_scene_scroll").show(ui,|ui|self.editor.show(ui,lang));
+            }else if matches!(self.state.workspace,Workspace::Game|Workspace::Hybrid){
+                if self.state.workspace==Workspace::Game&&ui.button(lang.text("Open scene editor")).clicked(){self.editable=true;self.state.pause();ctx.request_repaint();}
                 ui.horizontal_wrapped(|ui|{
                     ui.label(lang.text("Perspective"));ui.separator();ui.label(lang.text("CPU reference / unlit"));
                     ui.label(RichText::new(lang.text("Click a sphere to select")).color(MUTED));
@@ -538,7 +546,17 @@ impl Studio{
                     }
                 }
             }else if self.state.workspace==Workspace::Assets{
-                egui::ScrollArea::vertical().id_source("asset_imports").show(ui,|ui|self.imports.show(ui,lang));
+                egui::ScrollArea::vertical().id_source("asset_imports").show(ui,|ui|{
+                    self.imports.show(ui,lang);
+                    if let Some((source,mesh))=self.imports.selected_mesh(){
+                        if ui.button(lang.text("Add selected model to scene")).clicked(){
+                            match self.editor.add(source,Some(mesh)){
+                                Ok(())=>{self.editable=true;self.state.pause();self.state.workspace=Workspace::Game;self.mobile_page=MobilePage::Scene;ctx.request_repaint();}
+                                Err(e)=>{self.project_notice=Some((false,e));}
+                            }
+                        }
+                    }
+                });
             }else if self.state.workspace==Workspace::Animation{
                 let focused=ctx.input(|i|i.focused)||self.smoke;
                 egui::ScrollArea::vertical().id_source("timeline_scroll").show(ui,|ui|{
@@ -594,7 +612,7 @@ impl eframe::App for Studio{
         let layout=layout_for(screen.width(),screen.height());
         let compact=layout==Layout::Compact;
         let tablet=layout==Layout::Tablet;
-        let active=preview_active(self.state.workspace,!compact||self.mobile_page==MobilePage::Scene,ctx.input(|i|i.focused)||self.smoke);
+        let active=!(self.state.workspace==Workspace::Game&&self.editable)&&preview_active(self.state.workspace,!compact||self.mobile_page==MobilePage::Scene,ctx.input(|i|i.focused)||self.smoke);
         if active{
             if !self.preview_was_active{self.preview.reset_clock();}
             if let Err(e)=self.preview.update(ctx,self.state.playback){
@@ -603,8 +621,8 @@ impl eframe::App for Studio{
         }else{self.preview.reset_clock();}
         self.preview_was_active=active;
         self.status(ctx);
-        if matches!(self.state.workspace,Workspace::Animation|Workspace::Assets){
-            if self.state.workspace==Workspace::Assets{self.timeline.reset_clock();}
+        if matches!(self.state.workspace,Workspace::Animation|Workspace::Assets)||(self.state.workspace==Workspace::Game&&self.editable){
+            if self.state.workspace!=Workspace::Animation{self.timeline.reset_clock();}
             self.center(ctx);
         }else{
             self.timeline.reset_clock();
@@ -613,7 +631,7 @@ impl eframe::App for Studio{
             self.inspector(ctx,tablet);self.bottom(ctx,tablet);self.hierarchy(ctx,tablet);self.center(ctx);
         }}
         self.project_confirmation(ctx);
-        let visible_now=preview_active(self.state.workspace,!compact||self.mobile_page==MobilePage::Scene,ctx.input(|i|i.focused)||self.smoke);
+        let visible_now=!(self.state.workspace==Workspace::Game&&self.editable)&&preview_active(self.state.workspace,!compact||self.mobile_page==MobilePage::Scene,ctx.input(|i|i.focused)||self.smoke);
         if visible_now!=active{ctx.request_repaint();}
         self.frames+=1;
         if self.smoke&&self.started.elapsed()>Duration::from_secs(6){

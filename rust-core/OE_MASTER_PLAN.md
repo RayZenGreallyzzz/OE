@@ -161,7 +161,8 @@ Host: Android / Windows / Linux / macOS
 - [x] Stage 27: bounded host-polled TaskRuntime over ResourceController, monotonic local IDs, priority/deadline/cancel, scan and delivery caps, retained output Budget, no join on group drop, six unit tests and eight-job generational ECS completion smoke. New CI pending. No async GPU or Future executor; controller shutdown still blocking.
 - [x] Stage 27 QA: CI #407 (46955393052), Linux stable 122 core + 18 importer tests; six task runtime tests passed, smoke 8 completions/7 applied/1 stale rejected/27 host polls, budget released. Ten jobs successful, three macOS jobs queued at inspection.
 - [x] Stage 28 code: opt-in ContactConfig (uniform Coulomb friction 0..1, optional four arena walls), step_spatial_contacts, ContactReport with wall-body visits; normal-impulse-limited tangent correction, mass-weighted pair friction, static contact constraints after each solver pass. Existing APIs keep zero friction/no walls. Five added unit tests (floor friction/no reversal, pair momentum/energy, arena corner bounce, invalid settings/oversized sphere rollback, limit rollback), 16-body/500-step contact arena smoke wired into core CI. New CI pending. Discrete translational model only; no angular inertia/rolling/static-vs-kinetic distinction, ceiling, CCD or stacking guarantee. Playground remains on prior API; Stage 28 not yet connected to Studio controls.
-- [ ] Stage 28 QA: verify new core tests and arena smoke; add optional playground controls, physical-device QA. Stage 29 animation follows successful checks.
+- [x] Stage 28 core QA: CI #563 all 17 jobs successful; all five tests and 16-body/500-step arena smoke passed. Playground and Studio contact controls added in V9; integration CI/device QA pending.
+- [ ] Verify V9 integration and proceed with Stage 29 animation.
 - [ ] Remaining macOS checks for current head and physical v6 interactions remain open.
 
 Версия 0.5 не считается завершённой до проверки на физическом Android (macOS stable уже успешно проверен в CI #152); версия пакета пока 0.4.0. Не сливать в main.
@@ -438,3 +439,28 @@ improvement or performance. Main and core untouched.
 ## UI-02.10 QA — V8 confirmed on CI
 
 CI #554 (47071839743), head c9328eb9e5eff341a83e29ede99d9450a87414b2: 13 of 17 jobs successful, four macOS jobs queued. Studio Linux 10 tests and seven live layout captures successful; Windows and Android succeeded. V8 APK artifact 15703127663, 12833297 bytes, SHA-256 7a559953272a9a6378f85ba81dab00627ddcc2c78fb9874bcaa7946a427ee103. ZIP/APK CRC and AArch64 ELF checked locally. CI signature v2/v3 true, launcher icon checksum matches previous derivative. All seven PNGs from artifact 15702288037 decoded. Physical V8 validation pending. Return to Stage 28 core roadmap in parallel with Studio visual fidelity work. Original dragon and existing editor preserved; main untouched.
+
+## Stage 28 QA and UI-02.11 — interactive contact physics
+
+CI #563 (47075936833), head 7f7e2bbb78a59c2cf707c694cea7595d0d8b2821:
+all 17 Rust jobs completed successfully, including macOS, Windows, Linux,
+Android core/GPU/Studio and native adapters. Five new contact tests passed.
+Linux stable core suite 127 tests (100+6+1+6+5+7+1+1) and 18 importer
+tests. Arena smoke: 16 spheres, 500 steps, 5877 floor body visits,
+1326 wall body visits, 14032 sphere contact visits; scratch budget released
+each step. Counts are visits, not unique contacts over the whole run.
+
+Playground now exposes validated opt-in contact settings and a fixed
+6x6 logical arena, plus a capped impulse for a selected dynamic sphere.
+Legacy Playground defaults remain frictionless/no walls for existing hosts.
+Studio enables friction 0.35 and arena by default for its diagnostic scene.
+Physics menu in both languages exposes friction 0..1, arena checkbox,
+selected sphere impulse and last simulation batch contact counts.
+Walls are logical constraints, not rendered wall meshes. Settings apply
+on next step and are retained through demo reset, not across app restarts.
+No new graphics assets or dependencies; existing ECO resolution/cadence,
+original dragon and existing editor retained. New playground regression
+checks validation, kick selection, wall hit, bounds, budget and reset;
+Studio smoke exercises selected impulse and checks contact defaults.
+Android versionCode 9 (0.1-inferno-physics). New integration CI and physical
+device QA pending; Stage 29 animation remains next core milestone.

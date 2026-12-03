@@ -98,6 +98,7 @@ pub struct GraphicsResources {
     owner: Arc<()>,
     pipeline: wgpu::RenderPipeline,
     shadow_pipeline:wgpu::RenderPipeline,
+    cutout:bool,
     meshes: HashMap<MeshId,ResidentMesh>,
     materials: HashMap<MaterialId,Material>,
     textures: HashMap<Option<TextureId>,ResidentTexture>,
@@ -105,6 +106,15 @@ pub struct GraphicsResources {
     _reservation: Reservation,
 }
 impl GraphicsResources {
+    /// A tint-only edit does not change any resident texture/mesh allocation.
+    /// A different texture requires rebuilding the snapshot.
+    pub fn update_tint(&mut self,id:MaterialId,material:Material)->bool{
+        if !self.cutout&&material.color[3]!=255{return false;}
+        if let Some(old)=self.materials.get_mut(&id){
+            if old.texture==material.texture{*old=material;return true;}
+        }
+        false
+    }
     pub fn mesh_count(&self) -> usize { self.meshes.len() }
     pub fn material_count(&self) -> usize { self.materials.len() }
     /// Includes a shared white texture for untextured materials, if used.
@@ -269,7 +279,7 @@ impl Gpu {
             self.device.poll(wgpu::Maintain::Wait);
             Ok((pipeline,shadow_pipeline))
         })?;
-        Ok(GraphicsResources {owner:self.owner.clone(),pipeline,shadow_pipeline,meshes,materials,textures,bytes:resident,_reservation:reservation})
+        Ok(GraphicsResources {owner:self.owner.clone(),pipeline,shadow_pipeline,cutout,meshes,materials,textures,bytes:resident,_reservation:reservation})
     }
 
     /// Compatibility API: prepares a temporary snapshot for one frame.

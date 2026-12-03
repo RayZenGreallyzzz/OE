@@ -167,7 +167,7 @@ impl Imports{
         self.page=self.page.min(count.saturating_sub(1)/64);
         let mut open=None;
         for p in self.library_files.iter().skip(self.page*64).take(64){
-            if ui.button(p.file_name().unwrap_or_default().to_string_lossy()).clicked(){open=Some(p.clone());}
+            if ui.button(p.file_name().unwrap_or_default().to_string_lossy().into_owned()).clicked(){open=Some(p.clone());}
         }
         if let Some(p)=open{
             if self.queue.try_reserve(1).is_ok(){self.queue.push_back((p,false));}
@@ -199,7 +199,8 @@ mod tests{
         let mut q=Imports::new(None);q.enqueue([a,b,d,c]);let ctx=egui::Context::default();
         for _ in 0..500{q.poll(&ctx,false);if q.idle(){break;}thread::sleep(Duration::from_millis(10));}
         assert!(q.idle());assert_eq!(q.entries.len(),4);assert!(q.entries[0].result.is_ok());assert!(q.entries[1].result.is_err());
-        assert!(matches!(&q.entries[2].result,Ok(Asset::Mesh(m)) if m.indices()==[0,1,2]));assert!(q.entries[3].result.is_ok());
+        assert!(matches!(&q.entries[2].result,Ok(Asset::Mesh(m)) if m.indices()==[0,1,2]));
+        if let Ok(Asset::Mesh(mesh))=&q.entries[2].result{assert!(crate::model_preview::ModelPreview::new(mesh).check_preview());}assert!(q.entries[3].result.is_ok());
         assert_eq!(q.budget.used(),8+3*std::mem::size_of::<oe_core::assets::Vertex>()+12);q.entries.clear();assert_eq!(q.budget.used(),0);fs::remove_dir_all(root).unwrap();
     }
     #[test]fn validated_original_persists_and_reopens(){

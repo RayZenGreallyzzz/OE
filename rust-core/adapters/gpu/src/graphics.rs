@@ -18,6 +18,21 @@ pub struct PbrView<'a>{
     pub surfaces:&'a HashMap<MaterialId,PbrSurface>,
     pub shadow:Option<ShadowView>,
 }
+/// Opt-in linear HDR rendering. Exposure is in stops, environment and bloom
+/// are nonnegative gains; emission values are linear albedo multipliers.
+#[derive(Debug,Clone,Copy)]
+pub struct HdrSettings{pub exposure:f32,pub environment:f32,pub bloom:f32,pub threshold:f32}
+impl Default for HdrSettings{fn default()->Self{Self{exposure:0.,environment:0.35,bloom:0.3,threshold:1.}}}
+impl HdrSettings{
+    fn valid(self)->bool{
+        (-4.0..=4.).contains(&self.exposure)&&(0.0..=4.).contains(&self.environment)
+            &&(0.0..=2.).contains(&self.bloom)&&(0.0..=8.).contains(&self.threshold)
+    }
+}
+pub struct HdrView<'a>{pub settings:HdrSettings,pub emission:&'a HashMap<MaterialId,u8>}
+fn linear_channel(c:u8)->f64{
+    let v=f64::from(c)/255.;if v<=0.04045{v/12.92}else{((v+0.055)/1.055).powf(2.4)}
+}
 /// Fixed directional-light orthographic region, with a bounded depth map.
 /// Geometry beyond this region remains lit. Resolution is chosen by the host.
 #[derive(Debug,Clone,Copy)]
@@ -99,6 +114,7 @@ pub struct GraphicsResources {
     pipeline: wgpu::RenderPipeline,
     blend_pipeline:Option<wgpu::RenderPipeline>,
     color_layout:wgpu::BindGroupLayout,
+    post_pipeline:Option<wgpu::RenderPipeline>,
     shadow_pipeline:wgpu::RenderPipeline,
     cutout:bool,
     meshes: HashMap<MeshId,ResidentMesh>,
@@ -144,7 +160,7 @@ impl Gpu {
     pub fn prepare_graphics(&self, assets: &Assets, draws: &[Draw], limits: RenderLimits)
         -> Result<GraphicsResources, TransferError>
     {
-        self.prepare_graphics_impl(assets, draws, limits, false)
+        self.prepare_graphics_impl(assets, draws, limits, false,false)
     }
 
     /// Opt-in binary alpha cutout. Matches CPU draw_cutout: final alpha
@@ -153,10 +169,14 @@ impl Gpu {
     pub fn prepare_graphics_cutout(&self, assets: &Assets, draws: &[Draw], limits: RenderLimits)
         -> Result<GraphicsResources, TransferError>
     {
-        self.prepare_graphics_impl(assets, draws, limits, true)
+        self.prepare_graphics_impl(assets, draws, limits, true,false)
     }
 
-    fn prepare_graphics_impl(&self, assets: &Assets, draws: &[Draw], limits: RenderLimits, cutout: bool)
+    /// Separate opt-in snapshot using a linear RGBA16Float color pipeline.
+    pub fn prepare_graphics_hdr(&self,assets:&Assets,draws:&[Draw],limits:RenderLimits)->Result<GraphicsResources,TransferError>{
+        self.prepare_graphics_impl(assets,draws,limits,true,true)
+    }
+    fn prepare_graphics_impl(&self, assets: &Assets, draws: &[Draw], limits: RenderLimits, cutout: bool,hdr:bool)
         -> Result<GraphicsResources, TransferError>
     {
         if draws.len() > limits.max_draws { return Err(invalid("draw limit exceeded")); }
@@ -219,7 +239,7 @@ impl Gpu {
         let mut textures=HashMap::new();
         meshes.try_reserve(mesh_ids.len()).map_err(transfer_backend)?;
         textures.try_reserve(texture_ids.len()).map_err(transfer_backend)?;
-        let (pipeline,blend_pipeline,color_layout,shadow_pipeline)=self.transfer_scope(|| {
+        let (pipeline,blend_pipeline,color_layout,shadow_pipeline,post_pipeline)=self.transfer_scope(|| {
             use wgpu::{BufferUsages as B,TextureUsages as T};
             use wgpu::util::DeviceExt;
             let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -257,7 +277,7 @@ impl Gpu {
                     stencil:Default::default(),bias:Default::default()}),
                 multisample:Default::default(),
                 fragment:Some(wgpu::FragmentState {module:&shader,entry_point:"fs_main",targets:&[
-                    Some(wgpu::ColorTargetState {format:wgpu::TextureFormat::Rgba8Unorm,
+                    Some(wgpu::ColorTargetState {format:if hdr{wgpu::TextureFormat::Rgba16Float}else{wgpu::TextureFormat::Rgba8Unorm},
                         blend:if blend{Some(wgpu::BlendState::ALPHA_BLENDING)}else{None},write_mask:wgpu::ColorWrites::ALL})
                 ]}),multiview:None,
             });
@@ -280,6 +300,19 @@ impl Gpu {
                 fragment:Some(wgpu::FragmentState{module:&shader,entry_point:"fs_shadow",targets:&[]}),
                 multiview:None,
             });
+            let post_pipeline=if hdr{
+                let shader=self.device.create_shader_module(wgpu::ShaderModuleDescriptor{
+                    label:Some("oe HDR composite"),source:wgpu::ShaderSource::Wgsl(include_str!("hdr_post.wgsl").into()),
+                });
+                Some(self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
+                    label:Some("oe HDR tone map"),layout:None,
+                    vertex:wgpu::VertexState{module:&shader,entry_point:"vs_fullscreen",buffers:&[]},
+                    primitive:Default::default(),depth_stencil:None,multisample:Default::default(),
+                    fragment:Some(wgpu::FragmentState{module:&shader,entry_point:"fs_post",targets:&[
+                        Some(wgpu::ColorTargetState{format:wgpu::TextureFormat::Rgba8Unorm,blend:None,write_mask:wgpu::ColorWrites::ALL})
+                    ]}),multiview:None,
+                }))
+            }else{None};
             for id in mesh_ids {
                 let mesh=assets.mesh(id).expect("preflight mesh");
                 let mut vertices=Vec::<[f32;5]>::new();
@@ -313,9 +346,9 @@ impl Gpu {
             }
             self.queue.submit(std::iter::empty());
             self.device.poll(wgpu::Maintain::Wait);
-            Ok((pipeline,blend_pipeline,color_layout,shadow_pipeline))
+            Ok((pipeline,blend_pipeline,color_layout,shadow_pipeline,post_pipeline))
         })?;
-        Ok(GraphicsResources {owner:self.owner.clone(),pipeline,blend_pipeline,color_layout,shadow_pipeline,cutout,meshes,materials,textures,normal_maps,alpha_modes,bytes:resident,_reservation:reservation})
+        Ok(GraphicsResources {owner:self.owner.clone(),pipeline,blend_pipeline,color_layout,shadow_pipeline,post_pipeline,cutout,meshes,materials,textures,normal_maps,alpha_modes,bytes:resident,_reservation:reservation})
     }
 
     /// Compatibility API: prepares a temporary snapshot for one frame.
@@ -375,7 +408,7 @@ impl Gpu {
     pub fn render_to_target_lit(&self,resources:&GraphicsResources,target:&mut FrameTarget,
         draws:&[Draw],vp:Mat4,clear:[u8;4],limits:RenderLimits,light:Option<DirectionalLight>)
         ->Result<(),TransferError>{
-        self.render_to_target_impl(resources,target,draws,vp,clear,limits,light,None)
+        self.render_to_target_impl(resources,target,draws,vp,clear,limits,light,None,None)
     }
 
     /// Single directional-light metallic/roughness BRDF with geometric normals.
@@ -385,15 +418,26 @@ impl Gpu {
         if ![view.eye.x,view.eye.y,view.eye.z].iter().all(|v|v.is_finite()){
             return Err(invalid("invalid PBR camera position"));
         }
-        self.render_to_target_impl(resources,target,draws,vp,clear,limits,Some(view.light),Some(view))
+        self.render_to_target_impl(resources,target,draws,vp,clear,limits,Some(view.light),Some(view),None)
     }
 
+    /// Render linear HDR, then perform bloom and tone mapping into the
+    /// regular readable RGBA8 target. Requires an HDR snapshot.
+    pub fn render_to_target_hdr(&self,resources:&GraphicsResources,target:&mut FrameTarget,
+        draws:&[Draw],vp:Mat4,clear:[u8;4],limits:RenderLimits,view:PbrView<'_>,hdr:HdrView<'_>)
+        ->Result<(),TransferError>{
+        if ![view.eye.x,view.eye.y,view.eye.z].iter().all(|v|v.is_finite())||!hdr.settings.valid(){
+            return Err(invalid("invalid HDR camera or settings"));
+        }
+        self.render_to_target_impl(resources,target,draws,vp,clear,limits,Some(view.light),Some(view),Some(hdr))
+    }
     fn render_to_target_impl(&self,resources:&GraphicsResources,target:&mut FrameTarget,
-        draws:&[Draw],vp:Mat4,clear:[u8;4],limits:RenderLimits,light:Option<DirectionalLight>,pbr:Option<PbrView<'_>>)
+        draws:&[Draw],vp:Mat4,clear:[u8;4],limits:RenderLimits,light:Option<DirectionalLight>,pbr:Option<PbrView<'_>>,hdr:Option<HdrView<'_>>)
         ->Result<(),TransferError>{
         if !Arc::ptr_eq(&self.owner,&resources.owner)||!Arc::ptr_eq(&self.owner,&target.owner){
             return Err(TransferError::ForeignBuffer);
         }
+        if resources.post_pipeline.is_some()!=hdr.is_some(){return Err(invalid("HDR snapshot/render mismatch"));}
         if draws.len()>limits.max_draws||!finite(vp){return Err(invalid("draw limit or invalid camera matrix"));}
         let mut triangles=0usize;
         for draw in draws{
@@ -414,7 +458,8 @@ impl Gpu {
         let shadow_size=shadow.map_or(1,|(_,size)|size);
         if shadow_size>self.device.limits().max_texture_dimension_2d{return Err(TransferError::DeviceLimit);}
         let shadow_bytes=mul(mul(shadow_size as usize,shadow_size as usize)?,4)?;
-        let _working=self.budget.reserve(add(mul(draws.len(),DRAW_UNIFORM_BYTES)?,shadow_bytes)?).map_err(TransferError::Budget)?;
+        let hdr_bytes=if hdr.is_some(){add(mul(mul(target.width as usize,target.height as usize)?,8)?,16)?}else{0};
+        let _working=self.budget.reserve(add(add(mul(draws.len(),DRAW_UNIFORM_BYTES)?,shadow_bytes)?,hdr_bytes)?).map_err(TransferError::Budget)?;
         target.valid=false;
         self.transfer_scope(||{
             use wgpu::BufferUsages as B;
@@ -427,6 +472,12 @@ impl Gpu {
                 usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[],
             });
             let shadow_view=shadow_texture.create_view(&Default::default());
+            let hdr_texture=hdr.as_ref().map(|_|self.device.create_texture(&wgpu::TextureDescriptor{
+                label:Some("oe linear HDR frame"),size:wgpu::Extent3d{width:target.width,height:target.height,depth_or_array_layers:1},
+                mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba16Float,
+                usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[],
+            }));
+            let hdr_view=hdr_texture.as_ref().map(|t|t.create_view(&Default::default()));
             let mut prepared=Vec::new();
             prepared.try_reserve_exact(draws.len()).map_err(transfer_backend)?;
             for (order,draw) in draws.iter().enumerate() {
@@ -441,6 +492,8 @@ impl Gpu {
                 let normal=resources.normal_maps.get(&draw.material).and_then(|id|resources.textures.get(&Some(*id)));
                 let mut params=[0.0f32;68];
                 params[64]=match alpha{AlphaMode::Opaque=>0.,AlphaMode::Mask=>1.,AlphaMode::Blend=>2.};
+                if let Some(h)=&hdr{params[65]=1.;params[66]=h.settings.environment;
+                    params[67]=f32::from(h.emission.get(&draw.material).copied().unwrap_or(0))*8./255.;}
                 let center=mesh.bounds.min*0.5+mesh.bounds.max*0.5;
                 let clip=(vp*draw.model).transform([center.x,center.y,center.z,1.]);
                 let depth=if clip[3]>0.&&clip[2].is_finite(){clip[2]/clip[3]}else{1.};
@@ -503,11 +556,11 @@ impl Gpu {
                 }
             }
             {
-                let [r,g,b,a] = clear.map(|x|x as f64/255.0);
+                let [r,g,b,a] = if hdr.is_some(){[linear_channel(clear[0]),linear_channel(clear[1]),linear_channel(clear[2]),f64::from(clear[3])/255.]}else{clear.map(|x|x as f64/255.0)};
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label:Some("oe flat render"),
                     color_attachments:&[Some(wgpu::RenderPassColorAttachment {
-                        view:&target.color_view,resolve_target:None,
+                        view:hdr_view.as_ref().unwrap_or(&target.color_view),resolve_target:None,
                         ops:wgpu::Operations {load:wgpu::LoadOp::Clear(wgpu::Color {r,g,b,a}),store:wgpu::StoreOp::Store},
                     })],
                     depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment {
@@ -525,6 +578,25 @@ impl Gpu {
                     pass.set_index_buffer(p.mesh.index.slice(..),wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..p.mesh.indices,0,0..1);
                 }
+            }
+            if let (Some(h),Some(view),Some(pipeline))=(&hdr,&hdr_view,&resources.post_pipeline){
+                let p=[2f32.powf(h.settings.exposure),h.settings.bloom,h.settings.threshold,0.];
+                let uniform=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor{
+                    label:Some("oe post parameters"),contents:bytemuck::cast_slice(&p),usage:B::UNIFORM,
+                });
+                let bind=self.device.create_bind_group(&wgpu::BindGroupDescriptor{
+                    label:Some("oe HDR composite bindings"),layout:&pipeline.get_bind_group_layout(0),entries:&[
+                        wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(view)},
+                        wgpu::BindGroupEntry{binding:1,resource:uniform.as_entire_binding()},
+                    ],
+                });
+                let mut pass=enc.begin_render_pass(&wgpu::RenderPassDescriptor{
+                    label:Some("oe HDR bloom and tone mapping"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{
+                        view:&target.color_view,resolve_target:None,
+                        ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store},
+                    })],depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None,
+                });
+                pass.set_pipeline(pipeline);pass.set_bind_group(0,&bind,&[]);pass.draw(0..3,0..1);
             }
             self.queue.submit(Some(enc.finish()));
             self.device.poll(wgpu::Maintain::Wait);

@@ -6,7 +6,7 @@ struct DrawParams {
     pbr: vec4<f32>, // metallic, roughness, enabled, reserved
     eye: vec4<f32>,
     light_mvp: mat4x4<f32>,
-    alpha_mode: vec4<f32>, // 0 opaque, 1 mask, 2 blend
+    alpha_mode: vec4<f32>, // mode, linear HDR, environment gain, emission
 }
 @group(0) @binding(0) var<uniform> params: DrawParams;
 @group(0) @binding(1) var tex: texture_2d<f32>;
@@ -64,7 +64,20 @@ fn shade_pbr(base: vec3<f32>,normal: vec3<f32>,world: vec3<f32>,visibility: f32)
     let fresnel=f0+(vec3<f32>(1.0)-f0)*pow(1.0-vh,5.0);
     let specular=distribution*geometry*fresnel/max(4.0*nl*nv,1e-5);
     let diffuse=(vec3<f32>(1.0)-fresnel)*(1.0-metal)*albedo/3.14159265;
-    let linear=(diffuse+specular)*nl*2.0*visibility+albedo*(1.0-metal)*params.light.w;
+    var linear=(diffuse+specular)*nl*2.0*visibility+albedo*(1.0-metal)*params.light.w;
+    if params.alpha_mode.y>0.5 {
+        // Analytic hemispherical environment, not a captured cubemap/IBL.
+        let sky=vec3<f32>(0.36,0.53,0.85);
+        let ground=vec3<f32>(0.12,0.09,0.07);
+        let r=reflect(-v,normal);
+        let reflected=mix(ground,sky,clamp(r.y*0.5+0.5,0.0,1.0));
+        let smooth_env=mix(reflected,(sky+ground)*0.5,rough*rough);
+        let edge_f=f0+(vec3<f32>(1.0)-f0)*pow(1.0-nv,5.0);
+        let hemisphere=mix(ground,sky,clamp(normal.y*0.5+0.5,0.0,1.0));
+        linear+=params.alpha_mode.z*(smooth_env*edge_f+hemisphere*albedo*(1.0-metal)*0.35);
+        linear+=albedo*params.alpha_mode.w;
+        return max(linear,vec3<f32>(0.0));
+    }
     return srgb_encode(linear);
 }
 @fragment

@@ -442,6 +442,7 @@ mod tests{
         let frame=scene.test_frame();
         assert!(frame.rgba().chunks_exact(4).any(|p|p==image.rgba()));
         drop(frame);
+        scene.set_normal_map(Some("stone.png"),Some(&image)).unwrap();
         let used=budget.used();
         scene.duplicate().unwrap();
         let second=scene.selected.unwrap();
@@ -454,6 +455,8 @@ mod tests{
         let restored=SceneEditor::restore(&records,Some(&root),budget.clone()).unwrap();
         assert_eq!(restored.records(),records);
         assert_eq!(restored.textures.len(),1);
+        assert!(restored.assets.normal_map(MaterialId(first)).is_some());
+        assert!(restored.assets.normal_map(MaterialId(second)).is_none());
         let before=scene.records();
         assert!(scene.apply_material(MaterialSpec{tint:None,texture:Some("missing.png".into()),..MaterialSpec::default()},None).is_err());
         assert_eq!(scene.records(),before);

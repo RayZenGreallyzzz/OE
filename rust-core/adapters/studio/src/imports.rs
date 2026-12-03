@@ -1,0 +1,149 @@
+//! One bounded worker at a time. Imported geometry/pixels remain resident.
+use std::{collections::VecDeque,fs,io::{Read},path::{Path,PathBuf},sync::mpsc,thread,time::Duration};
+use oe_core::budget::Budget;
+use oe_import::{ImportedImage,PngLimits,decode_png,glb::{ImportedMesh,GlbLimits,decode_glb},registry::{self,Format}};
+use eframe::egui::{self,Color32,TextureHandle,TextureOptions};
+use crate::locale::Language;
+const MAX_FILES:usize=64;
+const MAX_INPUT:usize=4*1024*1024;
+const MEMORY:usize=32*1024*1024;
+enum Asset{Image(ImportedImage),Mesh(ImportedMesh)}
+struct Entry{name:String,result:Result<Asset,String>}
+fn read_asset(path:&Path,budget:&Budget)->Result<Asset,String>{
+    let meta=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+    if !meta.is_file(){return Err("Not a regular file".into());}
+    if meta.len()>MAX_INPUT as u64{return Err("Input exceeds 4 MiB".into());}
+    let _input=budget.reserve(MAX_INPUT+1).map_err(|e|format!("{e:?}"))?;
+    let mut b=Vec::new();b.try_reserve_exact(MAX_INPUT+1).map_err(|e|e.to_string())?;
+    fs::File::open(path).map_err(|e|e.to_string())?.take((MAX_INPUT+1) as u64).read_to_end(&mut b).map_err(|e|e.to_string())?;
+    if b.len()>MAX_INPUT{return Err("Input exceeds 4 MiB".into());}
+    match registry::detect(&b){
+        Format::Png=>decode_png(&b,PngLimits{max_input_bytes:MAX_INPUT,max_dimension:1024,max_pixels:1024*1024,decoder_bytes:4*1024*1024},budget)
+            .map(Asset::Image).map_err(|e|format!("{e:?}")),
+        Format::Glb=>decode_glb(&b,0,0,GlbLimits{max_input_bytes:MAX_INPUT,max_json_bytes:256*1024,max_vertices:50_000,max_indices:150_000,json_allowance:4*1024*1024},budget)
+            .map(Asset::Mesh).map_err(|e|format!("{e:?}")),
+        Format::Unknown=>Err("Unsupported format (PNG / restricted GLB only)".into()),
+    }
+}
+pub struct Imports{
+    budget:Budget,queue:VecDeque<PathBuf>,worker:Option<(String,mpsc::Receiver<Result<Asset,String>>)>,
+    entries:Vec<Entry>,selected:Option<usize>,texture:Option<TextureHandle>,
+    input:String,notice:String,owned_batch:Option<PathBuf>,inbox:Option<PathBuf>,
+}
+impl Imports{
+    pub fn new(inbox:Option<PathBuf>)->Self{Self{budget:Budget::new(MEMORY),queue:VecDeque::new(),worker:None,entries:Vec::new(),selected:None,texture:None,input:String::new(),notice:String::new(),owned_batch:None,inbox}}
+    fn total(&self)->usize{self.entries.len()+self.queue.len()+usize::from(self.worker.is_some())}
+    pub fn enqueue(&mut self,paths:impl IntoIterator<Item=PathBuf>){
+        let mut skipped=0;
+        for p in paths.into_iter().take(MAX_FILES+1){
+            if self.total()>=MAX_FILES||p.as_os_str().len()>4096{skipped+=1;continue;}
+            self.queue.push_back(p);
+        }
+        if skipped>0{self.notice="Queue capacity / path limit reached".into();}
+    }
+    fn idle(&self)->bool{self.worker.is_none()&&self.queue.is_empty()}
+    pub fn poll(&mut self,ctx:&egui::Context,visible:bool){
+        if let Some((name,rx))=&self.worker{
+            let done=match rx.try_recv(){Ok(r)=>Some(r),Err(mpsc::TryRecvError::Empty)=>None,
+                Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Import worker stopped".into()))};
+            if let Some(result)=done{self.entries.push(Entry{name:name.clone(),result});self.worker=None;}
+        }
+        if self.idle(){
+            if let Some(batch)=self.owned_batch.take(){
+                if let Err(e)=fs::remove_dir_all(batch){self.notice=e.to_string();}
+            }
+            if visible{
+                if let Some(batch)=self.inbox.as_ref().map(|p|p.join("ready-batch")).filter(|p|p.is_dir()){
+                    if let Ok(dir)=fs::read_dir(&batch){
+                        let mut paths=Vec::new();
+                        for e in dir.take(MAX_FILES+1).flatten(){
+                            if e.file_name()=="report.txt"{continue;}
+                            if e.file_type().map_or(false,|t|t.is_file()){paths.push(e.path());}
+                        }
+                        paths.sort();
+                        if let Ok(f)=fs::File::open(batch.join("report.txt")){
+                            let mut report=String::new();let _=f.take(4096).read_to_string(&mut report);self.notice=report;
+                        }
+                        self.enqueue(paths);self.owned_batch=Some(batch);
+                    }
+                }
+            }
+        }
+        if self.worker.is_none(){
+            if let Some(path)=self.queue.pop_front(){
+                let name=path.file_name().unwrap_or_default().to_string_lossy().chars().take(200).collect::<String>();
+                let budget=self.budget.clone();let (tx,rx)=mpsc::sync_channel(1);
+                match thread::Builder::new().name("oe-asset-import".into()).spawn(move||{let _=tx.send(read_asset(&path,&budget));}){
+                    Ok(_)=>self.worker=Some((name,rx)),
+                    Err(e)=>self.entries.push(Entry{name,result:Err(e.to_string())}),
+                }
+            }
+        }
+        if !self.idle()||self.owned_batch.is_some(){ctx.request_repaint_after(Duration::from_millis(100));}
+        else if visible&&cfg!(target_os="android"){ctx.request_repaint_after(Duration::from_millis(500));}
+    }
+    fn select(&mut self,index:usize,ctx:&egui::Context){
+        self.selected=Some(index);self.texture=None;
+        if let Ok(Asset::Image(image))=&self.entries[index].result{
+            let rgba=egui::ColorImage::from_rgba_unmultiplied([image.width() as usize,image.height() as usize],image.rgba());
+            self.texture=Some(ctx.load_texture("imported-image",rgba,TextureOptions::LINEAR));
+        }
+    }
+    pub fn show(&mut self,ui:&mut egui::Ui,lang:Language){
+        ui.heading(lang.text("Batch import"));
+        ui.label(lang.text("PNG and restricted GLB (first mesh primitive only)"));
+        #[cfg(target_os="android")]
+        if ui.add_enabled(self.total()<MAX_FILES&&self.idle()&&self.owned_batch.is_none(),egui::Button::new(lang.text("Select multiple files"))).clicked(){
+            if let Err(e)=crate::android_picker::open(){self.notice=e;}
+        }
+        #[cfg(not(target_os="android"))]{
+            ui.label(lang.text("Drop files here or enter one file path per line."));
+            ui.add(egui::TextEdit::multiline(&mut self.input).desired_rows(3).char_limit(32_768));
+            if ui.button(lang.text("Add files to queue")).clicked(){
+                let paths=self.input.lines().map(str::trim).filter(|s|!s.is_empty()).take(MAX_FILES+1).map(PathBuf::from).collect::<Vec<_>>();
+                self.input.clear();self.enqueue(paths);
+            }
+        }
+        ui.horizontal_wrapped(|ui|{
+            if ui.button(lang.text("Cancel waiting files")).clicked(){self.queue.clear();}
+            if ui.add_enabled(self.idle(),egui::Button::new(lang.text("Clear imported assets"))).clicked(){
+                self.entries.clear();self.texture=None;self.selected=None;self.notice.clear();
+            }
+        });
+        let ok=self.entries.iter().filter(|e|e.result.is_ok()).count();
+        ui.label(format!("{} {} | {} {} | {} {}",lang.text("Imported"),ok,lang.text("Failed"),self.entries.len()-ok,lang.text("Queued"),self.queue.len()));
+        if let Some((name,_))=&self.worker{ui.label(format!("{}: {name}",lang.text("Importing")));ui.spinner();}
+        ui.label(format!("{} {:.2}/32 MiB",lang.text("Logical RAM"),self.budget.used() as f64/1048576.));
+        if !self.notice.is_empty(){ui.label(&self.notice);}
+        let mut selected=None;
+        for (i,e) in self.entries.iter().enumerate(){
+            let details=match &e.result{Ok(Asset::Image(img))=>format!("PNG {}×{}",img.width(),img.height()),
+                Ok(Asset::Mesh(m))=>format!("GLB · {} {}",m.indices().len()/3,lang.text("Triangles")),Err(e)=>e.clone()};
+            if ui.selectable_label(self.selected==Some(i),format!("{} {} · {}",if e.result.is_ok(){"✓"}else{"×"},e.name,details)).clicked(){selected=Some(i);}
+        }
+        if let Some(i)=selected{self.select(i,ui.ctx());}
+        if let Some(t)=&self.texture{
+            let s=t.size_vec2();let factor=(ui.available_width().min(320.)/s.x).min(260./s.y).min(1.);
+            ui.add(egui::Image::new((t.id(),s*factor)));
+        }
+        ui.colored_label(Color32::GRAY,lang.text("Session assets only; project references and model viewport pending."));
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    const PNG:&[u8]=&[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,6,0,0,0,31,21,196,137,0,0,0,13,73,68,65,84,120,156,99,120,61,81,227,63,0,6,179,2,164,103,21,220,18,0,0,0,0,73,69,78,68,174,66,96,130];
+    #[test]fn real_batch_continues_after_invalid_file(){
+        let root=std::env::temp_dir().join(format!("oe-import-{}",std::process::id()));
+        let _=fs::remove_dir_all(&root);fs::create_dir_all(&root).unwrap();
+        let a=root.join("a.bin");let b=root.join("b.png");let c=root.join("c.png");
+        fs::write(&a,PNG).unwrap();fs::write(&b,b"bad").unwrap();fs::write(&c,PNG).unwrap();
+        let mut q=Imports::new(None);q.enqueue([a,b,c]);let ctx=egui::Context::default();
+        for _ in 0..500{q.poll(&ctx,false);if q.idle(){break;}thread::sleep(Duration::from_millis(10));}
+        assert!(q.idle());assert_eq!(q.entries.len(),3);assert!(q.entries[0].result.is_ok());assert!(q.entries[1].result.is_err());assert!(q.entries[2].result.is_ok());
+        assert_eq!(q.budget.used(),8);q.entries.clear();assert_eq!(q.budget.used(),0);fs::remove_dir_all(root).unwrap();
+    }
+    #[test]fn queue_is_bounded(){
+        let mut q=Imports::new(None);q.enqueue((0..100).map(|i|PathBuf::from(format!("{i}.png"))));assert_eq!(q.queue.len(),MAX_FILES);
+    }
+}

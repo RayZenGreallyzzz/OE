@@ -630,6 +630,19 @@ mod tests{
         drop(restored);drop(scene);drop(image);assert_eq!(budget.used(),0);
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]fn viewport_pick_and_transform_history(){
+        let mut s=SceneEditor::new(Budget::new(1024*1024));
+        s.add("cube",None).unwrap();let id=s.selected.unwrap();
+        let before=s.pose(id).unwrap();
+        let after=Pose{position:[0.,1.,-2.],..before};
+        assert!(s.change_pose(id,after));
+        s.history.record(Edit{id,before,after});
+        assert_eq!(s.pick(Ray::new(Vec3::new(0.,1.,5.),Vec3::new(0.,0.,-1.)).unwrap()),Some(id));
+        s.undo_transform(false);assert_eq!(s.pose(id),Some(before));
+        s.undo_transform(true);assert_eq!(s.pose(id),Some(after));
+        assert!(!s.change_pose(id,Pose{scale:[0.;3],..after}));
+        s.remove().unwrap();assert!(!s.history.can_undo());
+    }
     #[test]fn reject_path_and_missing_asset(){
         let b=Budget::new(4096);let mut s=SceneEditor::new(b.clone());
         assert!(s.add("../test.glb",None).is_err());assert!(s.add("missing.glb",None).is_err());

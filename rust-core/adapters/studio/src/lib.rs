@@ -1,6 +1,8 @@
 //! INFERNO desktop foundation: real OE physics preview, UI-only workspace state.
 #![deny(unsafe_code)]
 mod theme;
+mod timeline;
+use timeline::Timeline;
 mod icons;
 mod thumbnails;
 mod metrics;
@@ -75,23 +77,24 @@ impl Preview{
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum MobilePage{Scene,Hierarchy,Inspector,Resources,Assistant}
 struct Studio{
-    state:StudioState,preview:Preview,filter:String,logs:Vec<String>,
+    state:StudioState,preview:Preview,timeline:Timeline,filter:String,logs:Vec<String>,
     brand:TextureHandle,
     asset_selected:usize,
     asset_thumbnails:Option<[TextureHandle;3]>,
     mobile_page:MobilePage,
     preview_was_active:bool,
     language:Language,language_path:Option<PathBuf>,
-    smoke:bool,smoke_profiler:bool,frames:usize,started:Instant,
+    smoke:bool,smoke_profiler:bool,smoke_animation:bool,frames:usize,started:Instant,
 }
 impl Studio{
     fn new(cc:&eframe::CreationContext<'_>,smoke:bool,profile:Profile,language:Language,language_path:Option<PathBuf>)->Self{
         theme::install(&cc.egui_ctx);
         let preview=Preview::new(profile);
         let asset_thumbnails=thumbnails::load(&cc.egui_ctx,&preview.assets,preview.draws[0],&preview.budget).ok();
-        Self{state:StudioState::default(),preview,asset_thumbnails,filter:String::new(),brand:brand::load(&cc.egui_ctx),asset_selected:0,mobile_page:MobilePage::Scene,preview_was_active:false,language,language_path,
+        let timeline=Timeline::new(&preview.budget);
+        Self{state:StudioState::default(),preview,timeline,asset_thumbnails,filter:String::new(),brand:brand::load(&cc.egui_ctx),asset_selected:0,mobile_page:MobilePage::Scene,preview_was_active:false,language,language_path,
             logs:vec!["OE Core / physics playground ready".into(),"INFERNO UI foundation / experimental".into()],
-            smoke,smoke_profiler:false,frames:0,started:Instant::now()}
+            smoke,smoke_profiler:false,smoke_animation:false,frames:0,started:Instant::now()}
     }
     fn accent(&self)->Color32{match self.state.workspace{Workspace::Ai=>VIOLET,Workspace::Hybrid=>AMBER,_=>FIRE}}
     fn log(&mut self,s:impl Into<String>){if self.logs.len()>=128{self.logs.remove(0);}self.logs.push(s.into());}
@@ -153,7 +156,7 @@ impl Studio{
                         }
                     }
                 });
-                ui.menu_button(lang.text("Physics"),|ui|{
+                if self.state.workspace!=Workspace::Animation{ui.menu_button(lang.text("Physics"),|ui|{
                     let c=self.preview.scene.contacts();
                     let mut friction=c.friction;let mut arena=c.arena.is_some();
                     let a=ui.add(egui::Slider::new(&mut friction,0.0..=1.0).text(lang.text("Contact friction"))).changed();
@@ -169,16 +172,25 @@ impl Studio{
                     ui.label(format!("{}: {}",lang.text("Floor contacts"),self.preview.contacts.floor_contacts));
                     ui.label(format!("{}: {}",lang.text("Wall contacts"),self.preview.contacts.wall_bodies));
                     ui.label(format!("{}: {}",lang.text("Sphere contact visits"),self.preview.contacts.sphere_contacts));
-                });
+                });}
                 ui.separator();
                 let size=if compact{[62.,40.]}else{[62.,26.]};
                 let size=Vec2::new(size[0],size[1]);
-                if theme::action(ui,lang.text("▶ PLAY"),Icon::Play,GREEN,self.state.playback==Playback::Playing,size).clicked(){self.state.play();self.preview.reset_clock();}
-                if theme::action(ui,lang.text("Ⅱ PAUSE"),Icon::Pause,TEXT,self.state.playback==Playback::Paused,size).clicked(){self.state.pause();}
-                if theme::action(ui,lang.text("■ STOP"),Icon::Stop,RED,self.state.playback==Playback::Stopped,size).clicked(){self.state.stop();self.preview.reset();}
+                let animation=self.state.workspace==Workspace::Animation;
+                let playing=if animation{self.timeline.playing()}else{self.state.playback==Playback::Playing};
+                let stopped=if animation{!playing&&self.timeline.at_start()}else{self.state.playback==Playback::Stopped};
+                if theme::action(ui,lang.text("▶ PLAY"),Icon::Play,GREEN,playing,size).clicked(){
+                    if animation{self.timeline.play();}else{self.state.play();self.preview.reset_clock();}
+                }
+                if theme::action(ui,lang.text("Ⅱ PAUSE"),Icon::Pause,TEXT,!playing&&!stopped,size).clicked(){
+                    if animation{self.timeline.pause();}else{self.state.pause();}
+                }
+                if theme::action(ui,lang.text("■ STOP"),Icon::Stop,RED,stopped,size).clicked(){
+                    if animation{self.timeline.stop();}else{self.state.stop();self.preview.reset();}
+                }
                 if !compact{
                     let visible=preview_active(self.state.workspace,!compact||self.mobile_page==MobilePage::Scene,ctx.input(|i|i.focused)||self.smoke);
-                    ui.label(lang.text(match self.state.playback{Playback::Stopped=>"Stopped",Playback::Playing if !visible=>"Preview suspended",Playback::Playing=>"Playing",Playback::Paused=>"Paused"}));
+                    ui.label(lang.text(if animation{if playing{"Playing"}else if stopped{"Stopped"}else{"Paused"}}else{match self.state.playback{Playback::Stopped=>"Stopped",Playback::Playing if !visible=>"Preview suspended",Playback::Playing=>"Playing",Playback::Paused=>"Paused"}}));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                         ui.label(RichText::new(lang.text("OE CPU reference / wgpu UI")).color(MUTED));
                     });
@@ -340,7 +352,7 @@ impl Studio{
                     }
                     Dock::Console=>{for l in &self.logs{ui.monospace(l);}}
                     Dock::Tasks=>{ui.label(lang.text("No Studio import jobs. Core task runtime available; integration pending."));}
-                    Dock::Timeline=>{ui.label(lang.text("Animation timeline — not implemented."));}
+                    Dock::Timeline=>{if ui.button(lang.text("Open animation timeline")).clicked(){self.state.workspace=Workspace::Animation;self.mobile_page=MobilePage::Scene;ctx.request_repaint();}}
                     Dock::AiLogs=>{ui.label(lang.text("No active AI backend."));}
                     Dock::Network=>{ui.label(lang.text("Offline prototype. No network service."));}
                 });
@@ -432,6 +444,11 @@ impl Studio{
                         }
                     }
                 }
+            }else if self.state.workspace==Workspace::Animation{
+                let focused=ctx.input(|i|i.focused)||self.smoke;
+                egui::ScrollArea::vertical().id_source("timeline_scroll").show(ui,|ui|{
+                    if let Err(e)=self.timeline.show(ui,lang,&mut self.preview,focused){self.timeline.pause();ui.colored_label(RED,e);}
+                });
             }else if self.state.workspace==Workspace::Profiler{
                 egui::ScrollArea::vertical().show(ui,|ui|{
                     let stats=self.preview.metrics.summary();
@@ -469,6 +486,7 @@ impl eframe::App for Studio{
     fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
         if self.smoke&&self.frames==0{self.state.play();self.started=Instant::now();self.preview.selected=self.preview.draws.get(3).map(|d|d.entity);assert!(self.preview.scene.kick_selected(self.preview.selected.unwrap()).unwrap());}
         if self.smoke_profiler&&self.started.elapsed()>Duration::from_secs(1){self.state.workspace=Workspace::Profiler;}
+        if self.smoke_animation&&self.started.elapsed()>Duration::from_secs(1)&&self.state.workspace!=Workspace::Animation{self.state.workspace=Workspace::Animation;self.timeline.play();}
         self.header(ctx);
         let screen=ctx.screen_rect();
         let layout=layout_for(screen.width(),screen.height());
@@ -483,14 +501,17 @@ impl eframe::App for Studio{
         }else{self.preview.reset_clock();}
         self.preview_was_active=active;
         self.status(ctx);
-        if compact{self.mobile(ctx);}else{
+        if self.state.workspace==Workspace::Animation{self.center(ctx);}else{
+            self.timeline.reset_clock();
+            if compact{self.mobile(ctx);}else{
             if !tablet{self.navigation(ctx);}
             self.inspector(ctx,tablet);self.bottom(ctx,tablet);self.hierarchy(ctx,tablet);self.center(ctx);
-        }
+        }}
         let visible_now=preview_active(self.state.workspace,!compact||self.mobile_page==MobilePage::Scene,ctx.input(|i|i.focused)||self.smoke);
         if visible_now!=active{ctx.request_repaint();}
         self.frames+=1;
         if self.smoke&&self.started.elapsed()>Duration::from_secs(6){
+            if self.smoke_animation{assert_eq!(self.state.workspace,Workspace::Animation);assert!(self.timeline.renders()>1);println!("OE Studio animation smoke passed");}
             if self.smoke_profiler{assert_eq!(self.state.workspace,Workspace::Profiler);println!("OE Studio profiler smoke passed");}
             assert!(self.preview.texture.is_some());assert_eq!(self.preview.scene.contacts().friction,0.35);assert!(self.preview.scene.contacts().arena.is_some());assert!(self.asset_thumbnails.is_some());assert!(self.preview.metrics.summary().count>0);assert_eq!(self.preview.draws.len(),playground::DRAWS);
             println!("OE Studio smoke passed: {} UI updates, live {} draws, layout={} locale={}",self.frames,self.preview.draws.len(),match layout{Layout::Compact=>"compact",Layout::Tablet=>"tablet",Layout::Wide=>"wide"},self.language.code());
@@ -505,15 +526,16 @@ pub fn run_desktop()->eframe::Result<()>{
     let landscape=args.iter().any(|a|a=="--smoke-landscape");
     let tablet=args.iter().any(|a|a=="--smoke-tablet");
     let profiler=args.iter().any(|a|a=="--smoke-profiler");
-    let smoke=portrait||landscape||tablet||profiler||args.iter().any(|a|a=="--smoke");
-    let profile=if args.iter().any(|a|a=="--eco")||tablet||profiler{Profile::Eco}else{Profile::for_host()};
+    let animation=args.iter().any(|a|a=="--smoke-animation");
+    let smoke=portrait||landscape||tablet||profiler||animation||args.iter().any(|a|a=="--smoke");
+    let profile=if args.iter().any(|a|a=="--eco")||tablet||profiler||animation{Profile::Eco}else{Profile::for_host()};
     let language_path=if smoke{None}else{locale::desktop_path()};
     let language=if args.iter().any(|a|a=="--ru"){Language::Russian}else{locale::load(language_path.as_deref())};
-    let size=if portrait{[390.,844.]}else if landscape{[844.,390.]}else if tablet{[960.,600.]}else if profiler{[1280.,800.]}else{[1536.,864.]};
+    let size=if portrait{[390.,844.]}else if landscape{[844.,390.]}else if tablet{[960.,600.]}else if profiler||animation{[1280.,800.]}else{[1536.,864.]};
     let options=eframe::NativeOptions{renderer:eframe::Renderer::Wgpu,
         viewport:egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([320.,320.]),
         ..Default::default()};
-    eframe::run_native("OE Orvetra Studio — INFERNO",options,Box::new(move|cc|{let mut app=Studio::new(cc,smoke,profile,language,language_path);app.smoke_profiler=profiler;Box::new(app)}))
+    eframe::run_native("OE Orvetra Studio — INFERNO",options,Box::new(move|cc|{let mut app=Studio::new(cc,smoke,profile,language,language_path);app.smoke_profiler=profiler;app.smoke_animation=animation;Box::new(app)}))
 }
 #[cfg(target_os="android")]
 #[allow(unsafe_code)]

@@ -5,14 +5,17 @@ struct DrawParams {
     light: vec4<f32>, // xyz: toward light; w: ambient (1 for unlit)
     pbr: vec4<f32>, // metallic, roughness, enabled, reserved
     eye: vec4<f32>,
+    light_mvp: mat4x4<f32>,
 }
 @group(0) @binding(0) var<uniform> params: DrawParams;
 @group(0) @binding(1) var tex: texture_2d<f32>;
+@group(0) @binding(2) var shadow_depth: texture_depth_2d;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) world: vec3<f32>,
+    @location(2) light_clip: vec4<f32>,
 }
 @vertex
 fn vs_main(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>) -> VertexOut {
@@ -20,6 +23,7 @@ fn vs_main(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>) -> Vert
     result.position = params.mvp * vec4<f32>(position, 1.0);
     result.uv = uv;
     result.world = (params.model * vec4<f32>(position, 1.0)).xyz;
+    result.light_clip = params.light_mvp * vec4<f32>(position,1.0);
     return result;
 }
 fn safe_normal(v: vec3<f32>) -> vec3<f32> {
@@ -37,7 +41,7 @@ fn smith_schlick(n: f32,k: f32) -> f32 {
 }
 // Direct GGX / Schlick Fresnel / Smith approximation; one white light.
 // Ambient is an artistic diffuse term, not environment lighting.
-fn shade_pbr(base: vec3<f32>,normal: vec3<f32>,world: vec3<f32>) -> vec3<f32> {
+fn shade_pbr(base: vec3<f32>,normal: vec3<f32>,world: vec3<f32>,visibility: f32) -> vec3<f32> {
     let albedo=srgb_decode(base);
     let metal=params.pbr.x;
     let rough=clamp(params.pbr.y,0.08,1.0);
@@ -58,7 +62,7 @@ fn shade_pbr(base: vec3<f32>,normal: vec3<f32>,world: vec3<f32>) -> vec3<f32> {
     let fresnel=f0+(vec3<f32>(1.0)-f0)*pow(1.0-vh,5.0);
     let specular=distribution*geometry*fresnel/max(4.0*nl*nv,1e-5);
     let diffuse=(vec3<f32>(1.0)-fresnel)*(1.0-metal)*albedo/3.14159265;
-    let linear=(diffuse+specular)*nl*2.0+albedo*(1.0-metal)*params.light.w;
+    let linear=(diffuse+specular)*nl*2.0*visibility+albedo*(1.0-metal)*params.light.w;
     return srgb_encode(linear);
 }
 @fragment
@@ -86,7 +90,45 @@ fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
     // discard after derivative evaluation and write opaque surviving pixels.
     if rgba.a < 128u { discard; }
     if params.pbr.z > 0.5 {
-        return vec4<f32>(shade_pbr(base.rgb,safe_normal(n),fragment.world),1.0);
+        return vec4<f32>(shade_pbr(base.rgb,safe_normal(n),fragment.world,shadow_visibility(fragment.light_clip)),1.0);
     }
     return vec4<f32>(base.rgb * shade,1.0);
+}
+
+struct ShadowVertex {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+@vertex
+fn vs_shadow(@location(0) position:vec3<f32>, @location(1) uv:vec2<f32>) -> ShadowVertex {
+    var out:ShadowVertex;
+    out.position=params.light_mvp*vec4<f32>(position,1.0);
+    out.uv=uv;
+    return out;
+}
+@fragment
+fn fs_shadow(input:ShadowVertex) {
+    let dims=textureDimensions(tex,0);
+    let xy=vec2<i32>(floor(clamp(input.uv,vec2<f32>(0.0),vec2<f32>(1.0))
+        *vec2<f32>(dims-vec2<u32>(1u))+vec2<f32>(0.5)));
+    let a=u32(round(textureLoad(tex,xy,0).a*255.0));
+    let tint=u32(round(params.color.a*255.0));
+    if a*tint/255u<128u {discard;}
+}
+fn shadow_visibility(clip:vec4<f32>) -> f32 {
+    if params.pbr.w<0.5 || clip.w<=0.0 {return 1.0;}
+    let ndc=clip.xyz/clip.w;
+    if abs(ndc.x)>1.0 || abs(ndc.y)>1.0 || ndc.z<0.0 || ndc.z>1.0 {return 1.0;}
+    let dims=vec2<i32>(textureDimensions(shadow_depth));
+    let uv=vec2<f32>(ndc.x*0.5+0.5,0.5-ndc.y*0.5);
+    let pixel=vec2<i32>(uv*vec2<f32>(dims));
+    var lit=0.0;
+    for(var y=-1;y<=1;y=y+1){
+        for(var x=-1;x<=1;x=x+1){
+            let p=clamp(pixel+vec2<i32>(x,y),vec2<i32>(0),dims-vec2<i32>(1));
+            let depth=textureLoad(shadow_depth,p,0);
+            lit=lit+select(0.0,1.0,ndc.z-0.0015<=depth);
+        }
+    }
+    return lit/9.0;
 }

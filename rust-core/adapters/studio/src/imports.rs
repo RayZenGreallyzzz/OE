@@ -8,9 +8,13 @@ use crate::locale::Language;
 // All decoder input and resident data share a cooperative memory budget.
 const MEMORY:usize=256*1024*1024;
 enum Asset{Image(ImportedImage),Mesh(ImportedMesh)}
-struct Entry{name:String,result:Result<Asset,String>}
-fn read_asset(path:&Path,budget:&Budget)->Result<Asset,String>{read_asset_store(path,budget,None)}
-fn read_asset_store(path:&Path,budget:&Budget,library:Option<&Path>)->Result<Asset,String>{
+struct Entry{name:String,result:Result<Asset,String>,saved:Option<PathBuf>}
+struct Loaded{asset:Asset,saved:Option<PathBuf>}
+fn read_asset(path:&Path,budget:&Budget)->Result<Asset,String>{read_asset_store(path,budget,None).map(|v|v.asset)}
+pub(crate) fn load_mesh(path:&Path,budget:&Budget)->Result<ImportedMesh,String>{
+    match read_asset(path,budget)?{Asset::Mesh(m)=>Ok(m),_=>Err("Expected GLB mesh".into())}
+}
+fn read_asset_store(path:&Path,budget:&Budget,library:Option<&Path>)->Result<Loaded,String>{
     let meta=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
     if !meta.is_file(){return Err("Not a regular file".into());}
     let size=usize::try_from(meta.len()).map_err(|_|"File exceeds address space")?;
@@ -29,15 +33,15 @@ fn read_asset_store(path:&Path,budget:&Budget,library:Option<&Path>)->Result<Ass
             .map(Asset::Mesh).map_err(|e|format!("{e:?}")),
         Format::Unknown=>Err("Unsupported format (PNG / restricted GLB only)".into()),
     }?;
-    if let Some(root)=library{
+    let saved=if let Some(root)=library{
         let extension=match format{Format::Png=>"png",Format::Glb=>"glb",Format::Unknown=>unreachable!()};
         let name=path.file_name().unwrap_or_default().to_string_lossy();
-        crate::library::store(root,&name,extension,&b).map_err(|e|format!("Library save failed: {e}"))?;
-    }
-    Ok(asset)
+        Some(crate::library::store(root,&name,extension,&b).map_err(|e|format!("Library save failed: {e}"))?)
+    }else{None};
+    Ok(Loaded{asset,saved})
 }
 pub struct Imports{
-    budget:Budget,queue:VecDeque<(PathBuf,bool)>,worker:Option<(String,mpsc::Receiver<Result<Asset,String>>)>,
+    budget:Budget,queue:VecDeque<(PathBuf,bool)>,worker:Option<(String,mpsc::Receiver<Result<Loaded,String>>)>,
     entries:Vec<Entry>,selected:Option<usize>,texture:Option<TextureHandle>,model:Option<crate::model_preview::ModelPreview>,
     input:String,notice:String,owned_batch:Option<PathBuf>,inbox:Option<PathBuf>,
     library:Option<PathBuf>,library_files:Vec<PathBuf>,library_dirty:bool,page:usize,
@@ -55,7 +59,11 @@ impl Imports{
         if let Some((name,rx))=&self.worker{
             let done=match rx.try_recv(){Ok(r)=>Some(r),Err(mpsc::TryRecvError::Empty)=>None,
                 Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Import worker stopped".into()))};
-            if let Some(result)=done{self.library_dirty=true;self.entries.push(Entry{name:name.clone(),result});self.worker=None;}
+            if let Some(result)=done{
+                self.library_dirty=true;
+                let (result,saved)=match result{Ok(v)=>(Ok(v.asset),v.saved),Err(e)=>(Err(e),None)};
+                self.entries.push(Entry{name:name.clone(),result,saved});self.worker=None;
+            }
         }
         if self.idle(){
             if let Some(batch)=self.owned_batch.take(){
@@ -83,9 +91,14 @@ impl Imports{
                 let name=path.file_name().unwrap_or_default().to_string_lossy().chars().take(200).collect::<String>();
                 let budget=self.budget.clone();let (tx,rx)=mpsc::sync_channel(1);
                 let library=if persist{self.library.clone()}else{None};
-                match thread::Builder::new().name("oe-asset-import".into()).spawn(move||{let _=tx.send(read_asset_store(&path,&budget,library.as_deref()));}){
+                match thread::Builder::new().name("oe-asset-import".into()).spawn(move||{
+                    let result=read_asset_store(&path,&budget,library.as_deref()).map(|mut loaded|{
+                        if !persist{loaded.saved=Some(path);}
+                        loaded
+                    });let _=tx.send(result);
+                }){
                     Ok(_)=>self.worker=Some((name,rx)),
-                    Err(e)=>self.entries.push(Entry{name,result:Err(e.to_string())}),
+                    Err(e)=>self.entries.push(Entry{name,result:Err(e.to_string()),saved:None}),
                 }
             }
         }
@@ -97,6 +110,13 @@ impl Imports{
         }
         if !self.idle()||self.owned_batch.is_some(){ctx.request_repaint_after(Duration::from_millis(100));}
         else if visible&&cfg!(target_os="android"){ctx.request_repaint_after(Duration::from_millis(500));}
+    }
+    pub(crate) fn budget(&self)->Budget{self.budget.clone()}
+    pub(crate) fn library_root(&self)->Option<&Path>{self.library.as_deref()}
+    pub(crate) fn selected_mesh(&self)->Option<(&str,&ImportedMesh)>{
+        let e=self.entries.get(self.selected?)?;
+        let name=e.saved.as_ref()?.file_name()?.to_str()?;
+        match &e.result{Ok(Asset::Mesh(mesh))=>Some((name,mesh)),_=>None}
     }
     fn select(&mut self,index:usize,ctx:&egui::Context){
         self.selected=Some(index);self.texture=None;self.model=None;

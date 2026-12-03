@@ -2,18 +2,19 @@
 //! Retain uploaded assets across transform/camera changes, release on CPU switch.
 use oe_core::{assets::{Assets,Material},budget::Budget,compute::{ComputeBackend,DeviceKind},
     lighting::DirectionalLight,math::{Mat4,Vec3},render::{Draw,MaterialId}};
-use oe_gpu::{Gpu,graphics::{FrameTarget,GraphicsResources,RenderLimits,RenderedImage,PbrView}};
+use oe_gpu::{Gpu,graphics::{FrameTarget,GraphicsResources,RenderLimits,RenderedImage,PbrView,HdrView}};
 
 pub(crate) struct GpuPreview{
     // Drop resources before the creating device.
     resources:Option<GraphicsResources>,
     target:Option<FrameTarget>,
     gpu:Gpu,
+    hdr_active:bool,
 }
 impl GpuPreview{
     pub fn new(budget:Budget,software:bool)->Result<Self,String>{
         let gpu=Gpu::new(budget,software).map_err(|e|format!("{e:?}"))?;
-        Ok(Self{resources:None,target:None,gpu})
+        Ok(Self{resources:None,target:None,gpu,hdr_active:false})
     }
     pub fn label(&self)->String{format!("{} ({:?})",self.gpu.name(),self.gpu.kind())}
     pub fn hardware(&self)->bool{self.gpu.kind()==DeviceKind::Gpu}
@@ -26,9 +27,10 @@ impl GpuPreview{
             +self.target.as_ref().map_or(0,FrameTarget::resident_bytes)
     }
     pub fn render(&mut self,assets:&Assets,draws:&[Draw],vp:Mat4,size:(u32,u32),
-        limits:RenderLimits,lit:bool,ambient:f32,direction:Vec3,pbr:Option<PbrView<'_>>)->Result<RenderedImage,String>{
+        limits:RenderLimits,lit:bool,ambient:f32,direction:Vec3,pbr:Option<PbrView<'_>>,hdr:Option<HdrView<'_>>,clear:[u8;4])->Result<RenderedImage,String>{
+        if self.hdr_active!=hdr.is_some(){self.resources=None;self.hdr_active=hdr.is_some();}
         if self.resources.is_none(){
-            self.resources=Some(self.gpu.prepare_graphics_cutout(assets,draws,limits)
+            self.resources=Some(if self.hdr_active{self.gpu.prepare_graphics_hdr(assets,draws,limits)}else{self.gpu.prepare_graphics_cutout(assets,draws,limits)}
                 .map_err(|e|format!("{e:?}"))?);
         }
         if self.target.as_ref().map(|t|(t.width(),t.height()))!=Some(size){
@@ -39,10 +41,13 @@ impl GpuPreview{
             .ok_or("Invalid ambient light")?)}else{None};
         let resources=self.resources.as_ref().expect("prepared");
         let target=self.target.as_mut().expect("prepared");
-        if let Some(view)=pbr{
-            self.gpu.render_to_target_pbr(resources,target,draws,vp,[15,20,31,255],limits,view)
+        if let Some(hdr)=hdr{
+            let view=pbr.ok_or("HDR requires PBR lighting")?;
+            self.gpu.render_to_target_hdr(resources,target,draws,vp,clear,limits,view,hdr)
+        }else if let Some(view)=pbr{
+            self.gpu.render_to_target_pbr(resources,target,draws,vp,clear,limits,view)
         }else{
-            self.gpu.render_to_target_lit(resources,target,draws,vp,[15,20,31,255],limits,light)
+            self.gpu.render_to_target_lit(resources,target,draws,vp,clear,limits,light)
         }.map_err(|e|format!("{e:?}"))?;
         self.gpu.read_target(target).map_err(|e|format!("{e:?}"))
     }
@@ -69,16 +74,16 @@ mod tests{
         let camera=Camera::perspective(Vec3::ZERO,Quat::IDENTITY,1.,16./9.,0.1,100.).unwrap();
         let baseline=budget.used();
         let mut p=GpuPreview::new(budget.clone(),true).unwrap();
-        let image=p.render(&assets,&[draw],camera.view_projection(),(160,90),RenderLimits::default(),false,0.25,Vec3::new(0.,0.,1.),None).unwrap();
+        let image=p.render(&assets,&[draw],camera.view_projection(),(160,90),RenderLimits::default(),false,0.25,Vec3::new(0.,0.,1.),None,None,[15,20,31,255]).unwrap();
         assert!(image.rgba().chunks_exact(4).any(|x|x==[230,154,76,255]));
         drop(image);
         let retained=p.resident_bytes();
         assert!(retained>0);assert_eq!(budget.used(),baseline+retained);
-        let image=p.render(&assets,&[draw],camera.view_projection(),(160,90),RenderLimits::default(),true,0.25,Vec3::new(0.,0.,1.),None).unwrap();
+        let image=p.render(&assets,&[draw],camera.view_projection(),(160,90),RenderLimits::default(),true,0.25,Vec3::new(0.,0.,1.),None,None,[15,20,31,255]).unwrap();
         drop(image);assert_eq!(p.resident_bytes(),retained);
         p.update_tint(MaterialId(1),Material{color:[40,190,90,255],texture:None});
         assert_eq!(p.resident_bytes(),retained);
-        let image=p.render(&assets,&[draw],camera.view_projection(),(160,90),RenderLimits::default(),false,0.25,Vec3::new(0.,0.,1.),None).unwrap();
+        let image=p.render(&assets,&[draw],camera.view_projection(),(160,90),RenderLimits::default(),false,0.25,Vec3::new(0.,0.,1.),None,None,[15,20,31,255]).unwrap();
         assert!(image.rgba().chunks_exact(4).any(|x|x==[40,190,90,255]));
         drop(image);assert_eq!(budget.used(),baseline+retained);
         p.invalidate_assets();assert!(p.resident_bytes()<retained);

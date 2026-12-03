@@ -5,7 +5,7 @@ use oe_core::{assets::{AlphaMode,Assets,Material,Vertex,TextureId,cube,quad},bud
     math::{Quat,Transform,Vec3},render::{self,Draw,MeshId,MaterialId,Renderable},camera::Camera,software::Frame};
 use oe_import::glb::ImportedMesh;
 use crate::{locale::Language,gpu_preview::GpuPreview};
-use oe_gpu::graphics::{RenderLimits,PbrSurface,PbrView,ShadowView};
+use oe_gpu::graphics::{RenderLimits,PbrSurface,PbrView,ShadowView,HdrSettings,HdrView};
 use oe_core::lighting::DirectionalLight;
 
 pub const MAX_OBJECTS:usize=4096; // runtime ECS slot capacity, not import count
@@ -18,6 +18,7 @@ pub struct MaterialSpec{
     pub surface:PbrSurface,
     pub normal_map:Option<String>,
     pub alpha:AlphaMode,
+    pub emission:u8,
 }
 impl MaterialSpec{
     pub fn valid(&self)->bool{
@@ -57,14 +58,14 @@ pub struct SceneEditor{
     world:World,assets:Assets,budget:Budget,objects:Vec<Object>,meshes:BTreeMap<String,MeshId>,textures:BTreeMap<String,TextureId>,
     next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
     draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,
-    gpu:Option<GpuPreview>,lit:bool,pbr:bool,shadows:bool,ambient:f32,light_yaw:f32,light_elevation:f32,backend_notice:String,
+    gpu:Option<GpuPreview>,lit:bool,pbr:bool,shadows:bool,hdr:bool,hdr_settings:HdrSettings,background:[u8;4],ambient:f32,light_yaw:f32,light_elevation:f32,backend_notice:String,
 }
 impl SceneEditor{
     pub fn new(budget:Budget)->Self{
         let assets=Assets::new(budget.clone(),MAX_OBJECTS*4+1);
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
             next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,
-            gpu:None,lit:true,pbr:true,shadows:false,ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
+            gpu:None,lit:true,pbr:true,shadows:false,hdr:false,hdr_settings:HdrSettings::default(),background:[15,20,31,255],ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
     }
     pub fn records(&self)->Vec<Record>{self.objects.iter().map(|o|o.record.clone()).collect()}
     fn ensure_mesh(&mut self,source:&str,mesh:Option<&ImportedMesh>,image:Option<&oe_import::ImportedImage>)->Result<MeshId,String>{
@@ -295,6 +296,12 @@ impl SceneEditor{
                 o.record.material.surface=surface;self.dirty=true;
             }
         }
+        let mut emission=record.material.emission as f32*8./255.;
+        if ui.add(egui::Slider::new(&mut emission,0.0..=8.).text(lang.text("Emission (HDR)"))).changed(){
+            if let Some(o)=self.objects.iter_mut().find(|o|Some(o.record.id)==self.selected){
+                o.record.material.emission=(emission*255./8.).round() as u8;self.dirty=true;
+            }
+        }
         ui.label(lang.text("Metallic and roughness affect PBR GPU mode only."));
         ui.label(lang.text("Blend: sorted GPU surfaces, no cast shadows. CPU uses alpha mask fallback."));
         if self.gpu.is_none(){ui.label(lang.text("Enable GPU PBR in Game to preview lighting."));}
@@ -334,7 +341,11 @@ impl SceneEditor{
                     shadow:self.shadows.then_some(ShadowView{center:Vec3::new(0.,1.,0.),radius:self.camera_distance.max(8.),
                         resolution:match profile{crate::state::Profile::Eco=>256,crate::state::Profile::Balanced=>512,_=>1024}})})
             }else{None};
-            match gpu.render(&self.assets,&self.draws,vp,(w,h),limits,self.lit,self.ambient,direction,pbr){
+            let emission:HashMap<MaterialId,u8>=if self.hdr&&pbr.is_some(){
+                self.objects.iter().filter(|o|o.record.material.emission!=0).map(|o|(MaterialId(o.record.id),o.record.material.emission)).collect()
+            }else{HashMap::new()};
+            let hdr=(self.hdr&&pbr.is_some()).then_some(HdrView{settings:self.hdr_settings,emission:&emission});
+            match gpu.render(&self.assets,&self.draws,vp,(w,h),limits,self.lit,self.ambient,direction,pbr,hdr,self.background){
                 Ok(image)=>gpu_image=Some(image),
                 Err(e)=>{self.backend_notice=format!("GPU preview failed: {e}");}
             }
@@ -345,7 +356,7 @@ impl SceneEditor{
             egui::ColorImage::from_rgba_unmultiplied(size,image.rgba())
         }else{
             let mut frame=Frame::new(w,h,&self.budget).map_err(|e|format!("{e:?}"))?;
-            frame.clear([15,20,31,255]);
+            frame.clear(self.background);
             frame.draw_cutout(&self.assets,&self.draws,vp,PREVIEW_TRIANGLES).map_err(|e|format!("Scene preview: {e:?}"))?;
             egui::ColorImage::from_rgba_unmultiplied(size,frame.rgba())
         };
@@ -377,12 +388,24 @@ impl SceneEditor{
                 if ui.checkbox(&mut self.lit,lang.text("Directional light")).changed(){self.dirty=true;}
                 if self.lit&&ui.checkbox(&mut self.pbr,lang.text("PBR direct light")).changed(){self.dirty=true;}
                 if self.lit&&self.pbr&&ui.checkbox(&mut self.shadows,lang.text("Directional shadows")).changed(){self.dirty=true;}
+                if self.lit&&self.pbr&&ui.checkbox(&mut self.hdr,lang.text("HDR and post processing")).changed(){self.dirty=true;}
+                if self.lit&&self.pbr&&self.hdr{
+                    self.dirty|=ui.add(egui::Slider::new(&mut self.hdr_settings.exposure,-4.0..=4.).text(lang.text("Exposure (EV)"))).changed();
+                    self.dirty|=ui.add(egui::Slider::new(&mut self.hdr_settings.environment,0.0..=4.).text(lang.text("Environment reflection"))).changed();
+                    self.dirty|=ui.add(egui::Slider::new(&mut self.hdr_settings.bloom,0.0..=2.).text(lang.text("Bloom gain"))).changed();
+                    self.dirty|=ui.add(egui::Slider::new(&mut self.hdr_settings.threshold,0.0..=8.).text(lang.text("Bloom threshold"))).changed();
+                }
                 if self.lit{
                     self.dirty|=ui.add(egui::Slider::new(&mut self.light_yaw,-3.14159..=3.14159).text(lang.text("Light azimuth"))).changed();
                     self.dirty|=ui.add(egui::Slider::new(&mut self.light_elevation,-1.57..=1.57).text(lang.text("Light elevation"))).changed();
                 }
                 if self.lit&&ui.add(egui::Slider::new(&mut self.ambient,0.0..=1.).text(lang.text("Ambient"))).changed(){self.dirty=true;}
             }
+        });
+        ui.horizontal(|ui|{
+            ui.label(lang.text("Background color"));
+            let mut rgb=[self.background[0],self.background[1],self.background[2]];
+            if ui.color_edit_button_srgb(&mut rgb).changed(){self.background=[rgb[0],rgb[1],rgb[2],255];self.dirty=true;}
         });
         if ui.add(egui::Slider::new(&mut self.camera_yaw,-std::f32::consts::PI..=std::f32::consts::PI).text(lang.text("Camera orbit"))).changed(){self.dirty=true;}
         if ui.add(egui::Slider::new(&mut self.camera_pitch,-1.4..=1.4).text(lang.text("Camera elevation"))).changed(){self.dirty=true;}

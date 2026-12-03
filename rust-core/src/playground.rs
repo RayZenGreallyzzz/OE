@@ -68,6 +68,21 @@ pub struct PlaygroundReport{
     pub sweep_checks:usize,pub pair_checks:usize,pub restarted:bool,
     pub wall_bodies:usize,
 }
+/// Stable demo-body order, never serialized ECS handles. Host clock is excluded.
+#[derive(Debug,Clone,Copy,PartialEq)]
+pub struct DemoSnapshot{
+    pub positions:[Vec3;BALLS],
+    pub velocities:[Vec3;BALLS],
+    pub friction:f32,
+    pub arena:bool,
+}
+impl DemoSnapshot{
+    pub fn valid(&self)->bool{
+        (0.0..=1.0).contains(&self.friction)&&
+        self.positions.iter().chain(self.velocities.iter()).all(|v|
+            [v.x,v.y,v.z].iter().all(|x|x.is_finite()&&x.abs()<=10_000.))
+    }
+}
 pub struct Playground{
     world:World,
     balls:[Entity;BALLS],
@@ -94,6 +109,24 @@ impl Playground{
             clock:FixedStep::new(STEP,8).expect("valid clock"),steps:0,contacts:ContactConfig::default()})
     }
     pub fn world(&self)->&World{&self.world}
+    pub fn snapshot(&self)->DemoSnapshot{
+        DemoSnapshot{
+            positions:self.balls.map(|e|self.world.get::<Transform>(e).expect("demo transform").translation),
+            velocities:self.balls.map(|e|self.world.get::<SphereBody>(e).expect("demo body").velocity()),
+            friction:self.contacts.friction,arena:self.contacts.arena.is_some(),
+        }
+    }
+    /// Construct a fresh validated scene. The caller swaps only on success.
+    pub fn from_snapshot(snapshot:DemoSnapshot)->Result<Self,PlaygroundError>{
+        if !snapshot.valid(){return Err(PhysicsError::InvalidConfig.into());}
+        let mut scene=Self::new()?;
+        scene.set_contacts(snapshot.friction,snapshot.arena)?;
+        for (i,&e) in scene.balls.iter().enumerate(){
+            scene.world.get_mut::<Transform>(e).expect("demo transform").translation=snapshot.positions[i];
+            scene.world.get_mut::<SphereBody>(e).expect("demo body").set_velocity(snapshot.velocities[i])?;
+        }
+        Ok(scene)
+    }
     pub fn contacts(&self)->ContactConfig{self.contacts}
     /// Only the fixed demo arena is offered; changing settings is non-destructive.
     /// New constraints take effect on the next successful simulation step.
@@ -256,6 +289,16 @@ mod tests{
         assert_eq!(budget.used(),0);
         p.restart();assert_eq!(p.contacts().friction,0.35);
         assert_eq!(p.contacts().arena,Some(DEMO_ARENA));
+    }
+    #[test]
+    fn snapshot_restores_demo_state_without_handles(){
+        let mut scene=Playground::new().unwrap();scene.set_contacts(0.7,true).unwrap();
+        scene.advance(Duration::from_millis(50),&Budget::new(4096)).unwrap();
+        let saved=scene.snapshot();let restored=Playground::from_snapshot(saved).unwrap();
+        assert_eq!(restored.snapshot(),saved);
+        let mut bad=saved;bad.positions[0].x=f32::NAN;
+        assert!(Playground::from_snapshot(bad).is_err());
+        assert_eq!(scene.snapshot(),saved);
     }
     #[test]
     fn stalls_have_bounded_catchup(){

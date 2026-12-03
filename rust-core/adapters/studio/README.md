@@ -278,3 +278,30 @@ retain previous smoke checks; seven capture modes total. APK versionCode
 7, 0.1-inferno-tablet. V6 CI #528 still queued at last inspection; V7
 new code/CI not confirmed. Physical tablet feedback remains necessary.
 Core/main/editor untouched. No claim of exact reference visual parity.
+
+## UI-02.10 — verified V7 and metallic interface pass
+
+CI #528 V6 and #542 V7 Studio Android, Linux, Windows and macOS check
+all successful. V7 Linux 10 tests, seven real Xvfb captures including
+1280x800 Russian profiler. Verified actual screenshot composition.
+V7 APK artifact 15667518897, extracted 12,780,049 bytes, SHA-256
+9d0b9d8a7a465e7dcf1294cc79d6c37cbd2a8018cee063070823a7a705c0a1cd.
+Outer ZIP and APK CRC valid, native ELF AArch64 checked. CI APK
+v2/v3 signatures, API 35 build, icon resource 192x192 JPEG verified
+against original derivative SHA-256. Seven PNGs decoded from
+15669261198. All files actual CI output, not generated concepts.
+Physical V7 launch/performance still unconfirmed.
+
+V8 adds static two-triangle metal gradients to tabs and headers,
+angular icon-bearing scrollable dock tabs, collapsible inspector
+sections, compact XYZ value chips, actual selected mesh thumbnail
+and triangle count, actual material ID and RGBA swatch, physical
+properties. Values are read-only. Narrow inspector stacks XYZ fields.
+Playback label reports suspended preview when hidden/unfocused.
+Smoke selects real Sphere_03 to exercise inspector display.
+English/Russian new labels. Android versionCode 8, 0.1-inferno-metal.
+No new shader/blur pass, same ECO preview profile. New CI pending.
+No higher-resolution header integrated yet: original lossless source
+preserved separately, existing header and launcher assets unchanged.
+Need actual V8 screenshots/device validation before claiming visual
+improvement or performance. Main and core untouched.

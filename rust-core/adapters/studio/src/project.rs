@@ -56,7 +56,7 @@ pub fn save(root:&Path,slot:usize,p:&Project)->io::Result<()>{
     let bytes=p.encode()?;
     let path=slot_path(root,slot)?;
     fs::create_dir_all(root)?;
-    let temp=path.with_extension("tmp");
+    let temp=path.with_extension(format!("{}.tmp",std::process::id()));
     // Single Studio writer; never overwrite another writer's temp file.
     let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
     let result=(||{f.write_all(&bytes)?;f.sync_all()?;drop(f);fs::rename(&temp,&path)})();

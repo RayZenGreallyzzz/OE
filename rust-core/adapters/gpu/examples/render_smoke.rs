@@ -1,7 +1,7 @@
 use oe_core::{assets::{AlphaMode,Assets,Material,TextureId,quad,cube},budget::Budget,camera::Camera,
     compute::ComputeBackend,lighting::DirectionalLight,ecs::World,math::{Vec3,Quat,Transform},
     render::{extract,Renderable,MeshId,MaterialId}};
-use oe_gpu::{Gpu,graphics::{RenderLimits,RenderedImage,PbrSurface,PbrView,ShadowView}};
+use oe_gpu::{Gpu,graphics::{RenderLimits,RenderedImage,PbrSurface,PbrView,ShadowView,HdrSettings,HdrView,SkyView}};
 use std::io::Write;
 
 fn pixel(image:&RenderedImage,x:usize,y:usize)->[u8;4] {
@@ -181,6 +181,62 @@ fn main() {
         assert_eq!(pixel(&image,63,47),[23,45,67,255]);
         drop(image);drop(snapshot);drop(scene);assert_eq!(budget.used(),baseline);
         println!("Alpha blend: source-over, sorting, opaque depth occlusion and opaque alpha override passed");
+    }
+    // Linear HDR response: emission survives above unity, exposure maps
+    // it back to display space, bloom reaches background pixels.
+    {
+        let baseline=budget.used();
+        let mut scene=Assets::new(budget.clone(),2);
+        let (v,i)=quad();scene.add_mesh(MeshId(1),&v,&i).unwrap();
+        scene.add_material(MaterialId(1),Material{color:[255;4],texture:None}).unwrap();
+        let mut d=draws[0];d.material=MaterialId(1);
+        d.model=Transform{translation:Vec3::new(0.,0.,-2.),..Transform::default()}.matrix();
+        let snapshot=gpu.prepare_graphics_hdr(&scene,&[d],limits).unwrap();
+        let light=DirectionalLight::new(Vec3::new(0.,0.,-1.),0.).unwrap();
+        let mut surfaces=std::collections::HashMap::new();
+        surfaces.insert(MaterialId(1),PbrSurface{metallic:255,roughness:128});
+        let mut emission=std::collections::HashMap::new();
+        let mut settings=HdrSettings{exposure:0.,environment:0.,bloom:0.,threshold:1.};
+        let black=[0,0,0,255];
+        let render=|target:&mut oe_gpu::graphics::FrameTarget,settings,emission:&std::collections::HashMap<MaterialId,u8>,sky|{
+            gpu.render_to_target_hdr(&snapshot,target,&[d],vp,black,limits,
+                PbrView{eye:Vec3::ZERO,light,surfaces:&surfaces,shadow:None},
+                HdrView{settings,emission,sky}).unwrap();
+            gpu.read_target(target).unwrap()
+        };
+        let dark=render(&mut target,settings,&emission,None);
+        assert_eq!(pixel(&dark,64,48),black);drop(dark);
+        settings.environment=1.;
+        let reflection=render(&mut target,settings,&emission,None);
+        assert!(pixel(&reflection,64,48)[2]>60);drop(reflection);
+        settings.environment=0.;emission.insert(MaterialId(1),255);
+        let bright=render(&mut target,settings,&emission,None);
+        assert!(pixel(&bright,64,48)[0]>225);
+        settings.exposure=-3.;
+        let exposed=render(&mut target,settings,&emission,None);
+        let p=pixel(&exposed,64,48)[0];
+        assert!((180..=195).contains(&p),"linear HDR exposure pixel: {p}");
+        drop(exposed);
+        settings.exposure=0.;settings.bloom=1.;
+        let bloom=render(&mut target,settings,&emission,None);
+        let halo=bright.rgba().chunks_exact(4).zip(bloom.rgba().chunks_exact(4))
+            .filter(|(a,b)|a[0]==0&&b[0]>10).count();
+        assert!(halo>10,"bloom halo: {halo}");
+        drop(bloom);drop(bright);
+        settings.bloom=0.;
+        let sky=render(&mut target,settings,&emission,Some(SkyView{
+            forward:Vec3::new(0.,0.,-1.),right:Vec3::new(0.7,0.,0.),up:Vec3::new(0.,0.5,0.),
+        }));
+        assert!(pixel(&sky,0,0)[2]>pixel(&sky,0,96)[2]);drop(sky);
+        assert!(gpu.render_to_target(&snapshot,&mut target,&[d],vp,black,limits).is_err());
+        assert!(target.has_frame());
+        let hold=budget.reserve(budget.available()).unwrap();
+        assert!(gpu.render_to_target_hdr(&snapshot,&mut target,&[d],vp,black,limits,
+            PbrView{eye:Vec3::ZERO,light,surfaces:&surfaces,shadow:None},
+            HdrView{settings,emission:&emission,sky:None}).is_err());
+        assert!(target.has_frame());drop(hold);
+        drop(snapshot);drop(scene);assert_eq!(budget.used(),baseline);
+        println!("HDR exposure, environment, procedural sky, emission and bloom: {halo} halo pixels");
     }
     // Tilt a nonuniformly scaled quad. Its center remains in view; the
     // geometric normal should match a CPU reference in world space.

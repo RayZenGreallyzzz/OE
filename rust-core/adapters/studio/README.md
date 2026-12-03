@@ -800,3 +800,37 @@ V20 CI was still queued at V21 inspection; V21 requires verification.
 VersionCode 21 source only, no distributed APK or signing key use.
 Remaining graphics work: environment reflection/HDR, viewport tools,
 asynchronous presentation, quality/performance QA and richer assets.
+
+
+## V22 — linear HDR, analytic environment and post processing
+
+V20 CI 47198374561 and V21 CI 47199106013 both passed native-adapters,
+Android Studio ARM64 and Linux/Windows Studio/core jobs; macOS jobs
+still queued at inspection. The earlier import-scene budget regression
+is resolved. This is software-Vulkan verification, not physical GPU QA.
+
+An optional HDR snapshot renders PBR surfaces and transparency into a
+linear RGBA16Float attachment, then a separate fullscreen GPU pass maps
+to the existing RGBA8 output. Exposure uses 2^EV, Reinhard tone mapping
+and sRGB encoding. Bloom is a bounded 9-tap bright-pass gather at radius
+3 pixels (not a broad multiscale blur). Emission adds up to 8 times the
+linear base albedo; it does not illuminate other objects. Analytic
+hemisphere reflection uses the reflected view direction, roughness and
+Schlick Fresnel; no HDRI import, cubemap convolution, scene reflections
+or full physically based IBL. Optional procedural sky uses world-space
+perspective camera rays; otherwise use a user-selected solid background.
+HDR is disabled by default; HDR requires GPU PBR. The regular RGBA8
+path and CPU fallback remain. HDR resources and extra post/sky uniform
+bytes are transient and included in the logical render budget, not real
+VRAM accounting. Switching HDR recreates the GPU snapshot; exposure,
+emission and bloom adjustments do not reupload geometry.
+
+OEPROJ07 persists one additional quantized emission byte per material,
+reads V1..V6 with zero emission defaults, and cannot be opened by older
+Studio versions. Camera, background, HDR and light settings are
+session-only. Tests added for reflection, exposure above-unity radiance,
+bloom outside geometry, sky orientation, budget errors and V7 migration.
+VersionCode 22 source only; CI not yet confirmed for V22.
+Remaining: richer HDRI and authored normals, broad bloom, viewport tools,
+asynchronous shared-device presentation, shadow/HDR attachment reuse,
+particles/VFX, hardware QA. No release APK requested at this stage.

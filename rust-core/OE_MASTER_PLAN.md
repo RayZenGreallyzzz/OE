@@ -682,3 +682,48 @@ to queue 1024 paths and decode a valid GLB >5 MiB, reject insufficient
 budget and verify release. V13 versionCode 13, same package/key policy.
 New CI and device QA pending. Resume resource persistence, model preview
 and insertion after validating V13.
+
+## XR — обязательное направление универсального OE (требование владельца 2026-12-03)
+
+Поддержка AR/VR/MR не ограничивается текущим тестовым планшетом A523.
+Владелец допускает обновление устройства. Не исключать возможности из
+архитектуры из-за отсутствия датчиков/совместимого runtime на текущем
+устройстве. XR является отдельным опциональным направлением, не заменяет
+текущую работу над ресурсами, проектами, рендерингом, инспектором и
+материалами. Не добавлять пустую XR-вкладку в Studio до появления рабочего
+инструментария. Ниже требования и критерии будущей реализации, не готовые функции.
+
+- [ ] XR-01: платформенно-независимые типы поз, пространств координат,
+  времени кадра, view/projection, tracking validity, capabilities,
+  session lifecycle, события подключения/потери tracking и mock backend.
+  Headless-тесты и проверка отказа unsupported без аварий.
+- [ ] XR-02: стереоскопические камеры, независимые проекции глаз,
+  масштаб мира в метрах, согласованный frame timing, GPU swapchain
+  adapter; offscreen stereo smoke. Multiview/foveation optional by capability.
+- [ ] XR-03: OpenXR adapter (Android/desktop where runtime supports it),
+  runtime discovery, session/frame loop, composition layers, 3DoF/6DoF,
+  action bindings, controllers, haptics, recenter; actual headset tests.
+- [ ] XR-04: Android ARCore and Apple ARKit optional adapters where
+  supported; camera permission and lifecycle, motion tracking, plane
+  detection, hit testing, anchors, camera background, light estimation;
+  depth/occlusion and spatial mesh only when backend exposes capability.
+- [ ] XR-05: MR/passthrough, hand tracking, gaze where supported,
+  spatial UI, locomotion/teleport, comfort settings, interaction and
+  spatial audio; no claim all runtimes expose all extensions.
+- [ ] XR-06: XR scene/project configuration and export profiles,
+  Studio preview/simulator, reusable spatial objects and AI assistant
+  integration with explicit camera/microphone/data permissions.
+  Validate project compatibility and explain unsupported capabilities.
+- [ ] XR-07: cross-platform device matrix and real-device acceptance:
+  session start/stop/resume, tracking loss, rendering both eyes,
+  input, anchors, frame pacing and resource measurements. Distinguish
+  mock tests, emulator/desktop checks, and verified physical XR devices.
+
+Keep Rust core dependency-free; SDK/runtime integrations live in optional
+adapters. Feature/capability detection at runtime, not hardcoded device
+model gates. No XR permissions or background camera/IMU work in ordinary
+non-XR projects. Preserve portable package/signing policy, ECO and EN/RU.
+OpenXR, ARCore and ARKit are intended integration targets, not a guarantee
+of every headset/phone feature. Prioritize XR foundations once shared
+scene/resource and camera/renderer interfaces are ready; test with mock
+backend before claiming hardware compatibility.

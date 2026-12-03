@@ -606,3 +606,50 @@ or distribute debug APK as upgrade. Use original key or configured CI
 secrets when available. Next: verify V16 and real user resource workflow;
 then editable materials, texture assignment and animation of project
 objects before expanding formats. XR requirements preserved.
+
+## V17 — opt-in GPU viewport (experimental feature branch)
+
+Base: V16 commit 3f64825c596128f8e96b5cff7fe9ad24875ef5b8; V16 CI
+still queued at inspection. Develop independently in
+feature/inferno-v17-gpu-viewport. Main, rust-universal-core and original
+signed V14 APK remain unchanged.
+
+Editable Game scene can now select CPU (default) or GPU preview.
+The latter uses the existing oe-gpu wgpu renderer, a separate lazily
+created device, cached mesh/material/texture snapshots and reusable color
+and depth targets, with explicit synchronous RGBA readback to egui.
+Insert/remove of distinct assets invalidates the snapshot; transforms
+and camera edits reuse it. Profile dimensions remain ECO/Balanced/High/Ultra.
+Render only on dirty edits, not continuously. Selecting CPU or GPU errors
+release the GPU preview and return to CPU cutout, with diagnostic text.
+The GPU adapter name and reported kind are displayed; logical resident
+bytes share the scene import Budget and are not real VRAM or RSS.
+
+Opt-in GPU alpha cutout matches CPU threshold 128 and writes opaque
+surviving pixels; transparent fragments do not write depth. Existing
+opaque API still rejects alpha-bearing assets. Directional geometric
+Lambert lighting and ambient slider are available in GPU mode; CPU
+fallback remains unlit. Camera orbit/elevation and distance work in both.
+All controls have English/Russian labels. Project format OEPROJ02 and
+saved assets unchanged; preview settings are session-only. No new
+workspaces, RPG systems or artificial AI responses.
+
+The GPU path can block the UI during device creation/upload/readback;
+it is a diagnostic integration, not a production asynchronous viewport.
+Separate device may be unsuitable for some Android drivers. Shared-device
+zero-copy presentation, background staging, real hardware timings,
+smooth alpha, PBR, editable materials, normal maps and shadows remain
+open. Test limit 60000 triangles is retained for both preview paths;
+original geometry is unchanged. GPU resource budgets are cooperative.
+No frame rate or physical A523 compatibility promised.
+
+CI adds exact alpha 127/128 and depth-order checks to render_smoke and a
+separate software-Vulkan Studio integration test for cache/release.
+Feature branch CI builds desktop and ARM64 debug smoke only; unchanged
+trusted-branch release signing policy. Do not install a debug smoke APK
+over the permanent signed app. Compilation, CI, physical device and
+release signing are not yet confirmed. Next: verify V16/V17 independently;
+measure device behavior, implement shared-device rendering and editable
+materials; then AI Hub with explicit provider adapters and secure keys,
+typed node graphs with bounded execution, and their integration. Keep
+the general-purpose core independent of game genre and model provider.

@@ -27,7 +27,7 @@ impl Record{
     }
     fn transform(&self)->Transform{
         Transform{translation:Vec3::new(self.position[0],self.position[1],self.position[2]),
-            rotation:Quat::from_axis_angle(Vec3::new(0.,1.,0.),self.yaw).expect("validated yaw"),
+            rotation:Quat::from_axis_angle(if self.source.ends_with(".png"){Vec3::new(0.,0.,1.)}else{Vec3::new(0.,1.,0.)},self.yaw).expect("validated yaw"),
             scale:Vec3::new(self.scale[0],self.scale[1],self.scale[2])}
     }
 }
@@ -35,14 +35,14 @@ struct Object{record:Record,entity:Entity}
 pub struct SceneEditor{
     world:World,assets:Assets,budget:Budget,objects:Vec<Object>,meshes:BTreeMap<String,MeshId>,
     next_id:u64,next_mesh:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
-    draws:Vec<Draw>,
+    draws:Vec<Draw>,camera_distance:f32,
 }
 impl SceneEditor{
     pub fn new(budget:Budget)->Self{
         let mut assets=Assets::new(budget.clone(),MAX_OBJECTS*3+1);
         assets.add_material(MATERIAL,Material{color:[230,154,76,255],texture:None}).expect("default material");
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),
-            next_id:1,next_mesh:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new()}
+            next_id:1,next_mesh:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.}
     }
     pub fn records(&self)->Vec<Record>{self.objects.iter().map(|o|o.record.clone()).collect()}
     fn ensure_mesh(&mut self,source:&str,mesh:Option<&ImportedMesh>,image:Option<&oe_import::ImportedImage>)->Result<MeshId,String>{
@@ -94,7 +94,7 @@ impl SceneEditor{
     pub fn add_image(&mut self,source:&str,image:&oe_import::ImportedImage)->Result<(),String>{
         if !source.ends_with(".png"){return Err("Expected PNG source".into());}
         let record=Record{id:self.next_id,source:source.to_owned(),position:[0.,1.,0.],yaw:0.,scale:[1.;3]};
-        self.insert(record,None,Some(image))
+        self.insert(Record{scale:[3.;3],..record},None,Some(image))
     }
     fn duplicate(&mut self)->Result<(),String>{
         let mut record=self.objects.iter().find(|o|Some(o.record.id)==self.selected).ok_or("Select an object")?.record.clone();
@@ -145,7 +145,7 @@ impl SceneEditor{
         render::extract(&self.world,MAX_OBJECTS,&mut self.draws);
         let mut frame=Frame::new(320,180,&self.budget).map_err(|e|format!("{e:?}"))?;
         let q=Quat::from_axis_angle(Vec3::new(1.,0.,0.),-0.25).unwrap();
-        let camera=Camera::perspective(Vec3::new(0.,1.,0.)+q.rotate(Vec3::new(0.,0.,8.)),q,0.9,16./9.,0.1,100.).unwrap();
+        let camera=Camera::perspective(Vec3::new(0.,1.,0.)+q.rotate(Vec3::new(0.,0.,self.camera_distance)),q,0.9,16./9.,0.1,100.).unwrap();
         frame.clear([15,20,31,255]);
         frame.draw_cutout(&self.assets,&self.draws,camera.view_projection(),PREVIEW_TRIANGLES).map_err(|e|format!("Scene preview: {e:?}"))?;
         let img=egui::ColorImage::from_rgba_unmultiplied([320,180],frame.rgba());
@@ -162,6 +162,12 @@ impl SceneEditor{
             if ui.add_enabled(self.selected.is_some(),egui::Button::new(lang.text("Duplicate object"))).clicked(){self.notice=self.duplicate().err().unwrap_or_default();}
             if ui.add_enabled(self.selected.is_some(),egui::Button::new(lang.text("Delete object"))).clicked(){self.notice=self.remove().err().unwrap_or_default();}
         });
+        if ui.add(egui::Slider::new(&mut self.camera_distance,2.0..=30.).text(lang.text("Camera distance"))).changed(){self.dirty=true;}
+        if let Err(e)=self.render(ui.ctx()){self.texture=None;self.notice=e;}
+        if let Some(t)=&self.texture{
+            let width=ui.available_width().clamp(1.,640.);
+            ui.add(egui::Image::new((t.id(),Vec2::new(width,width*9./16.))));
+        }
         ui.label(format!("{}: {}",lang.text("Objects"),self.objects.len()));
         egui::ScrollArea::vertical().id_source("editable_objects").max_height(150.).show(ui,|ui|{
             for o in &self.objects{
@@ -176,7 +182,7 @@ impl SceneEditor{
                     changed|=ui.add(egui::DragValue::new(v).prefix(format!("{label} ")).speed(0.05).clamp_range(-10000.0..=10000.)).changed();
                 }
             });
-            changed|=ui.add(egui::Slider::new(&mut r.yaw,-std::f32::consts::TAU..=std::f32::consts::TAU).text(lang.text("Yaw"))).changed();
+            changed|=ui.add(egui::Slider::new(&mut r.yaw,-std::f32::consts::TAU..=std::f32::consts::TAU).text(lang.text(if r.source.ends_with(".png"){"Rotation Z (rad)"}else{"Yaw"}))).changed();
             ui.label(lang.text("Scale"));
             ui.horizontal_wrapped(|ui|{
                 for (label,v) in ["X","Y","Z"].into_iter().zip(r.scale.iter_mut()){
@@ -187,11 +193,8 @@ impl SceneEditor{
                 if let Some(t)=self.world.get_mut::<Transform>(o.entity){*t=r.transform();o.record=r;self.dirty=true;}
             }
         }
-        if let Err(e)=self.render(ui.ctx()){self.texture=None;self.notice=e;}
-        if let Some(t)=&self.texture{
-            let width=ui.available_width().clamp(1.,640.);
-            ui.add(egui::Image::new((t.id(),Vec2::new(width,width*9./16.))));
-        }
+        // Request one new frame after editing properties below the viewport.
+        if self.dirty{ui.ctx().request_repaint();}
         if !self.notice.is_empty(){ui.colored_label(Color32::LIGHT_RED,&self.notice);}
         ui.label(lang.text("CPU preview up to 60000 triangles; original geometry unchanged."));
     }

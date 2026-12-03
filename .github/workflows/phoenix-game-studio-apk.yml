@@ -49,6 +49,7 @@ jobs:
           node --check app/src/main/assets/storage.js
           node tests/disk.test.js
           node tests/player.test.js
+          node tests/settings.test.js
       - name: Prepare shared branding
         run: |
           python3 -m venv /tmp/phoenix-studio-brand
@@ -67,7 +68,7 @@ jobs:
       - name: Upload test APK
         uses: actions/upload-artifact@v4
         with:
-          name: Phoenix-Game-Studio-v0.5.5-debug
+          name: Phoenix-Game-Studio-v0.5.6-debug
           path: phoenix-game-studio/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30

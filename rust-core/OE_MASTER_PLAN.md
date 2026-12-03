@@ -531,7 +531,7 @@ artwork, original dragon, ECO, main and existing editor unchanged.
 | Game | Bounded CPU physics scene, read-only inspector; V11 demo slots implemented, CI pending | General project model, editable scene and external resource persistence |
 | Hybrid | Same physics preview, no combined AI runtime | Real game/agent integration with explicit permissions |
 | Profiler | CPU preview times and logical budget | Measured process/GPU telemetry where supported |
-| Assets | V12 batch manager, content-based PNG/GLB decoding and Android SAF bridge committed; CI pending | Verify multi-select, resource persistence, GLB viewport and scene insertion |
+| Assets | V13 batch CI verified; V14 persistent original library and GLB wireframe committed, CI pending | Verify V14, physical SAF, stable project references and scene insertion |
 | Animation / Timeline | V10 timeline and V11 local persistence committed; CI pending | Verify signed upgrade, arbitrary key editing and general project integration |
 | Materials | Inspector swatch only; workspace placeholder | Edit real material, preview and save |
 | Audio | Workspace placeholder | Stage 30 playback/mixer and asset integration |
@@ -727,3 +727,39 @@ OpenXR, ARCore and ARKit are intended integration targets, not a guarantee
 of every headset/phone feature. Prioritize XR foundations once shared
 scene/resource and camera/renderer interfaces are ready; test with mock
 backend before claiming hardware compatibility.
+
+## V13 QA / V14 — persistent asset library and model preview
+
+V13 CI #654 (47140862780) 13 successful jobs, four macOS jobs queued
+at inspection; all 19 Studio tests passed, including 1024 paths and
+valid GLB >5 MiB. Android artifact 15744094429 re-signed locally with
+the pinned permanent certificate. V13 release APK 13394725 bytes,
+SHA256 27eac86b9e1857c207521f6ee3fad68b694dcb38451042b518e04dd76787f569.
+Local v2/v3 cryptographic verification, identical non-signature payload,
+ZIP integrity, AArch64 and 16KiB native library alignment verified.
+Official local apksigner unavailable; actual upgrade and SAF QA pending.
+
+V14 retains V13 import test limits. Successfully decoded PNG and GLB
+original bytes now persist under app-private library/ (desktop user
+config equivalent); copy is synced and renamed from exclusive temporary
+file, with unique sanitized filenames. Failed decode or save is reported;
+partial files excluded. Source paths not used as destinations. Browser
+lists saved assets on opening Assets when idle, with 64 visible rows per
+page (not a count cap). Reopen through the existing background queue,
+without copying a second original; no automatic decoding of entire
+library at startup. Clear imported assets frees session geometry/pixels,
+not saved originals. New tests cover exact-byte persistence, unique names,
+restart scan, ignored partial files and reopening after source deletion.
+GLB selection displays actual sampled triangle edges in rotatable
+orthographic wireframe with yaw/pitch/zoom and drag. Max 3000 preview
+triangles, not a mesh import limit. Sample-based fitting; no filled
+materials, scene insertion or original glTF hierarchy yet. Test checks
+finite projected geometry of imported fixture. Library scan currently
+synchronous when idle, metadata resident; further indexing, paging of
+session results, deduplication, deletion/export, crash recovery, free
+space preflight on persistent copy and project asset references remain
+open. V14 versionCode 14, same package/signing policy, no new dependency,
+original brand and ECO retained. New CI and physical QA pending.
+Next V15: general scene model and stable resource references, insert,
+delete/duplicate objects, save scene with resource IDs. Then inspector
+and materials. XR requirements retained in master plan.

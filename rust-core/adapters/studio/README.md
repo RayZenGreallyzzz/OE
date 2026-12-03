@@ -415,3 +415,47 @@ real scene + animation file roundtrip. Android versionCode 11,
 dependencies or placeholder workspaces. New CI pending. Next verify
 V10/V11 and permanent-key update; then general project/resource model,
 import/export via platform file picker, Assets and editable inspector.
+
+## UI-02.13 — V12 batch resource import, Android multi-select
+
+V10 CI #602 (47096013904) all 17 jobs succeeded; V11 CI #620
+(47098068153) 16 successful, macOS Rust 1.75 cancelled, no failed jobs.
+V11 Linux Studio 16 tests and eight real layout captures (including
+animation) passed; Android and Windows succeeded. V11 debug smoke artifact
+15716266320 downloaded and re-signed locally with the owner's permanent
+key, pin d514e4735518c938244319e6a41897767439a6e1f0c1458f387fcfec21d95a28.
+V11 release APK 13046090 bytes, SHA-256
+0668f7a0bec7cdcf6347bed87f332c67b9aaf0c73382819f9f1fc6b5891ce4e6.
+Local APK v2/v3 cryptographic verification, same certificate, ZIP CRC,
+AArch64 and 16KiB native library alignment, unchanged non-signature
+payload and original icon verified. Official apksigner not available in
+local environment; Android in-place update over V9 still unconfirmed.
+CI signing secrets remain unconfigured; never distribute debug as update.
+
+V12 adds a content-based PNG/GLB registry in optional oe-import adapter;
+actual bounded decoding with a single worker, a 64-record session queue
+(includes successful and failed entries), per-file result, cancellation
+of waiting files, clear resident assets, PNG preview and GLB vertex/index
+geometry retained with triangle count. Desktop batch paths and dropped
+files. Android NativeActivity subclass offers ACTION_OPEN_DOCUMENT with
+EXTRA_ALLOW_MULTIPLE via JNI, user-authorized content URIs only, background
+copy to app-private staging then atomic ready-batch directory. No broad
+storage permission. Cap 64 selected files, 4 MiB per input, 64 MiB
+staged batch, 32 MiB logical import budget, PNG dimensions <=1024,
+GLB <=50000 vertices and <=150000 indices, first primitive of first mesh.
+These are conservative initial A523 limits, not total process memory.
+UI labels EN/RU, provider/copy and decoder diagnostics may be technical
+or bilingual. Files larger than limit and unsupported formats rejected,
+not falsely recognized as imported. Cancel stops waiting decoder jobs,
+not the current decoder or Java provider copy. Staging copies deleted
+after queue drains; originals untouched. A crash can leave temporary
+staging; cleanup/recovery still needs QA. Imported data session-only:
+project references, original-file persistence, actual GLB model viewport
+and scene insertion remain open. V12 adds JNI and existing import adapter
+dependencies only to Studio (core remains dependency-free). Same package,
+versionCode 12, permanent signing policy, approved icon and ECO profile.
+Added registry detection test, queue capacity and real mixed PNG/GLB/error
+batch regression. V12 source committed; build and physical Android SAF
+multi-select/permission/lifecycle QA pending. Next: verify build; implement
+resource persistence, preview and scene insertion, expand formats in
+dependency order, then inspector/material editing. Do not add placeholders.

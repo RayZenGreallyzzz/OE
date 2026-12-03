@@ -91,6 +91,10 @@ impl Language{
             "Library unavailable"=>"Библиотека недоступна","Refresh library"=>"Обновить библиотеку",
             "Scene insertion and project asset references pending."=>"Добавление на сцену и ссылки на ресурсы в проекте — в разработке.",
             "Wireframe preview triangles"=>"Треугольники каркасного превью","Yaw"=>"Поворот","Pitch"=>"Наклон","Zoom"=>"Масштаб просмотра",
+            "Editable scene"=>"Редактируемая сцена","Static objects; no physics simulation in this editor yet."=>"Статические объекты; физика в этом редакторе пока не подключена.",
+            "Add cube"=>"Добавить куб","Duplicate object"=>"Дублировать объект","Delete object"=>"Удалить объект",
+            "Open scene editor"=>"Открыть редактор сцены","Add selected model to scene"=>"Добавить выбранную модель на сцену",
+            "CPU preview up to 60000 triangles; original geometry unchanged."=>"CPU-превью до 60000 треугольников; исходная геометрия не изменяется.",
             _=>en,
         }
     }

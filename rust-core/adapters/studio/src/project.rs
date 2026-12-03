@@ -133,6 +133,16 @@ mod tests{
         fs::write(&path,bytes).unwrap();assert!(load_full(&root,1).is_err());
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]fn v2_png_source_and_transform_roundtrip(){
+        let root=std::env::temp_dir().join(format!("oe-project-sprite-{}",std::process::id()));
+        let _=fs::remove_dir_all(&root);
+        let p=demo();let r=Record{id:1,source:"asset.png".into(),position:[1.,2.,3.],yaw:1.2,scale:[2.,3.,1.]};
+        save_full(&root,1,&p,true,&[r.clone()]).unwrap();
+        assert_eq!(load_full(&root,1).unwrap(),(p,true,vec![r.clone()]));
+        let mut invalid_record=r;invalid_record.source="../asset.png".into();
+        assert!(save_full(&root,1,&p,true,&[invalid_record]).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]fn codec_roundtrip_and_corruption(){
         let p=demo();let mut bytes=p.encode().unwrap();assert_eq!(bytes.len(),SIZE);
         assert_eq!(Project::decode(&bytes).unwrap(),p);

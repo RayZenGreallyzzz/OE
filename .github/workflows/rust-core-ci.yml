@@ -2,7 +2,7 @@ name: OE Rust core CI
 on:
   workflow_dispatch:
   push:
-    branches: [rust-universal-core]
+    branches: [rust-universal-core, feature/inferno-v17-gpu-viewport]
     paths:
       - 'rust-core/**'
       - '.github/workflows/rust-core-ci.yml'
@@ -375,6 +375,12 @@ jobs:
       - run: cargo +stable check --manifest-path adapters/studio/Cargo.toml --all-targets
       - if: matrix.os == 'ubuntu-latest'
         run: cargo +stable test --manifest-path adapters/studio/Cargo.toml
+      - name: Studio GPU viewport integration (software Vulkan)
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo +stable test --manifest-path adapters/studio/Cargo.toml studio_gpu_preview_reuses_and_releases_resources -- --ignored
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: /tmp
       - name: Build Studio desktop
         if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'
         run: cargo +stable build --release --manifest-path adapters/studio/Cargo.toml

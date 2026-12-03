@@ -102,6 +102,8 @@ impl Language{
             "Camera distance"=>"Расстояние камеры",
             "New scene project"=>"Новый проект сцены","New scene project ready"=>"Новый проект сцены создан",
             "Start a new scene? Unsaved changes will be lost."=>"Создать новую сцену? Несохранённые изменения будут потеряны.",
+            "High"=>"Высокое","Ultra"=>"Ультра",
+            "Balanced / 384×216"=>"Баланс / 384×216","High / 640×360"=>"Высокое / 640×360","Ultra / 960×540"=>"Ультра / 960×540",
             _=>en,
         }
     }

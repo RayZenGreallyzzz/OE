@@ -39,6 +39,7 @@ jobs:
       - run: cargo +${{ matrix.rust }} run --example simulation
       - run: cargo +${{ matrix.rust }} run --example physics_smoke
       - run: cargo +${{ matrix.rust }} run --example contact_arena_smoke
+      - run: cargo +${{ matrix.rust }} run --example animation_smoke
       - run: cargo +${{ matrix.rust }} run --example task_runtime_smoke
       - run: cargo +${{ matrix.rust }} run --example learn_xor
       - run: cargo +${{ matrix.rust }} run --example render_scene -- scene.ppm

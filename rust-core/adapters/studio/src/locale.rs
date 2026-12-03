@@ -71,6 +71,14 @@ impl Language{
             "Loop"=>"Повтор","Time"=>"Время","Separate demo clip; physics scene unchanged."=>"Отдельный демо-клип; физическая сцена не меняется.",
             "Edit selected keyframe"=>"Редактировать ключевой кадр","Rotation Z (rad)"=>"Вращение Z (рад)",
             "Linear"=>"Плавная","Step"=>"Пошаговая",
+            "New demo project"=>"Новый демо-проект","Local projects"=>"Локальные проекты","Slot"=>"Слот",
+            "Saved"=>"Сохранён","Empty"=>"Пусто","Save project"=>"Сохранить проект","Load project"=>"Загрузить проект",
+            "Project storage unavailable"=>"Хранилище проектов недоступно","Confirm project action"=>"Подтверждение",
+            "Start a new demo? Unsaved changes will be lost."=>"Создать новый демо-проект? Несохранённые изменения будут потеряны.",
+            "Load saved project? Unsaved changes will be lost."=>"Загрузить проект? Несохранённые изменения будут потеряны.",
+            "Save current scene and animation? Existing slot will be replaced."=>"Сохранить сцену и анимацию? Содержимое слота будет заменено.",
+            "Confirm"=>"Подтвердить","Cancel"=>"Отмена","New demo project ready"=>"Новый демо-проект создан",
+            "Project saved"=>"Проект сохранён","Project loaded"=>"Проект загружен","Project operation failed"=>"Ошибка операции с проектом",
             _=>en,
         }
     }

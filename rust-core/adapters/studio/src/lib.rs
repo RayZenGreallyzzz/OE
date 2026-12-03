@@ -449,6 +449,7 @@ impl Studio{
                             }
                         });
                         if ui.button(lang.text("Open resource manager")).clicked(){self.state.workspace=Workspace::Assets;ctx.request_repaint();}
+                    if ui.button(lang.text("Materials")).clicked(){self.state.workspace=Workspace::Materials;ctx.request_repaint();}
                     }
                     Dock::Console=>{for l in &self.logs{ui.monospace(l);}}
                     Dock::Tasks=>{ui.label(lang.text("No Studio import jobs. Core task runtime available; integration pending."));}
@@ -525,7 +526,7 @@ impl Studio{
                     if ui.button(lang.text("Open resource manager")).clicked(){self.state.workspace=Workspace::Assets;ctx.request_repaint();}
                     if ui.button(lang.text("Return to live physics scene")).clicked(){self.editable=false;self.preview.dirty=true;ctx.request_repaint();}
                 });
-                egui::ScrollArea::vertical().id_source("editable_scene_scroll").show(ui,|ui|self.editor.show(ui,lang,self.preview.profile));
+                egui::ScrollArea::vertical().id_source("editable_scene_scroll").show(ui,|ui|self.editor.show(ui,lang,self.preview.profile,self.imports.library_root()));
             }else if matches!(self.state.workspace,Workspace::Game|Workspace::Hybrid){
                 if self.state.workspace==Workspace::Game&&ui.button(lang.text("Open scene editor")).clicked(){self.editable=true;self.state.pause();ctx.request_repaint();}
                 ui.horizontal_wrapped(|ui|{
@@ -559,6 +560,16 @@ impl Studio{
                         }
                         let png=self.imports.selected_image().is_some();
                         let glb=self.imports.selected_mesh().is_some();
+                        if ui.add_enabled(png&&self.editor.has_selection(),egui::Button::new(lang.text("Assign PNG to selected object"))).clicked(){
+                            let result=match self.imports.selected_image(){
+                                Some((source,image))=>self.editor.assign_texture(source,image),
+                                None=>Err("Select a saved PNG".into()),
+                            };
+                            match result{
+                                Ok(())=>{self.project_notice=None;self.editable=true;self.state.pause();self.state.workspace=Workspace::Game;self.mobile_page=MobilePage::Scene;ctx.request_repaint();}
+                                Err(e)=>{self.project_notice=Some((false,e));}
+                            }
+                        }
                         if ui.add_enabled(png||glb,egui::Button::new(lang.text(if png{"Add PNG sprite to scene"}else{"Add selected model to scene"}))).clicked(){
                             let result=if let Some((source,image))=self.imports.selected_image(){self.editor.add_image(source,image)}
                                 else if let Some((source,mesh))=self.imports.selected_mesh(){self.editor.add(source,Some(mesh))}
@@ -573,6 +584,16 @@ impl Studio{
                     else{ui.label(lang.text("Select an imported PNG or GLB below."));}
                     if let Some((false,msg))=&self.project_notice{ui.colored_label(RED,msg);}
                     self.imports.show(ui,lang);
+                });
+            }else if self.state.workspace==Workspace::Materials{
+                egui::ScrollArea::vertical().id_source("material_workspace").show(ui,|ui|{
+                    ui.horizontal_wrapped(|ui|{
+                        if ui.button(lang.text("Open scene editor")).clicked(){
+                            self.editable=true;self.state.pause();self.state.workspace=Workspace::Game;self.mobile_page=MobilePage::Scene;ctx.request_repaint();
+                        }
+                        if ui.button(lang.text("Open resource manager")).clicked(){self.state.workspace=Workspace::Assets;ctx.request_repaint();}
+                    });
+                    self.editor.material_controls(ui,lang,self.imports.library_root());
                 });
             }else if self.state.workspace==Workspace::Animation{
                 let focused=ctx.input(|i|i.focused)||self.smoke;

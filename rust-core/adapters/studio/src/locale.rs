@@ -86,6 +86,11 @@ impl Language{
             "Importing"=>"Импорт","Session assets only; project references and model viewport pending."=>"Ресурсы текущего сеанса; сохранение в проекте и просмотр модели в разработке.",
             "Open resource manager"=>"Открыть менеджер ресурсов",
             "Cancelled waiting files"=>"Отменено ожидающих файлов",
+            "Saved asset library"=>"Сохранённая библиотека ресурсов",
+            "Original files persist between launches. Open only needed assets."=>"Оригиналы сохраняются между запусками. Открывайте только нужные ресурсы.",
+            "Library unavailable"=>"Библиотека недоступна","Refresh library"=>"Обновить библиотеку",
+            "Scene insertion and project asset references pending."=>"Добавление на сцену и ссылки на ресурсы в проекте — в разработке.",
+            "Wireframe preview triangles"=>"Треугольники каркасного превью","Yaw"=>"Поворот","Pitch"=>"Наклон","Zoom"=>"Масштаб просмотра",
             _=>en,
         }
     }

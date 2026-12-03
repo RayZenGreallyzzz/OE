@@ -101,10 +101,10 @@ struct ShadowVertex {
 }
 @vertex
 fn vs_shadow(@location(0) position:vec3<f32>, @location(1) uv:vec2<f32>) -> ShadowVertex {
-    var out:ShadowVertex;
-    out.position=params.light_mvp*vec4<f32>(position,1.0);
-    out.uv=uv;
-    return out;
+    var result:ShadowVertex;
+    result.position=params.light_mvp*vec4<f32>(position,1.0);
+    result.uv=uv;
+    return result;
 }
 @fragment
 fn fs_shadow(input:ShadowVertex) {

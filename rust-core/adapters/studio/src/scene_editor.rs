@@ -9,10 +9,26 @@ use oe_gpu::graphics::RenderLimits;
 
 pub const MAX_OBJECTS:usize=4096; // runtime ECS slot capacity, not import count
 const PREVIEW_TRIANGLES:usize=60_000;
-const MATERIAL:MaterialId=MaterialId(1);
+#[derive(Debug,Clone,Default,PartialEq,Eq)]
+pub struct MaterialSpec{
+    // None restores the source-dependent default.
+    pub tint:Option<[u8;4]>,
+    pub texture:Option<String>,
+}
+impl MaterialSpec{
+    pub fn valid(&self)->bool{
+        self.texture.as_deref().map_or(true,|s|valid_source(s)&&s.ends_with(".png"))
+    }
+    fn color(&self,source:&str)->[u8;4]{
+        self.tint.unwrap_or(if source.ends_with(".png"){[255;4]}else{[230,154,76,255]})
+    }
+    fn texture_source<'a>(&'a self,source:&'a str)->Option<&'a str>{
+        self.texture.as_deref().or_else(||source.ends_with(".png").then_some(source))
+    }
+}
 #[derive(Debug,Clone,PartialEq)]
 pub struct Record{
-    pub id:u64,pub source:String,pub position:[f32;3],pub yaw:f32,pub scale:[f32;3],
+    pub id:u64,pub source:String,pub position:[f32;3],pub yaw:f32,pub scale:[f32;3],pub material:MaterialSpec,
 }
 pub fn valid_source(s:&str)->bool{
     s=="cube"||(!s.is_empty()&&s.len()<=240&&(s.ends_with(".glb")||s.ends_with(".png"))&&
@@ -21,7 +37,7 @@ pub fn valid_source(s:&str)->bool{
 }
 impl Record{
     pub fn valid(&self)->bool{
-        self.id>0&&self.id<u64::MAX&&valid_source(&self.source)&&
+        self.id>0&&self.id<u64::MAX&&valid_source(&self.source)&&self.material.valid()&&
         self.position.iter().all(|x|x.is_finite()&&x.abs()<=10000.)&&
         self.yaw.is_finite()&&self.yaw.abs()<=std::f32::consts::TAU&&
         self.scale.iter().all(|x|x.is_finite()&&(0.0001..=1000.).contains(x))
@@ -34,17 +50,16 @@ impl Record{
 }
 struct Object{record:Record,entity:Entity}
 pub struct SceneEditor{
-    world:World,assets:Assets,budget:Budget,objects:Vec<Object>,meshes:BTreeMap<String,MeshId>,
-    next_id:u64,next_mesh:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
+    world:World,assets:Assets,budget:Budget,objects:Vec<Object>,meshes:BTreeMap<String,MeshId>,textures:BTreeMap<String,TextureId>,
+    next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
     draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,
     gpu:Option<GpuPreview>,lit:bool,ambient:f32,backend_notice:String,
 }
 impl SceneEditor{
     pub fn new(budget:Budget)->Self{
-        let mut assets=Assets::new(budget.clone(),MAX_OBJECTS*3+1);
-        assets.add_material(MATERIAL,Material{color:[230,154,76,255],texture:None}).expect("default material");
-        Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),
-            next_id:1,next_mesh:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,
+        let assets=Assets::new(budget.clone(),MAX_OBJECTS*3+1);
+        Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
+            next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,
             gpu:None,lit:true,ambient:0.25,backend_notice:String::new()}
     }
     pub fn records(&self)->Vec<Record>{self.objects.iter().map(|o|o.record.clone()).collect()}
@@ -54,7 +69,6 @@ impl SceneEditor{
         let next=self.next_mesh.checked_add(1).ok_or("Mesh ID exhausted")?;
         if source.ends_with(".png"){
             let image=image.ok_or("Missing imported image")?;
-            let texture=TextureId(id.0);let material=MaterialId(next);
             let (mut v,i)=quad();
             let longest=image.width().max(image.height()) as f32;
             for vert in &mut v{
@@ -62,12 +76,6 @@ impl SceneEditor{
                 vert.position.y*=image.height() as f32/longest;
             }
             self.assets.add_mesh(id,&v,&i).map_err(|e|format!("{e:?}"))?;
-            if let Err(e)=self.assets.add_texture(texture,image.width(),image.height(),image.rgba()){
-                self.assets.remove_mesh(id);return Err(format!("{e:?}"));
-            }
-            if let Err(e)=self.assets.add_material(material,Material{color:[255;4],texture:Some(texture)}){
-                let _=self.assets.remove_texture(texture);self.assets.remove_mesh(id);return Err(format!("{e:?}"));
-            }
         }else{
             let (v,i)=cube();
             let (vertices,indices):(&[Vertex],&[u32])=if source=="cube"{(&v,&i)}
@@ -77,48 +85,71 @@ impl SceneEditor{
         self.next_mesh=next;self.meshes.insert(source.to_owned(),id);
         if let Some(gpu)=&mut self.gpu{gpu.invalidate_assets();}Ok(id)
     }
-    fn insert(&mut self,record:Record,mesh:Option<&ImportedMesh>,image:Option<&oe_import::ImportedImage>)->Result<(),String>{
+    fn ensure_texture(&mut self,source:&str,image:Option<&oe_import::ImportedImage>)->Result<TextureId,String>{
+        if let Some(&id)=self.textures.get(source){return Ok(id);}
+        let image=image.ok_or("Missing material texture")?;
+        let id=TextureId(self.next_texture);
+        let next=self.next_texture.checked_add(1).ok_or("Texture ID exhausted")?;
+        self.assets.add_texture(id,image.width(),image.height(),image.rgba()).map_err(|e|format!("{e:?}"))?;
+        self.textures.insert(source.to_owned(),id);self.next_texture=next;Ok(id)
+    }
+    fn collect_unused(&mut self){
+        self.meshes.retain(|source,id|{
+            if self.objects.iter().any(|o|&o.record.source==source){true}
+            else{self.assets.remove_mesh(*id);false}
+        });
+        self.textures.retain(|_,id|matches!(self.assets.remove_texture(*id),Err(oe_core::assets::AssetError::InUse)));
+    }
+    fn invalidate_assets(&mut self){
+        if let Some(gpu)=&mut self.gpu{gpu.invalidate_assets();}
+        self.dirty=true;
+    }
+    fn insert(&mut self,record:Record,mesh:Option<&ImportedMesh>,image:Option<&oe_import::ImportedImage>,override_image:Option<&oe_import::ImportedImage>)->Result<(),String>{
         if !record.valid()||self.objects.iter().any(|o|o.record.id==record.id)||self.objects.len()>=MAX_OBJECTS{
             return Err("Invalid object or scene capacity reached".into());
         }
         self.objects.try_reserve(1).map_err(|e|e.to_string())?;
-        let mesh_id=self.ensure_mesh(&record.source,mesh,image)?;
-        let material=if record.source.ends_with(".png"){MaterialId(mesh_id.0+1)}else{MATERIAL};
-        let entity=self.world.spawn().map_err(|e|format!("{e:?}"))?;
-        if let Err(e)=self.world.insert(entity,record.transform()).and_then(|_|self.world.insert(entity,Renderable{mesh:mesh_id,material,visible:true})){
-            let _=self.world.despawn(entity);return Err(format!("{e:?}"));
-        }
+        let result=(||{
+            let mesh_id=self.ensure_mesh(&record.source,mesh,image)?;
+            let texture=match record.material.texture_source(&record.source){
+                Some(source)=>Some(self.ensure_texture(source,if source==record.source{image}else{override_image})?),
+                None=>None,
+            };
+            let material=MaterialId(record.id);
+            self.assets.add_material(material,Material{color:record.material.color(&record.source),texture})
+                .map_err(|e|format!("{e:?}"))?;
+            let entity=match self.world.spawn(){
+                Ok(e)=>e,Err(e)=>{self.assets.remove_material(material);return Err(format!("{e:?}"));}
+            };
+            if let Err(e)=self.world.insert(entity,record.transform()).and_then(|_|self.world.insert(entity,Renderable{mesh:mesh_id,material,visible:true})){
+                let _=self.world.despawn(entity);self.assets.remove_material(material);return Err(format!("{e:?}"));
+            }
+            Ok(entity)
+        })();
+        let entity=match result{Ok(e)=>e,Err(e)=>{self.collect_unused();return Err(e);}};
         self.next_id=self.next_id.max(record.id+1);self.selected=Some(record.id);
-        self.objects.push(Object{record,entity});self.dirty=true;Ok(())
+        self.objects.push(Object{record,entity});self.invalidate_assets();Ok(())
     }
     pub fn add(&mut self,source:&str,mesh:Option<&ImportedMesh>)->Result<(),String>{
-        let record=Record{id:self.next_id,source:source.to_owned(),position:[0.,1.,0.],yaw:0.,scale:[1.;3]};
-        self.insert(record,mesh,None)
+        let record=Record{id:self.next_id,source:source.to_owned(),position:[0.,1.,0.],yaw:0.,scale:[1.;3],material:MaterialSpec::default()};
+        self.insert(record,mesh,None,None)
     }
     pub fn add_image(&mut self,source:&str,image:&oe_import::ImportedImage)->Result<(),String>{
         if !source.ends_with(".png"){return Err("Expected PNG source".into());}
-        let record=Record{id:self.next_id,source:source.to_owned(),position:[0.,1.,0.],yaw:0.,scale:[1.;3]};
-        self.insert(Record{scale:[3.;3],..record},None,Some(image))
+        let record=Record{id:self.next_id,source:source.to_owned(),position:[0.,1.,0.],yaw:0.,scale:[1.;3],material:MaterialSpec::default()};
+        self.insert(Record{scale:[3.;3],..record},None,Some(image),None)
     }
     fn duplicate(&mut self)->Result<(),String>{
         let mut record=self.objects.iter().find(|o|Some(o.record.id)==self.selected).ok_or("Select an object")?.record.clone();
         record.id=self.next_id;record.position[0]=(record.position[0]+0.5).min(10000.);
-        self.insert(record,None,None)
+        self.insert(record,None,None,None)
     }
     fn remove(&mut self)->Result<(),String>{
         let index=self.objects.iter().position(|o|Some(o.record.id)==self.selected).ok_or("Select an object")?;
         self.world.despawn(self.objects[index].entity).map_err(|e|format!("{e:?}"))?;
         let o=self.objects.remove(index);
-        if !self.objects.iter().any(|x|x.record.source==o.record.source){
-            if let Some(id)=self.meshes.remove(&o.record.source){
-                self.assets.remove_mesh(id);
-                if let Some(gpu)=&mut self.gpu{gpu.invalidate_assets();}
-                if o.record.source.ends_with(".png"){
-                    self.assets.remove_material(MaterialId(id.0+1));let _=self.assets.remove_texture(TextureId(id.0));
-                }
-            }
-        }
-        self.selected=None;self.dirty=true;Ok(())
+        self.assets.remove_material(MaterialId(o.record.id));
+        self.collect_unused();self.selected=None;self.invalidate_assets();Ok(())
     }
     pub fn restore(records:&[Record],root:Option<&Path>,budget:Budget)->Result<Self,String>{
         if records.len()>MAX_OBJECTS{return Err("Scene capacity reached".into());}
@@ -131,9 +162,72 @@ impl SceneEditor{
                 if r.source.ends_with(".png"){image=Some(crate::imports::load_image(&path,&budget)?);}
                 else{mesh=Some(crate::imports::load_mesh(&path,&budget)?);}
             }
-            out.insert(r.clone(),mesh.as_ref(),image.as_ref())?;
+            let mut extra=None;
+            if let Some(source)=r.material.texture_source(&r.source){
+                if !out.textures.contains_key(source){
+                    let path=root.ok_or("Library unavailable")?.join(source);
+                    if source==r.source{
+                        if image.is_none(){image=Some(crate::imports::load_image(&path,&budget)?);}
+                    }else{extra=Some(crate::imports::load_image(&path,&budget)?);}
+                }
+            }
+            out.insert(r.clone(),mesh.as_ref(),image.as_ref(),extra.as_ref())?;
         }
         out.selected=None;Ok(out)
+    }
+    pub fn has_selection(&self)->bool{self.selected.is_some()}
+    fn apply_material(&mut self,spec:MaterialSpec,image:Option<&oe_import::ImportedImage>)->Result<(),String>{
+        if !spec.valid(){return Err("Invalid material".into());}
+        let index=self.objects.iter().position(|o|Some(o.record.id)==self.selected).ok_or("Select an object")?;
+        let id=self.objects[index].record.id;
+        let source=self.objects[index].record.source.clone();
+        let texture=match spec.texture_source(&source){
+            Some(name)=>Some(self.ensure_texture(name,image)?),
+            None=>None,
+        };
+        if let Err(e)=self.assets.replace_material(MaterialId(id),Material{color:spec.color(&source),texture}){
+            self.collect_unused();return Err(format!("{e:?}"));
+        }
+        self.objects[index].record.material=spec;
+        self.collect_unused();self.invalidate_assets();Ok(())
+    }
+    pub fn assign_texture(&mut self,source:&str,image:&oe_import::ImportedImage)->Result<(),String>{
+        let mut spec=self.objects.iter().find(|o|Some(o.record.id)==self.selected)
+            .ok_or("Select an object")?.record.material.clone();
+        spec.texture=Some(source.to_owned());
+        self.apply_material(spec,Some(image))
+    }
+    pub fn material_controls(&mut self,ui:&mut egui::Ui,lang:Language,root:Option<&Path>){
+        ui.heading(lang.text("Object material"));
+        let Some(record)=self.objects.iter().find(|o|Some(o.record.id)==self.selected).map(|o|o.record.clone())else{
+            ui.label(lang.text("Select an object"));return;
+        };
+        ui.label(format!("#{} {}",record.id,record.source));
+        let mut color=record.material.color(&record.source);
+        ui.horizontal_wrapped(|ui|{
+            ui.label(lang.text("Base color / alpha"));
+            if ui.color_edit_button_srgba_unmultiplied(&mut color).changed(){
+                let mut spec=record.material.clone();spec.tint=Some(color);
+                self.notice=self.apply_material(spec,None).err().unwrap_or_default();
+            }
+        });
+        ui.label(format!("{}: {}",lang.text("Texture"),record.material.texture_source(&record.source).unwrap_or("—")));
+        ui.label(lang.text("Choose a saved PNG in Assets and assign it to the selected object."));
+        if ui.button(lang.text("Reset material")).clicked(){
+            let spec=MaterialSpec::default();
+            let result=(||{
+                let mut image=None;
+                if record.source.ends_with(".png")&&!self.textures.contains_key(&record.source){
+                    let path=root.ok_or("Library unavailable")?.join(&record.source);
+                    image=Some(crate::imports::load_image(&path,&self.budget)?);
+                }
+                self.apply_material(spec,image.as_ref())
+            })();
+            self.notice=result.err().unwrap_or_default();
+        }
+        ui.label(lang.text("Alpha cutout only; PBR and smooth transparency pending."));
+        if self.dirty{ui.ctx().request_repaint();}
+        if !self.notice.is_empty(){ui.colored_label(Color32::LIGHT_RED,&self.notice);}
     }
     #[cfg(test)]
     pub(crate) fn test_frame(&mut self)->Frame{
@@ -144,7 +238,7 @@ impl SceneEditor{
         frame.draw_cutout(&self.assets,&self.draws,camera.view_projection(),PREVIEW_TRIANGLES).unwrap();
         frame
     }
-    fn render(&mut self,ctx:&egui::Context,profile:crate::state::Profile)->Result<(),String>{
+    pub(crate) fn render(&mut self,ctx:&egui::Context,profile:crate::state::Profile)->Result<(),String>{
         let (w,h)=profile.dimensions();
         if self.texture.as_ref().map(|t|t.size())!=Some([w as usize,h as usize]){self.dirty=true;}
         if !self.dirty{return Ok(());}
@@ -178,7 +272,7 @@ impl SceneEditor{
         }
         Ok(())
     }
-    pub fn show(&mut self,ui:&mut egui::Ui,lang:Language,profile:crate::state::Profile){
+    pub fn show(&mut self,ui:&mut egui::Ui,lang:Language,profile:crate::state::Profile,root:Option<&Path>){
         ui.heading(lang.text("Editable scene"));
         ui.label(lang.text("Static objects and PNG sprites; no physics simulation in this editor yet."));
         ui.horizontal_wrapped(|ui|{
@@ -235,6 +329,7 @@ impl SceneEditor{
                 if let Some(t)=self.world.get_mut::<Transform>(o.entity){*t=r.transform();o.record=r;self.dirty=true;}
             }
         }
+        self.material_controls(ui,lang,root);
         // Request one new frame after editing properties below the viewport.
         if self.dirty{ui.ctx().request_repaint();}
         if !self.notice.is_empty(){ui.colored_label(Color32::LIGHT_RED,&self.notice);}

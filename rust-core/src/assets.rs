@@ -66,6 +66,12 @@ impl Assets{
         if material.texture.is_some_and(|t|!self.textures.contains_key(&t)){return Err(AssetError::Invalid);}
         self.materials.insert(id,material);Ok(())
     }
+    /// Replace only an existing material, validating texture references before mutation.
+    pub fn replace_material(&mut self,id:MaterialId,material:Material)->Result<Material,AssetError>{
+        if material.texture.is_some_and(|t|!self.textures.contains_key(&t)){return Err(AssetError::Invalid);}
+        let old=self.materials.get_mut(&id).ok_or(AssetError::Invalid)?;
+        Ok(std::mem::replace(old,material))
+    }
     pub fn mesh(&self,id:MeshId)->Option<&Mesh>{self.meshes.get(&id)}
     pub fn texture(&self,id:TextureId)->Option<&Texture>{self.textures.get(&id)}
     pub fn material(&self,id:MaterialId)->Option<&Material>{self.materials.get(&id)}

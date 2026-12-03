@@ -9,7 +9,8 @@ use crate::locale::Language;
 const MEMORY:usize=256*1024*1024;
 enum Asset{Image(ImportedImage),Mesh(ImportedMesh)}
 struct Entry{name:String,result:Result<Asset,String>}
-fn read_asset(path:&Path,budget:&Budget)->Result<Asset,String>{
+fn read_asset(path:&Path,budget:&Budget)->Result<Asset,String>{read_asset_store(path,budget,None)}
+fn read_asset_store(path:&Path,budget:&Budget,library:Option<&Path>)->Result<Asset,String>{
     let meta=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
     if !meta.is_file(){return Err("Not a regular file".into());}
     let size=usize::try_from(meta.len()).map_err(|_|"File exceeds address space")?;
@@ -20,25 +21,33 @@ fn read_asset(path:&Path,budget:&Budget)->Result<Asset,String>{
     file.read_exact(&mut b).map_err(|e|e.to_string())?;
     let mut extra=[0;1];
     if file.read(&mut extra).map_err(|e|e.to_string())?!=0{return Err("File changed during read".into());}
-    match registry::detect(&b){
+    let format=registry::detect(&b);
+    let asset=match format{
         Format::Png=>decode_png(&b,PngLimits{max_input_bytes:size,max_dimension:16384,max_pixels:budget.available()/8,decoder_bytes:16*1024*1024},budget)
             .map(Asset::Image).map_err(|e|format!("{e:?}")),
         Format::Glb=>decode_glb(&b,0,0,GlbLimits{max_input_bytes:size,max_json_bytes:16*1024*1024,max_vertices:budget.available()/std::mem::size_of::<oe_core::assets::Vertex>(),max_indices:budget.available()/4,json_allowance:32*1024*1024},budget)
             .map(Asset::Mesh).map_err(|e|format!("{e:?}")),
         Format::Unknown=>Err("Unsupported format (PNG / restricted GLB only)".into()),
+    }?;
+    if let Some(root)=library{
+        let extension=match format{Format::Png=>"png",Format::Glb=>"glb",Format::Unknown=>unreachable!()};
+        let name=path.file_name().unwrap_or_default().to_string_lossy();
+        crate::library::store(root,&name,extension,&b).map_err(|e|format!("Library save failed: {e}"))?;
     }
+    Ok(asset)
 }
 pub struct Imports{
-    budget:Budget,queue:VecDeque<PathBuf>,worker:Option<(String,mpsc::Receiver<Result<Asset,String>>)>,
+    budget:Budget,queue:VecDeque<(PathBuf,bool)>,worker:Option<(String,mpsc::Receiver<Result<Asset,String>>)>,
     entries:Vec<Entry>,selected:Option<usize>,texture:Option<TextureHandle>,
     input:String,notice:String,owned_batch:Option<PathBuf>,inbox:Option<PathBuf>,
+    library:Option<PathBuf>,library_files:Vec<PathBuf>,library_dirty:bool,page:usize,
 }
 impl Imports{
-    pub fn new(inbox:Option<PathBuf>)->Self{Self{budget:Budget::new(MEMORY),queue:VecDeque::new(),worker:None,entries:Vec::new(),selected:None,texture:None,input:String::new(),notice:String::new(),owned_batch:None,inbox}}
+    pub fn new(inbox:Option<PathBuf>)->Self{let library=inbox.as_ref().and_then(|p|p.parent()).map(|p|p.join("library"));Self{budget:Budget::new(MEMORY),queue:VecDeque::new(),worker:None,entries:Vec::new(),selected:None,texture:None,input:String::new(),notice:String::new(),owned_batch:None,inbox,library,library_files:Vec::new(),library_dirty:true,page:0}}
     pub fn enqueue(&mut self,paths:impl IntoIterator<Item=PathBuf>){
         for p in paths{
             if self.queue.try_reserve(1).is_err(){self.notice="Queue allocation failed".into();break;}
-            self.queue.push_back(p);
+            self.queue.push_back((p,true));
         }
     }
     fn idle(&self)->bool{self.worker.is_none()&&self.queue.is_empty()}
@@ -46,7 +55,7 @@ impl Imports{
         if let Some((name,rx))=&self.worker{
             let done=match rx.try_recv(){Ok(r)=>Some(r),Err(mpsc::TryRecvError::Empty)=>None,
                 Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Import worker stopped".into()))};
-            if let Some(result)=done{self.entries.push(Entry{name:name.clone(),result});self.worker=None;}
+            if let Some(result)=done{self.library_dirty=true;self.entries.push(Entry{name:name.clone(),result});self.worker=None;}
         }
         if self.idle(){
             if let Some(batch)=self.owned_batch.take(){
@@ -70,13 +79,20 @@ impl Imports{
             }
         }
         if self.worker.is_none(){
-            if let Some(path)=self.queue.pop_front(){
+            if let Some((path,persist))=self.queue.pop_front(){
                 let name=path.file_name().unwrap_or_default().to_string_lossy().chars().take(200).collect::<String>();
                 let budget=self.budget.clone();let (tx,rx)=mpsc::sync_channel(1);
-                match thread::Builder::new().name("oe-asset-import".into()).spawn(move||{let _=tx.send(read_asset(&path,&budget));}){
+                let library=if persist{self.library.clone()}else{None};
+                match thread::Builder::new().name("oe-asset-import".into()).spawn(move||{let _=tx.send(read_asset_store(&path,&budget,library.as_deref()));}){
                     Ok(_)=>self.worker=Some((name,rx)),
                     Err(e)=>self.entries.push(Entry{name,result:Err(e.to_string())}),
                 }
+            }
+        }
+        if visible&&self.idle()&&self.library_dirty{
+            self.library_dirty=false;
+            if let Some(root)=&self.library{
+                match crate::library::scan(root){Ok(files)=>self.library_files=files,Err(e)=>self.notice=e.to_string()}
             }
         }
         if !self.idle()||self.owned_batch.is_some(){ctx.request_repaint_after(Duration::from_millis(100));}
@@ -135,7 +151,27 @@ impl Imports{
             let s=t.size_vec2();let factor=(ui.available_width().min(320.)/s.x).min(260./s.y).min(1.);
             ui.add(egui::Image::new((t.id(),s*factor)));
         }
-        ui.colored_label(Color32::GRAY,lang.text("Session assets only; project references and model viewport pending."));
+        ui.separator();
+        ui.heading(lang.text("Saved asset library"));
+        ui.label(lang.text("Original files persist between launches. Open only needed assets."));
+        if self.library.is_none(){ui.colored_label(Color32::GRAY,lang.text("Library unavailable"));}
+        let count=self.library_files.len();
+        ui.horizontal_wrapped(|ui|{
+            ui.label(format!("{}: {count}",lang.text("Saved")));
+            if ui.button(lang.text("Refresh library")).clicked(){self.library_dirty=true;ui.ctx().request_repaint();}
+            if ui.add_enabled(self.page>0,egui::Button::new("<")).clicked(){self.page-=1;}
+            if ui.add_enabled((self.page+1).saturating_mul(64)<count,egui::Button::new(">")).clicked(){self.page+=1;}
+        });
+        self.page=self.page.min(count.saturating_sub(1)/64);
+        let mut open=None;
+        for p in self.library_files.iter().skip(self.page*64).take(64){
+            if ui.button(p.file_name().unwrap_or_default().to_string_lossy()).clicked(){open=Some(p.clone());}
+        }
+        if let Some(p)=open{
+            if self.queue.try_reserve(1).is_ok(){self.queue.push_back((p,false));}
+            else{self.notice="Queue allocation failed".into();}
+        }
+        ui.colored_label(Color32::GRAY,lang.text("Scene insertion and project asset references pending."));
     }
 }
 #[cfg(test)]
@@ -163,6 +199,19 @@ mod tests{
         assert!(q.idle());assert_eq!(q.entries.len(),4);assert!(q.entries[0].result.is_ok());assert!(q.entries[1].result.is_err());
         assert!(matches!(&q.entries[2].result,Ok(Asset::Mesh(m)) if m.indices()==[0,1,2]));assert!(q.entries[3].result.is_ok());
         assert_eq!(q.budget.used(),8+3*std::mem::size_of::<oe_core::assets::Vertex>()+12);q.entries.clear();assert_eq!(q.budget.used(),0);fs::remove_dir_all(root).unwrap();
+    }
+    #[test]fn validated_original_persists_and_reopens(){
+        let root=std::env::temp_dir().join(format!("oe-import-library-{}",std::process::id()));
+        let _=fs::remove_dir_all(&root);fs::create_dir_all(&root).unwrap();
+        let input=root.join("image.bin");let lib=root.join("library");
+        fs::write(&input,PNG).unwrap();let b=Budget::new(MEMORY);
+        drop(read_asset_store(&input,&b,Some(&lib)).unwrap());
+        fs::remove_file(&input).unwrap();
+        let files=crate::library::scan(&lib).unwrap();assert_eq!(files.len(),1);
+        assert_eq!(fs::read(&files[0]).unwrap(),PNG);
+        drop(read_asset(&files[0],&b).unwrap());
+        assert_eq!(crate::library::scan(&lib).unwrap().len(),1);
+        assert_eq!(b.used(),0);fs::remove_dir_all(root).unwrap();
     }
     #[test]fn queue_accepts_more_than_previous_limit(){
         let mut q=Imports::new(None);q.enqueue((0..1024).map(|i|PathBuf::from(format!("{i}.png"))));assert_eq!(q.queue.len(),1024);

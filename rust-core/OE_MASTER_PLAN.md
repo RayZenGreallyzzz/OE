@@ -532,7 +532,7 @@ artwork, original dragon, ECO, main and existing editor unchanged.
 | Hybrid | Same physics preview, no combined AI runtime | Real game/agent integration with explicit permissions |
 | Profiler | CPU preview times and logical budget | Measured process/GPU telemetry where supported |
 | Assets | Resident mesh/material previews in dock/mobile; central workspace placeholder | Registry, file picker, bounded background PNG/GLB import, visible errors |
-| Animation / Timeline | Core local TRS clips verified on Linux; UI placeholder | Separate non-physics preview, playback, seek/scrub, loop, real keyframes |
+| Animation / Timeline | V10 integration committed: independent demo playback and five editable keys; CI pending | Verify V10 and upgrade, then project persistence and arbitrary key editing |
 | Materials | Inspector swatch only; workspace placeholder | Edit real material, preview and save |
 | Audio | Workspace placeholder | Stage 30 playback/mixer and asset integration |
 | AI | Placeholder; backend not connected | Safe model registry, real local backend, permissions/tools |
@@ -544,3 +544,30 @@ then project/assets/inspector/material workflow, Stage 30 audio, Stage 31
 navigation, and AI/code/nodes/hybrid integration as dependencies permit.
 Core and editor work proceed in dependency order; do not mark placeholder
 tabs complete merely because they display a panel.
+
+## Stage 29.2 — INFERNO V10 animation workspace
+
+Owner reports installing the permanently signed V9 APK. Treat this as
+installation feedback, not a measured upgrade test. Preserve package
+game.oe.studio, versionCode 10, pinned signing certificate and private
+key custody. No debug APK is an upgrade. V10 must be built and signed
+with the same key before device upgrade verification.
+
+Reused the existing dedicated timeline module rather than duplicating it.
+Integrated the Animation workspace with its own core Clip/Player cursor,
+Play/Pause/Stop transport, looping and scrubbing. Five fixed-time demo
+keys are selectable and editable in translation XYZ, scale XYZ and
+rotation Z; linear/step interpolation selectable. Rebuilding a clip is
+transactional and budgeted; failed edits retain the previous clip.
+Animation preview reuses the CPU raster buffer and existing mesh assets
+but has a separate texture, and never modifies physics transforms.
+Physics simulation is suspended in the animation workspace. Full central
+workspace with scroll on phones/tablets; the bottom Timeline dock opens
+it. Both languages, existing dragon, ECO profile and original editor
+retained. No new placeholder tab. New test checks key edits, budget
+rollback and release, existing timeline test checks playback boundaries.
+Added Russian 1280x800 animation smoke capture and asserted real renders.
+V10 0.1-inferno-animation source committed; CI/device QA not yet confirmed.
+Fixed-time demo keys only; no arbitrary key insertion/deletion, project
+persistence, skeletal animation or imported clips. Next: verify CI and
+signed update over V9, then project save/load and assets as planned.

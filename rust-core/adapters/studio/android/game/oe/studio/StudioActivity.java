@@ -15,8 +15,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Only a document-picker bridge; engine/UI remain native Rust. */
 public final class StudioActivity extends NativeActivity {
-    private static final int PICK = 4810, MAX_FILES = 64, MAX_FILE = 4 * 1024 * 1024;
-    private static final long MAX_BATCH = 64L * 1024 * 1024;
+    private static final int PICK = 4810;
+    // Avoid filling the device storage, rather than imposing a file/batch cap.
+    private static final long FREE_RESERVE = 128L * 1024 * 1024;
     private final AtomicBoolean busy = new AtomicBoolean(false);
 
     public void pickAssets() {
@@ -48,7 +49,7 @@ public final class StudioActivity extends NativeActivity {
         ClipData clips = data.getClipData();
         int selected = clips != null ? clips.getItemCount() : (data.getData() != null ? 1 : 0);
         if (clips != null) {
-            for (int i = 0; i < Math.min(selected, MAX_FILES); i++) {
+            for (int i = 0; i < selected; i++) {
                 Uri uri = clips.getItemAt(i).getUri();
                 if (uri != null) uris.add(uri);
             }
@@ -72,7 +73,6 @@ public final class StudioActivity extends NativeActivity {
         File tmp = new File(root, "staging-" + UUID.randomUUID());
         File ready = new File(root, "ready-batch");
         int copied = 0;
-        long total = 0;
         StringBuilder errors = new StringBuilder();
         try {
             if (!tmp.mkdirs() || ready.exists()) throw new IOException("Queue unavailable");
@@ -81,7 +81,6 @@ public final class StudioActivity extends NativeActivity {
                 Uri uri = uris.get(i);
                 String name = displayName(uri, i + 1);
                 File out = new File(tmp, name);
-                long count = 0;
                 try {
                     if (!"content".equals(uri.getScheme())) throw new IOException("Unsupported URI");
                     try (InputStream in = getContentResolver().openInputStream(uri);
@@ -90,15 +89,14 @@ public final class StudioActivity extends NativeActivity {
                         int n;
                         while ((n = in.read(buffer)) != -1) {
                             if (n == 0) throw new IOException("Provider returned no data");
-                            count += n;
-                            if (count > MAX_FILE || total + count > MAX_BATCH) throw new IOException("Size limit");
+                            if (root.getUsableSpace() < FREE_RESERVE + n) throw new IOException("Low storage space");
                             file.write(buffer, 0, n);
                         }
                     }
-                    total += count; copied++;
+                    copied++;
                 } catch (IOException | RuntimeException e) {
                     out.delete();
-                    if (errors.length() < 3000) errors.append(name).append(": copy failed / ошибка копирования\n");
+                    if (errors.length() < 3000) errors.append(name).append(": ").append(e.getMessage()).append(" / ошибка копирования\n");
                 }
             }
             String report = "Selected / Выбрано: " + selected + ", queued / в очереди: " + copied

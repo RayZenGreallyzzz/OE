@@ -4,7 +4,8 @@ use eframe::egui::{self,Color32,TextureHandle,TextureOptions,Vec2};
 use oe_core::{assets::{Assets,Material,Vertex,TextureId,cube,quad},budget::Budget,ecs::{Entity,World},
     math::{Quat,Transform,Vec3},render::{self,Draw,MeshId,MaterialId,Renderable},camera::Camera,software::Frame};
 use oe_import::glb::ImportedMesh;
-use crate::locale::Language;
+use crate::{locale::Language,gpu_preview::GpuPreview};
+use oe_gpu::graphics::RenderLimits;
 
 pub const MAX_OBJECTS:usize=4096; // runtime ECS slot capacity, not import count
 const PREVIEW_TRIANGLES:usize=60_000;
@@ -35,14 +36,16 @@ struct Object{record:Record,entity:Entity}
 pub struct SceneEditor{
     world:World,assets:Assets,budget:Budget,objects:Vec<Object>,meshes:BTreeMap<String,MeshId>,
     next_id:u64,next_mesh:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
-    draws:Vec<Draw>,camera_distance:f32,
+    draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,
+    gpu:Option<GpuPreview>,lit:bool,ambient:f32,backend_notice:String,
 }
 impl SceneEditor{
     pub fn new(budget:Budget)->Self{
         let mut assets=Assets::new(budget.clone(),MAX_OBJECTS*3+1);
         assets.add_material(MATERIAL,Material{color:[230,154,76,255],texture:None}).expect("default material");
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),
-            next_id:1,next_mesh:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.}
+            next_id:1,next_mesh:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,
+            gpu:None,lit:true,ambient:0.25,backend_notice:String::new()}
     }
     pub fn records(&self)->Vec<Record>{self.objects.iter().map(|o|o.record.clone()).collect()}
     fn ensure_mesh(&mut self,source:&str,mesh:Option<&ImportedMesh>,image:Option<&oe_import::ImportedImage>)->Result<MeshId,String>{
@@ -71,7 +74,8 @@ impl SceneEditor{
                 else{let m=mesh.ok_or("Missing imported geometry")?;(m.vertices(),m.indices())};
             self.assets.add_mesh(id,vertices,indices).map_err(|e|format!("{e:?}"))?;
         }
-        self.next_mesh=next;self.meshes.insert(source.to_owned(),id);Ok(id)
+        self.next_mesh=next;self.meshes.insert(source.to_owned(),id);
+        if let Some(gpu)=&mut self.gpu{gpu.invalidate_assets();}Ok(id)
     }
     fn insert(&mut self,record:Record,mesh:Option<&ImportedMesh>,image:Option<&oe_import::ImportedImage>)->Result<(),String>{
         if !record.valid()||self.objects.iter().any(|o|o.record.id==record.id)||self.objects.len()>=MAX_OBJECTS{
@@ -108,6 +112,7 @@ impl SceneEditor{
         if !self.objects.iter().any(|x|x.record.source==o.record.source){
             if let Some(id)=self.meshes.remove(&o.record.source){
                 self.assets.remove_mesh(id);
+                if let Some(gpu)=&mut self.gpu{gpu.invalidate_assets();}
                 if o.record.source.ends_with(".png"){
                     self.assets.remove_material(MaterialId(id.0+1));let _=self.assets.remove_texture(TextureId(id.0));
                 }
@@ -145,12 +150,29 @@ impl SceneEditor{
         if !self.dirty{return Ok(());}
         self.dirty=false;
         render::extract(&self.world,MAX_OBJECTS,&mut self.draws);
-        let mut frame=Frame::new(w,h,&self.budget).map_err(|e|format!("{e:?}"))?;
-        let q=Quat::from_axis_angle(Vec3::new(1.,0.,0.),-0.25).unwrap();
+        let yaw=Quat::from_axis_angle(Vec3::new(0.,1.,0.),self.camera_yaw).unwrap();
+        let pitch=Quat::from_axis_angle(Vec3::new(1.,0.,0.),self.camera_pitch).unwrap();
+        let q=yaw.compose(pitch);
         let camera=Camera::perspective(Vec3::new(0.,1.,0.)+q.rotate(Vec3::new(0.,0.,self.camera_distance)),q,0.9,16./9.,0.1,100.).unwrap();
-        frame.clear([15,20,31,255]);
-        frame.draw_cutout(&self.assets,&self.draws,camera.view_projection(),PREVIEW_TRIANGLES).map_err(|e|format!("Scene preview: {e:?}"))?;
-        let img=egui::ColorImage::from_rgba_unmultiplied([w as usize,h as usize],frame.rgba());
+        let vp=camera.view_projection();
+        let limits=RenderLimits{max_draws:MAX_OBJECTS,max_triangles:PREVIEW_TRIANGLES};
+        let mut gpu_image=None;
+        if let Some(gpu)=&mut self.gpu{
+            match gpu.render(&self.assets,&self.draws,vp,(w,h),limits,self.lit,self.ambient){
+                Ok(image)=>gpu_image=Some(image),
+                Err(e)=>{self.backend_notice=format!("GPU preview failed: {e}");}
+            }
+            if gpu_image.is_none(){self.gpu=None;}
+        }
+        let size=[w as usize,h as usize];
+        let img=if let Some(image)=gpu_image{
+            egui::ColorImage::from_rgba_unmultiplied(size,image.rgba())
+        }else{
+            let mut frame=Frame::new(w,h,&self.budget).map_err(|e|format!("{e:?}"))?;
+            frame.clear([15,20,31,255]);
+            frame.draw_cutout(&self.assets,&self.draws,vp,PREVIEW_TRIANGLES).map_err(|e|format!("Scene preview: {e:?}"))?;
+            egui::ColorImage::from_rgba_unmultiplied(size,frame.rgba())
+        };
         if let Some(t)=&mut self.texture{t.set(img,TextureOptions::LINEAR);}else{
             self.texture=Some(ctx.load_texture("oe-editable-scene",img,TextureOptions::LINEAR));
         }
@@ -164,6 +186,24 @@ impl SceneEditor{
             if ui.add_enabled(self.selected.is_some(),egui::Button::new(lang.text("Duplicate object"))).clicked(){self.notice=self.duplicate().err().unwrap_or_default();}
             if ui.add_enabled(self.selected.is_some(),egui::Button::new(lang.text("Delete object"))).clicked(){self.notice=self.remove().err().unwrap_or_default();}
         });
+        ui.horizontal_wrapped(|ui|{
+            if ui.selectable_label(self.gpu.is_none(),lang.text("CPU preview")).clicked(){
+                self.gpu=None;self.backend_notice.clear();self.dirty=true;
+            }
+            if ui.selectable_label(self.gpu.is_some(),lang.text("GPU preview (experimental)")).clicked()&&self.gpu.is_none(){
+                self.backend_notice.clear();
+                match GpuPreview::new(self.budget.clone(),false){
+                    Ok(gpu)=>{self.gpu=Some(gpu);self.dirty=true;}
+                    Err(e)=>self.backend_notice=format!("GPU initialization failed: {e}"),
+                }
+            }
+            if self.gpu.is_some(){
+                if ui.checkbox(&mut self.lit,lang.text("Directional light")).changed(){self.dirty=true;}
+                if self.lit&&ui.add(egui::Slider::new(&mut self.ambient,0.0..=1.).text(lang.text("Ambient"))).changed(){self.dirty=true;}
+            }
+        });
+        if ui.add(egui::Slider::new(&mut self.camera_yaw,-std::f32::consts::PI..=std::f32::consts::PI).text(lang.text("Camera orbit"))).changed(){self.dirty=true;}
+        if ui.add(egui::Slider::new(&mut self.camera_pitch,-1.4..=1.4).text(lang.text("Camera elevation"))).changed(){self.dirty=true;}
         if ui.add(egui::Slider::new(&mut self.camera_distance,2.0..=30.).text(lang.text("Camera distance"))).changed(){self.dirty=true;}
         if let Err(e)=self.render(ui.ctx(),profile){self.texture=None;self.notice=e;}
         if let Some(t)=&self.texture{
@@ -198,7 +238,14 @@ impl SceneEditor{
         // Request one new frame after editing properties below the viewport.
         if self.dirty{ui.ctx().request_repaint();}
         if !self.notice.is_empty(){ui.colored_label(Color32::LIGHT_RED,&self.notice);}
-        ui.label(lang.text("CPU preview up to 60000 triangles; original geometry unchanged."));
+        if let Some(gpu)=&self.gpu{
+            ui.label(format!("{}: {} | {}: {} KiB",lang.text(if gpu.hardware(){"Hardware GPU"}else{"Software adapter"}),gpu.label(),
+                lang.text("Tracked GPU resources"),gpu.resident_bytes()/1024));
+            ui.label(lang.text("GPU preview uses synchronous readback; not display FPS."));
+        }else{ui.label(lang.text("CPU preview up to 60000 triangles; original geometry unchanged."));}
+        if !self.backend_notice.is_empty(){
+            ui.colored_label(Color32::LIGHT_RED,format!("{}: {}",lang.text("CPU fallback"),self.backend_notice));
+        }
     }
 }
 #[cfg(test)]

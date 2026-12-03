@@ -33,6 +33,15 @@ pub fn install(ctx:&egui::Context){
 pub fn frame()->egui::Frame{
     egui::Frame::none().fill(PANEL).stroke(Stroke::new(1.,EDGE)).inner_margin(egui::Margin::same(9.))
 }
+/// Static four-corner metal shading. Two triangles; no offscreen pass.
+fn gradient(p:&egui::Painter,r:Rect,top:Color32,bottom:Color32){
+    if !r.is_positive(){return;}
+    let mut m=egui::Mesh::default();
+    m.colored_vertex(r.left_top(),top);m.colored_vertex(r.right_top(),top);
+    m.colored_vertex(r.right_bottom(),bottom);m.colored_vertex(r.left_bottom(),bottom);
+    m.add_triangle(0,1,2);m.add_triangle(0,2,3);
+    p.add(Shape::mesh(m));
+}
 fn cut(r:Rect,c:f32)->Vec<Pos2>{
     vec![Pos2::new(r.min.x+c,r.min.y),Pos2::new(r.max.x,r.min.y),
         Pos2::new(r.max.x,r.max.y-c),Pos2::new(r.max.x-c,r.max.y),
@@ -50,7 +59,9 @@ pub fn tab(ui:&mut Ui,title:&str,sub:&str,icon:Icon,width:f32,active:bool,accent
     let edge=if active||response.hovered(){accent}else if accent!=MUTED{Color32::from_rgb(accent.r()/2,accent.g()/2,accent.b()/2)}else{EDGE};
     let fill=if active{Color32::from_rgb(accent.r()/6,accent.g()/6,accent.b()/6)}else{PANEL};
     p.add(Shape::convex_polygon(cut(r,8.),fill,Stroke::new(if active{2.}else{1.},edge)));
-    let inner=r.shrink(3.);
+    let inner=r.shrink(4.);
+    let top=if active{Color32::from_rgb((accent.r()/4).max(22),(accent.g()/4).max(20),(accent.b()/4).max(24))}else{Color32::from_rgb(29,33,43)};
+    gradient(p,inner.shrink2(Vec2::new(5.,0.)),top,BG);
     p.add(Shape::closed_line(cut(inner,6.),Stroke::new(1.,Color32::from_rgb(40,43,54))));
     p.line_segment([r.left_top()+Vec2::new(9.,1.),r.right_top()-Vec2::new(5.,-1.)],Stroke::new(1.,if active{accent}else{EDGE}));
     let text_painter=p.with_clip_rect(r.shrink(3.));
@@ -70,10 +81,11 @@ pub fn title(ui:&mut Ui,label:&str,accent:Color32){
     let (r,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),27.),Sense::hover());
     let p=ui.painter();
     p.add(Shape::convex_polygon(cut(r,6.),BG,Stroke::new(1.,EDGE)));
+    gradient(p,r.shrink2(Vec2::new(7.,2.)),Color32::from_rgb(35,38,48),BG);
     p.line_segment([r.left_top()+Vec2::new(6.,0.),r.left_top()+Vec2::new(r.width().min(80.),0.)],Stroke::new(2.,accent));
     p.line_segment([r.left_top()+Vec2::new(0.,6.),r.left_bottom()],Stroke::new(2.,accent));
     p.line_segment([r.right_bottom()-Vec2::new(24.,0.),r.right_bottom()-Vec2::new(6.,0.)],Stroke::new(1.,accent));
-    p.text(r.left_center()+Vec2::new(10.,0.),Align2::LEFT_CENTER,label,FontId::proportional(14.),TEXT);
+    p.with_clip_rect(r.shrink(3.)).text(r.left_center()+Vec2::new(10.,0.),Align2::LEFT_CENTER,label,FontId::proportional(13.),TEXT);
 }
 
 pub fn viewport_border(ui:&Ui,r:Rect,accent:Color32,glow:bool){
@@ -171,4 +183,37 @@ pub fn sparkline(ui:&mut Ui,metrics:&crate::metrics::PreviewMetrics,accent:Color
         else{p.circle_filled(point,1.5,accent);}
         previous=Some(point);
     }
+}
+
+pub fn dock_tab(ui:&mut Ui,label:&str,icon:Icon,active:bool,accent:Color32)->Response{
+    let font=FontId::proportional(11.);
+    let galley=ui.painter().layout_no_wrap(label.to_owned(),font.clone(),TEXT);
+    let width=(galley.size().x+38.).max(66.);
+    let (r,response)=ui.allocate_exact_size(Vec2::new(width,28.),Sense::click());
+    let p=ui.painter();
+    p.add(Shape::convex_polygon(cut(r,6.),BG,Stroke::new(1.,if active{accent}else{EDGE})));
+    gradient(p,r.shrink2(Vec2::new(7.,3.)),if active{Color32::from_rgb(83,30,9)}else{Color32::from_rgb(29,33,43)},BG);
+    icons::paint(p,Rect::from_center_size(r.left_center()+Vec2::new(13.,0.),Vec2::splat(14.)),icon,if active{accent}else{MUTED});
+    p.with_clip_rect(r).text(r.left_center()+Vec2::new(25.,0.),Align2::LEFT_CENTER,label,font,TEXT);
+    if active{p.line_segment([r.left_bottom()+Vec2::new(6.,-2.),r.right_bottom()-Vec2::new(8.,2.)],Stroke::new(2.,accent));}
+    response.on_hover_text(label)
+}
+pub fn value_chip(ui:&mut Ui,label:&str,value:&str,accent:Color32){
+    let w=ui.available_width().max(1.);
+    let (r,response)=ui.allocate_exact_size(Vec2::new(w,23.),Sense::hover());
+    let p=ui.painter().with_clip_rect(r);
+    p.rect_filled(r,2.,Color32::from_rgb(9,12,18));
+    p.rect_stroke(r,2.,Stroke::new(1.,EDGE));
+    p.line_segment([r.left_top()+Vec2::new(1.,3.),r.left_bottom()-Vec2::new(-1.,3.)],Stroke::new(2.,accent));
+    p.text(r.left_center()+Vec2::new(6.,0.),Align2::LEFT_CENTER,label,FontId::proportional(11.),MUTED);
+    p.text(r.right_center()-Vec2::new(6.,0.),Align2::RIGHT_CENTER,value,FontId::monospace(11.),TEXT);
+    response.on_hover_text(format!("{label}: {value}"));
+}
+pub fn axes(ui:&mut Ui,label:&str,v:oe_core::math::Vec3){
+    ui.label(egui::RichText::new(label).size(11.).color(MUTED));
+    ui.columns(3,|columns|{
+        for (i,(axis,n,c)) in [("X",v.x,RED),("Y",v.y,GREEN),("Z",v.z,CYAN)].into_iter().enumerate(){
+            value_chip(&mut columns[i],axis,&format!("{n:.2}"),c);
+        }
+    });
 }

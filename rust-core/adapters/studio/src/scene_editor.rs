@@ -187,11 +187,16 @@ impl SceneEditor{
             Some(name)=>Some(self.ensure_texture(name,image)?),
             None=>None,
         };
-        if let Err(e)=self.assets.replace_material(MaterialId(id),Material{color:spec.color(&source),texture}){
-            self.collect_unused();return Err(format!("{e:?}"));
-        }
+        let material=Material{color:spec.color(&source),texture};
+        let old=match self.assets.replace_material(MaterialId(id),material){
+            Ok(old)=>old,Err(e)=>{self.collect_unused();return Err(format!("{e:?}"));}
+        };
         self.objects[index].record.material=spec;
-        self.collect_unused();self.invalidate_assets();Ok(())
+        if old.texture==texture{
+            if let Some(gpu)=&mut self.gpu{gpu.update_tint(MaterialId(id),material);}
+            self.dirty=true;
+        }else{self.collect_unused();self.invalidate_assets();}
+        Ok(())
     }
     pub fn assign_texture(&mut self,source:&str,image:&oe_import::ImportedImage)->Result<(),String>{
         let mut spec=self.objects.iter().find(|o|Some(o.record.id)==self.selected)

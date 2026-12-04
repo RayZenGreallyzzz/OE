@@ -29,15 +29,20 @@ impl Frame{
     }
     /// Preflights assets and triangle count before mutating the framebuffer.
     pub fn draw(&mut self,assets:&Assets,draws:&[Draw],vp:Mat4,max_triangles:usize)->Result<(),RasterError>{
-        self.draw_impl(assets,draws,vp,max_triangles,false)
+        self.draw_impl(assets,draws,vp,max_triangles,false,None)
     }
     /// Optional binary alpha cutout for sprite/scene previews. Pixels below
     /// 128 alpha write neither color nor depth. Other pixels are opaque.
     /// The original draw API keeps its exact historical behavior.
     pub fn draw_cutout(&mut self,assets:&Assets,draws:&[Draw],vp:Mat4,max_triangles:usize)->Result<(),RasterError>{
-        self.draw_impl(assets,draws,vp,max_triangles,true)
+        self.draw_impl(assets,draws,vp,max_triangles,true,None)
     }
-    fn draw_impl(&mut self,assets:&Assets,draws:&[Draw],vp:Mat4,max_triangles:usize,cutout:bool)->Result<(),RasterError>{
+    /// Smooth lit scene preview, using the same per-fragment lighting as
+    /// the resource preview. Legacy unlit reference methods are unchanged.
+    pub fn draw_cutout_lit(&mut self,assets:&Assets,draws:&[Draw],vp:Mat4,max_triangles:usize,light:Vec3)->Result<(),RasterError>{
+        self.draw_impl(assets,draws,vp,max_triangles,true,Some(light.normalized().ok_or(RasterError::Dimensions)?))
+    }
+    fn draw_impl(&mut self,assets:&Assets,draws:&[Draw],vp:Mat4,max_triangles:usize,cutout:bool,light:Option<Vec3>)->Result<(),RasterError>{
         let mut total=0usize;
         for d in draws{
             let mesh=assets.mesh(d.mesh).ok_or(RasterError::MissingAsset)?;
@@ -53,9 +58,11 @@ impl Frame{
             let m=vp*d.model;
             if !mesh.bounds().visible(m){continue;}
             for indices in mesh.indices().chunks_exact(3){
-                let input=std::array::from_fn(|i|{
-                    let v=mesh.vertices()[indices[i] as usize];
-                    Clip{p:m.transform([v.position.x,v.position.y,v.position.z,1.]),uv:v.uv,normal:v.normal}
+                let vertices:[crate::assets::Vertex;3]=std::array::from_fn(|i|mesh.vertices()[indices[i] as usize]);
+                let normal=(vertices[1].position-vertices[0].position).cross(vertices[2].position-vertices[0].position).normalized().unwrap_or(Vec3::ZERO);
+                let input=vertices.map(|v|{
+                    let n=if light.is_some(){d.model.transform_normal(v.normal.normalized().unwrap_or(normal))}else{Vec3::ZERO};
+                    Clip{p:m.transform([v.position.x,v.position.y,v.position.z,1.]),uv:v.uv,normal:n}
                 });
                 let (polygon,count)=clip_triangle(input);
                 let polygon=&polygon[..count];
@@ -63,7 +70,7 @@ impl Frame{
                     let Some(a)=self.screen(polygon[0]) else{continue;};
                     let Some(b)=self.screen(polygon[i]) else{continue;};
                     let Some(c)=self.screen(polygon[i+1]) else{continue;};
-                    self.raster(a,b,c,material.color,texture,cutout,assets.alpha_mode(d.material),None);
+                    self.raster(a,b,c,material.color,texture,cutout,assets.alpha_mode(d.material),light);
                 }
             }
         }
@@ -235,5 +242,20 @@ mod native_size_tests{
         drop(frame);assert_eq!(b.used(),0);
         assert!(matches!(Frame::new(5000,3,&b),Err(RasterError::Budget)));
         assert!(Frame::new(u32::MAX,u32::MAX,&b).is_err());
+    }
+}
+
+#[cfg(test)]
+mod smooth_shading_tests{
+    use super::*;
+    use crate::assets::Vertex;
+    #[test]fn imported_normals_vary_lighting_inside_one_triangle(){
+        let b=Budget::new(1024*1024);
+        let v=|x,y,normal|Vertex{position:Vec3::new(x,y,0.5),uv:Vec2::new(0.,0.),normal};
+        let verts=[v(-0.9,-0.9,Vec3::new(1.,0.,0.)),v(0.9,-0.9,Vec3::new(0.,0.,1.)),v(0.,0.9,Vec3::new(0.,0.,1.))];
+        let mut frame=Frame::new(64,64,&b).unwrap();frame.clear([0,0,0,255]);
+        frame.draw_mesh_preview_material(&verts,&[0,1,2],Mat4::IDENTITY,Vec3::new(0.,0.,1.),[180,180,180,255],None,AlphaMode::Opaque,1).unwrap();
+        let left=frame.rgba()[(52*64+12)*4];let right=frame.rgba()[(52*64+51)*4];
+        assert!(left>0&&right>left+15,"smooth gradient {left} -> {right}");
     }
 }

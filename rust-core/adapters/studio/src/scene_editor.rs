@@ -624,7 +624,9 @@ impl SceneEditor{
             let mut frame=Frame::new(w,h,&self.budget).map_err(|e|format!("{e:?}"))?;
             frame.set_linear_filter(true);
             frame.clear(self.background);
-            frame.draw_cutout(&self.assets,&self.draws,vp,limits.max_triangles).map_err(|e|format!("Scene preview: {e:?}"))?;
+            if self.lit{frame.draw_cutout_lit(&self.assets,&self.draws,vp,limits.max_triangles,direction)}
+            else{frame.draw_cutout(&self.assets,&self.draws,vp,limits.max_triangles)}
+                .map_err(|e|format!("Scene preview: {e:?}"))?;
             egui::ColorImage::from_rgba_unmultiplied(size,frame.rgba())
         };
         self.present(ctx,img,camera);
@@ -716,8 +718,8 @@ impl SceneEditor{
                     Err(e)=>self.backend_notice=format!("GPU initialization failed: {e}"),
                 }
             }
+            if ui.checkbox(&mut self.lit,lang.text("Directional light")).changed(){self.dirty=true;}
             if self.gpu.is_some(){
-                if ui.checkbox(&mut self.lit,lang.text("Directional light")).changed(){self.dirty=true;}
                 if self.lit&&ui.checkbox(&mut self.pbr,lang.text("PBR direct light")).changed(){self.dirty=true;}
                 if self.lit&&self.pbr&&ui.checkbox(&mut self.shadows,lang.text("Directional shadows")).changed(){self.dirty=true;}
                 if self.lit&&self.pbr&&ui.checkbox(&mut self.hdr,lang.text("HDR and post processing")).changed(){self.dirty=true;}

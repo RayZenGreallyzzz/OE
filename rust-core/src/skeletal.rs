@@ -118,6 +118,16 @@ impl Rig{
 mod tests{
     use super::*;
     use crate::math::Vec2;
+    #[test]fn normal_rotates_with_joint_and_ignores_translation(){
+        let b=Budget::new(8192);
+        let rotation=Quat::from_axis_angle(Vec3::new(0.,1.,0.),std::f32::consts::FRAC_PI_2).unwrap();
+        let node=Node{parent:None,rest:Transform{translation:Vec3::new(4.,7.,9.),rotation,scale:Vec3::new(2.,3.,4.)},matrix:None};
+        let vertex=Vertex{position:Vec3::ZERO,uv:Vec2::new(0.,0.),normal:Vec3::new(0.,0.,1.)};
+        let rig=Rig::new(vec![node],vec![Joint{node:0,inverse_bind:Mat4::IDENTITY}],vec![SkinVertex{vertex,node:0,joints:[0;4],weights:[1.,0.,0.,0.]}],vec![],&b).unwrap();
+        let pose=rig.sample(None,0.,&b).unwrap();
+        assert!((pose.vertices[0].normal-Vec3::new(1.,0.,0.)).length()<1e-5);
+        assert_eq!(pose.vertices[0].position,node.rest.translation);
+    }
     #[test]fn weighted_joint_motion_and_budget(){
         let budget=Budget::new(8192);
         let nodes=vec![Node{parent:None,rest:Transform::default(),matrix:None},Node{parent:Some(0),rest:Transform::default(),matrix:None}];

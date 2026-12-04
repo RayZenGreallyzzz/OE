@@ -591,6 +591,25 @@ mod tests{
     fn limits()->GlbLimits{GlbLimits{json_allowance:1024*1024,..GlbLimits::default()}}
     fn budget()->Budget{Budget::new(2*1024*1024)}
     #[test]
+    fn glb_normals_preserved_and_transformed(){
+        let (mut j,mut bin)=fixture();let b=budget();
+        while bin.len()%4!=0{bin.push(0);}
+        let start=bin.len();
+        for _ in 0..3{for x in [0.0f32,0.,1.]{bin.extend_from_slice(&x.to_le_bytes());}}
+        j["bufferViews"].as_array_mut().unwrap().push(json!({"buffer":0,"byteOffset":start,"byteLength":36}));
+        j["accessors"].as_array_mut().unwrap().push(json!({"bufferView":2,"componentType":5126,"type":"VEC3","count":3}));
+        j["meshes"][0]["primitives"][0]["attributes"]["NORMAL"]=json!(3);
+        j["buffers"][0]["byteLength"]=json!(bin.len());
+        let bytes=pack(&j,&bin);
+        let mesh=decode_glb(&bytes,0,0,limits(),&b).unwrap();
+        assert_eq!(mesh.vertices()[0].normal,Vec3::new(0.,0.,1.));drop(mesh);
+        j["nodes"]=json!([{"mesh":0,"rotation":[0.7071067811865476,0,0,0.7071067811865476],"scale":[2,3,4]}]);
+        j["scenes"]=json!([{"nodes":[0]}]);
+        let mesh=decode_glb_scene_geometry(&pack(&j,&bin),limits(),&b).unwrap();
+        assert!((mesh.vertices()[0].normal-Vec3::new(0.,-1.,0.)).length()<1e-5);
+        drop(mesh);assert_eq!(b.used(),0);
+    }
+    #[test]
     fn glb_skinned_two_material_animation(){
         let (mut j,mut bin)=fixture();let b=budget();
         while bin.len()%4!=0{bin.push(0);}

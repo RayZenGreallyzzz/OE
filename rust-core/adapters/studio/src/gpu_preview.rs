@@ -64,7 +64,7 @@ impl GpuPreview{
         }else{
             self.gpu.render_to_target_lit(resources,target,draws,vp,clear,limits,light)
         }.map_err(|e|format!("{e:?}"))?;
-        self.gpu.read_target(target).map_err(|e|format!("{e:?}"))
+        self.gpu.read_target_cached(target).map_err(|e|format!("{e:?}"))
     }
 }
 

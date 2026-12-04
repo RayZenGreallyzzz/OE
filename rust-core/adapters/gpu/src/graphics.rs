@@ -87,7 +87,8 @@ fn finite(m: Mat4) -> bool { m.cols.iter().flatten().all(|v| v.is_finite()) }
 /// Reusable device-owned frame attachments, usable for readback or presentation.
 /// Drop releases the logical color/depth reservation; recreate to resize.
 struct Auxiliary{_texture:wgpu::Texture,view:wgpu::TextureView,_reservation:Reservation}
-struct FrameCache{shadow:Option<(u32,Auxiliary)>,hdr:Option<Auxiliary>}
+struct ReadbackCache{buffer:wgpu::Buffer,_reservation:Reservation}
+struct FrameCache{shadow:Option<(u32,Auxiliary)>,hdr:Option<Auxiliary>,readback:Option<ReadbackCache>}
 pub struct FrameTarget {
     pub(super) owner:Arc<()>,
     width:u32,height:u32,
@@ -103,9 +104,9 @@ pub struct FrameTarget {
 impl FrameTarget{
     pub fn width(&self)->u32{self.width}
     pub fn height(&self)->u32{self.height}
-    pub fn resident_bytes(&self)->usize{self.bytes+self.cache.as_ref().map_or(0,|c|c.shadow.as_ref().map_or(0,|(_,a)|a._reservation.bytes())+c.hdr.as_ref().map_or(0,|a|a._reservation.bytes()))}
+    pub fn resident_bytes(&self)->usize{self.bytes+self.cache.as_ref().map_or(0,|c|c.shadow.as_ref().map_or(0,|(_,a)|a._reservation.bytes())+c.hdr.as_ref().map_or(0,|a|a._reservation.bytes())+c.readback.as_ref().map_or(0,|a|a._reservation.bytes()))}
     /// Optional retained attachments. Disable to release them immediately.
-    pub fn cache_attachments(&mut self,enabled:bool){if enabled{if self.cache.is_none(){self.cache=Some(FrameCache{shadow:None,hdr:None});}}else{self.cache=None;}}
+    pub fn cache_attachments(&mut self,enabled:bool){if enabled{if self.cache.is_none(){self.cache=Some(FrameCache{shadow:None,hdr:None,readback:None});}}else{self.cache=None;}}
     pub fn has_frame(&self)->bool{self.valid}
 }
 
@@ -677,6 +678,30 @@ impl Gpu {
     /// Optional synchronous readback of the last successful frame.
     /// Repeated reads do not consume the target; output owns its own budget.
     pub fn read_target(&self,target:&FrameTarget)->Result<RenderedImage,TransferError>{
+        self.read_target_impl(target,None)
+    }
+    /// Reuse a MAP_READ staging buffer on a cache-enabled target.
+    /// Returned CPU image still owns a distinct reservation.
+    pub fn read_target_cached(&self,target:&mut FrameTarget)->Result<RenderedImage,TransferError>{
+        if !Arc::ptr_eq(&self.owner,&target.owner){return Err(TransferError::ForeignBuffer);}
+        if !target.valid{return Err(invalid("frame target has no valid rendered image"));}
+        if let Some(cache)=&mut target.cache{
+            if cache.readback.is_none(){
+                let row=mul(target.width as usize,4)?;
+                let pitch=mul(add(row,255)?/256,256)?;
+                let bytes=mul(pitch,target.height as usize)?;
+                if bytes as u64>self.device.limits().max_buffer_size{return Err(TransferError::DeviceLimit);}
+                let reservation=self.budget.reserve(bytes).map_err(TransferError::Budget)?;
+                let buffer=self.transfer_scope(||Ok(self.device.create_buffer(&wgpu::BufferDescriptor{
+                    label:Some("oe retained readback"),size:bytes as u64,usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation:false,
+                })))?;
+                cache.readback=Some(ReadbackCache{buffer,_reservation:reservation});
+            }
+        }
+        self.read_target_impl(target,target.cache.as_ref().and_then(|c|c.readback.as_ref()).map(|r|&r.buffer))
+    }
+    fn read_target_impl(&self,target:&FrameTarget,cached:Option<&wgpu::Buffer>)->Result<RenderedImage,TransferError>{
         if !Arc::ptr_eq(&self.owner,&target.owner){return Err(TransferError::ForeignBuffer);}
         if !target.valid{return Err(invalid("frame target has no valid rendered image"));}
         let (width,height)=(target.width,target.height);
@@ -686,21 +711,22 @@ impl Gpu {
         let staging_bytes=mul(pitch,height as usize)?;
         if staging_bytes as u64>self.device.limits().max_buffer_size{return Err(TransferError::DeviceLimit);}
         let output_reservation=self.budget.reserve(image_bytes).map_err(TransferError::Budget)?;
-        let _staging=self.budget.reserve(staging_bytes).map_err(TransferError::Budget)?;
+        let _staging=if cached.is_none(){Some(self.budget.reserve(staging_bytes).map_err(TransferError::Budget)?)}else{None};
         let mut rgba=Vec::new();
         rgba.try_reserve_exact(image_bytes).map_err(transfer_backend)?;
         rgba.resize(image_bytes,0);
         self.transfer_scope(||{
             use wgpu::BufferUsages as B;
             let extent=wgpu::Extent3d{width,height,depth_or_array_layers:1};
-            let read = self.device.create_buffer(&wgpu::BufferDescriptor {
+            let transient=cached.is_none().then(||self.device.create_buffer(&wgpu::BufferDescriptor {
                 label:Some("oe offscreen readback"),size:staging_bytes as u64,
                 usage:B::COPY_DST|B::MAP_READ,mapped_at_creation:false,
-            });
+            }));
+            let read=cached.or(transient.as_ref()).expect("readback buffer");
             let mut enc=self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("oe frame readback")});
             enc.copy_texture_to_buffer(
                 wgpu::ImageCopyTexture {texture:&target.color,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
-                wgpu::ImageCopyBuffer {buffer:&read,layout:wgpu::ImageDataLayout {
+                wgpu::ImageCopyBuffer {buffer:read,layout:wgpu::ImageDataLayout {
                     offset:0,bytes_per_row:Some(pitch as u32),rows_per_image:Some(height),
                 }},extent);
             self.queue.submit(Some(enc.finish()));

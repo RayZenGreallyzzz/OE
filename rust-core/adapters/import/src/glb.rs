@@ -130,6 +130,10 @@ pub fn decode_glb(bytes:&[u8],mesh:usize,primitive:usize,limits:GlbLimits,budget
     let (json,bin)=envelope(bytes,limits)?;
     let _json=budget.reserve(limits.json_allowance).map_err(GlbError::Budget)?;
     let root:Value=serde_json::from_slice(json).map_err(GlbError::Json)?;
+    let bin=validate_document(&root,bin)?;
+    decode_primitive(&root,bin,mesh,primitive,limits,budget)
+}
+fn validate_document<'a>(root:&Value,bin:&'a [u8])->Result<&'a [u8],GlbError>{
     if !root.is_object()||root.get("asset").and_then(|a|a.get("version"))
         .and_then(Value::as_str)!=Some("2.0"){return Err(GlbError::Invalid);}
     if let Some(required)=root.get("extensionsRequired"){
@@ -140,8 +144,10 @@ pub fn decode_glb(bytes:&[u8],mesh:usize,primitive:usize,limits:GlbLimits,budget
     let declared=field(&buffers[0],"byteLength")?;
     if declared>bin.len()||bin.len()-declared>3{return Err(GlbError::Invalid);}
     if bin[declared..].iter().any(|&x|x!=0){return Err(GlbError::Invalid);}
-    let bin=&bin[..declared];
-    let m=entry(&root,"meshes",mesh)?;
+    Ok(&bin[..declared])
+}
+fn decode_primitive(root:&Value,bin:&[u8],mesh:usize,primitive:usize,limits:GlbLimits,budget:&Budget)->Result<ImportedMesh,GlbError>{
+    let m=entry(root,"meshes",mesh)?;
     no_extensions(m)?;
     let p=entry(m,"primitives",primitive)?;
     no_extensions(p)?;
@@ -184,6 +190,93 @@ pub fn decode_glb(bytes:&[u8],mesh:usize,primitive:usize,limits:GlbLimits,budget
         indices.push(index);
     }
     Ok(ImportedMesh{vertices,indices,_reservation:reservation})
+}
+/// Flatten the selected static GLB scene into a single mesh, preserving
+/// node transforms and every triangle primitive. Materials, skinning and
+/// animation are not evaluated; the original file remains unchanged.
+pub fn decode_glb_scene_geometry(bytes:&[u8],limits:GlbLimits,budget:&Budget)->Result<ImportedMesh,GlbError>{
+    use oe_core::math::Mat4;
+    let (json,bin)=envelope(bytes,limits)?;
+    let _json=budget.reserve(limits.json_allowance).map_err(GlbError::Budget)?;
+    let root:Value=serde_json::from_slice(json).map_err(GlbError::Json)?;
+    let bin=validate_document(&root,bin)?;
+    let meshes=root.get("meshes").and_then(Value::as_array).ok_or(GlbError::Invalid)?;
+    const MAX_PARTS:usize=4096;
+    let mut instances=Vec::new();
+    if let Some(scenes)=root.get("scenes"){
+        let scene=scenes.as_array().and_then(|s|s.get(optional(&root,"scene",0).ok()?)).ok_or(GlbError::Invalid)?;
+        let roots=scene.get("nodes").and_then(Value::as_array).ok_or(GlbError::Invalid)?;
+        if roots.len()>MAX_PARTS{return Err(GlbError::Limit);}
+        let mut stack=Vec::new();
+        for n in roots.iter().rev(){stack.push((number(n)?,Mat4::IDENTITY));}
+        let mut seen=std::collections::HashSet::new();
+        while let Some((id,parent))=stack.pop(){
+            if seen.len()>=MAX_PARTS{return Err(GlbError::Limit);}
+            if !seen.insert(id){return Err(GlbError::Invalid);}
+            let node=entry(&root,"nodes",id)?;
+            let model=parent*node_matrix(node)?;
+            if !model.cols.iter().flatten().all(|x|x.is_finite()){return Err(GlbError::Invalid);}
+            if let Some(m)=node.get("mesh"){instances.push((number(m)?,model));}
+            if let Some(children)=node.get("children"){
+                let children=children.as_array().ok_or(GlbError::Invalid)?;
+                if add(stack.len(),children.len())?>MAX_PARTS{return Err(GlbError::Limit);}
+                for child in children.iter().rev(){stack.push((number(child)?,model));}
+            }
+        }
+    }else{
+        // Geometry-only documents used by earlier OE versions lack scenes.
+        if meshes.len()>MAX_PARTS{return Err(GlbError::Limit);}
+        for i in 0..meshes.len(){instances.push((i,Mat4::IDENTITY));}
+    }
+    let mut parts=Vec::new();let mut nv=0usize;let mut ni=0usize;
+    for (mesh,model) in instances{
+        let primitives=entry(&root,"meshes",mesh)?.get("primitives").and_then(Value::as_array).ok_or(GlbError::Invalid)?;
+        if add(parts.len(),primitives.len())?>MAX_PARTS{return Err(GlbError::Limit);}
+        for primitive in 0..primitives.len(){
+            let mut remaining=limits;remaining.max_vertices=limits.max_vertices.saturating_sub(nv);
+            remaining.max_indices=limits.max_indices.saturating_sub(ni);
+            let part=decode_primitive(&root,bin,mesh,primitive,remaining,budget)?;
+            nv=add(nv,part.vertices.len())?;ni=add(ni,part.indices.len())?;
+            parts.push((part,model));
+        }
+    }
+    if nv==0||ni==0||u32::try_from(nv).is_err(){return Err(GlbError::Invalid);}
+    // Avoid a second geometry allocation for the common single-part case.
+    if parts.len()==1{
+        let (mut p,m)=parts.pop().unwrap();
+        for v in &mut p.vertices{v.position=m.transform_point(v.position).ok_or(GlbError::Invalid)?;}
+        return Ok(p);
+    }
+    let reservation=budget.reserve(add(mul(nv,std::mem::size_of::<Vertex>())?,mul(ni,4)?)?).map_err(GlbError::Budget)?;
+    let mut vertices=Vec::new();let mut indices=Vec::new();
+    vertices.try_reserve_exact(nv).map_err(|_|GlbError::Allocation)?;
+    indices.try_reserve_exact(ni).map_err(|_|GlbError::Allocation)?;
+    for (p,m) in parts{
+        let offset=vertices.len() as u32;
+        for mut v in p.vertices{v.position=m.transform_point(v.position).ok_or(GlbError::Invalid)?;vertices.push(v);}
+        for i in p.indices{indices.push(offset.checked_add(i).ok_or(GlbError::Overflow)?);}
+    }
+    Ok(ImportedMesh{vertices,indices,_reservation:reservation})
+}
+fn node_matrix(node:&Value)->Result<oe_core::math::Mat4,GlbError>{
+    use oe_core::math::{Mat4,Quat,Transform};
+    fn values<const N:usize>(v:&Value)->Result<[f32;N],GlbError>{
+        let a=v.as_array().filter(|a|a.len()==N).ok_or(GlbError::Invalid)?;
+        let mut out=[0.;N];
+        for (dst,x) in out.iter_mut().zip(a){*dst=x.as_f64().ok_or(GlbError::Invalid)? as f32;if !dst.is_finite(){return Err(GlbError::Invalid);}}
+        Ok(out)
+    }
+    if let Some(m)=node.get("matrix"){
+        if ["translation","rotation","scale"].iter().any(|k|node.get(*k).is_some()){return Err(GlbError::Invalid);}
+        let a=values::<16>(m)?;
+        if [a[3],a[7],a[11],a[15]]!=[0.,0.,0.,1.]{return Err(GlbError::Invalid);}
+        return Ok(Mat4{cols:std::array::from_fn(|i|std::array::from_fn(|j|a[4*i+j]))});
+    }
+    let t=node.get("translation").map(values::<3>).transpose()?.unwrap_or([0.;3]);
+    let s=node.get("scale").map(values::<3>).transpose()?.unwrap_or([1.;3]);
+    let r=node.get("rotation").map(values::<4>).transpose()?.unwrap_or([0.,0.,0.,1.]);
+    Ok(Transform{translation:Vec3::new(t[0],t[1],t[2]),scale:Vec3::new(s[0],s[1],s[2]),
+        rotation:Quat::from_xyzw(r[0],r[1],r[2],r[3]).ok_or(GlbError::Invalid)?}.matrix())
 }
 pub fn import_glb(assets:&mut Assets,id:MeshId,bytes:&[u8],mesh:usize,primitive:usize,
     limits:GlbLimits,budget:&Budget)->Result<(),GlbError>

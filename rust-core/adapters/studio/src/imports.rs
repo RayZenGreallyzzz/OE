@@ -1,7 +1,7 @@
 //! One bounded worker at a time. Imported geometry/pixels remain resident.
 use std::{collections::VecDeque,fs,io::{Read},path::{Path,PathBuf},sync::mpsc,thread,time::Duration};
 use oe_core::budget::Budget;
-use oe_import::{ImportedImage,PngLimits,decode_png,glb::{ImportedMesh,GlbLimits,decode_glb},registry::{self,Format}};
+use oe_import::{ImportedImage,PngLimits,decode_png,glb::{ImportedMesh,GlbLimits,decode_glb_scene_geometry},registry::{self,Format}};
 use eframe::egui::{self,Color32,TextureHandle,TextureOptions};
 use crate::locale::Language;
 // Test profile: no arbitrary file-count or 4 MiB input cap.
@@ -33,7 +33,7 @@ fn read_asset_store(path:&Path,budget:&Budget,library:Option<&Path>)->Result<Loa
     let asset=match format{
         Format::Png=>decode_png(&b,PngLimits{max_input_bytes:size,max_dimension:16384,max_pixels:budget.available()/8,decoder_bytes:16*1024*1024},budget)
             .map(Asset::Image).map_err(|e|format!("{e:?}")),
-        Format::Glb=>decode_glb(&b,0,0,GlbLimits{max_input_bytes:size,max_json_bytes:16*1024*1024,max_vertices:budget.available()/std::mem::size_of::<oe_core::assets::Vertex>(),max_indices:budget.available()/4,json_allowance:32*1024*1024},budget)
+        Format::Glb=>decode_glb_scene_geometry(&b,GlbLimits{max_input_bytes:size,max_json_bytes:16*1024*1024,max_vertices:budget.available()/std::mem::size_of::<oe_core::assets::Vertex>(),max_indices:budget.available()/4,json_allowance:32*1024*1024},budget)
             .map(Asset::Mesh).map_err(|e|format!("{e:?}")),
         Format::Unknown=>match raster{
             Some(f)=>oe_import::raster::decode(&b,f,PngLimits{max_input_bytes:size,max_dimension:16384,max_pixels:budget.available()/8,decoder_bytes:32*1024*1024},budget).map(Asset::Image).map_err(|e|format!("{e:?}")),
@@ -159,7 +159,7 @@ impl Imports{
     pub fn show(&mut self,ui:&mut egui::Ui,lang:Language)->bool{
         let mut add=false;
         ui.heading(lang.text("Batch import"));
-        ui.label(lang.text("Raster images and restricted GLB (first mesh primitive only)"));
+        ui.label(lang.text("Raster images and static GLB scene geometry"));
         #[cfg(target_os="android")]
         if ui.add_enabled(self.idle()&&self.owned_batch.is_none(),egui::Button::new(lang.text("Select multiple files"))).clicked(){
             if let Err(e)=crate::android_picker::open(){self.notice=e;}

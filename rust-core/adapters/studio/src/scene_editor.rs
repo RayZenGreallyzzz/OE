@@ -451,7 +451,7 @@ impl SceneEditor{
                 right:q.rotate(Vec3::new((0.45f32).tan()*16./9.,0.,0.)),
                 up:q.rotate(Vec3::new(0.,(0.45f32).tan(),0.))});
             let mut emission=emission;
-            if self.vfx.active(){for i in 0..vfx::PALETTE{emission.insert(vfx::material(i),64);}}
+            if self.vfx.active(){for i in 0..vfx::PALETTE{emission.insert(vfx::material(i),self.vfx.emission());}}
             let hdr=(self.hdr&&pbr.is_some()).then_some(HdrView{settings:self.hdr_settings,emission:&emission,sky});
             match gpu.render(&self.assets,&self.draws,vp,(w,h),limits,self.lit,self.ambient,direction,pbr,hdr,self.background,&self.vfx.palette_draws()){
                 Ok(image)=>gpu_image=Some(image),

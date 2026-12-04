@@ -162,6 +162,7 @@ impl Preview{
         true
     }
     pub fn playing(&self)->bool{self.installed&&self.playing}
+    pub fn emission(&self)->u8{match self.preset{Preset::Fire|Preset::Sparks=>160,Preset::Magic=>100,_=>0}}
     pub fn append(&self,draws:&mut Vec<Draw>,camera:Camera){
         if let Some(pool)=&self.pool{
             for p in pool.particles(){
@@ -182,6 +183,22 @@ impl Preview{
 mod tests{
     use super::*;
     use oe_core::math::Quat;
+    #[test]fn particles_are_depth_tested_in_cpu_fallback(){
+        let budget=Budget::new(1024*1024);let mut a=Assets::new(budget.clone(),16);let mut p=Preview::new();
+        p.install(&mut a,&budget,Profile::Eco).unwrap();
+        p.effect.start_size=1.;p.effect.end_size=1.;p.emitter.burst(p.pool.as_mut().unwrap(),p.effect,1).unwrap();
+        let cam=Camera::perspective(Vec3::new(0.,1.,3.),Quat::IDENTITY,0.9,1.,0.1,100.).unwrap();
+        let mut draws=Vec::new();p.append(&mut draws,cam);
+        let clear=[0,0,0,255];let mut f=oe_core::software::Frame::new(65,65,&budget).unwrap();
+        f.clear(clear);f.draw_cutout(&a,&draws,cam.view_projection(),100).unwrap();
+        assert_eq!(&f.rgba()[(32*65+32)*4..(32*65+32)*4+4],&p.effect.start_color);
+        let (v,i)=quad();a.add_mesh(MeshId(1),&v,&i).unwrap();
+        a.add_material(MaterialId(1),Material{color:[0,0,255,255],texture:None}).unwrap();
+        draws.push(Draw{entity:p.entity,mesh:MeshId(1),material:MaterialId(1),
+            model:Transform{translation:Vec3::new(0.,1.,1.),..Transform::default()}.matrix()});
+        f.clear(clear);f.draw_cutout(&a,&draws,cam.view_projection(),100).unwrap();
+        assert_eq!(&f.rgba()[(32*65+32)*4..(32*65+32)*4+4],&[0,0,255,255]);
+    }
     #[test]fn preview_resources_and_draws(){
         let budget=Budget::new(1024*1024);let mut a=Assets::new(budget.clone(),16);let mut p=Preview::new();
         p.install(&mut a,&budget,Profile::Eco).unwrap();
@@ -191,6 +208,10 @@ mod tests{
         let cam=Camera::perspective(Vec3::new(0.,1.,8.),Quat::IDENTITY,0.9,16./9.,0.1,100.).unwrap();
         let mut draws=Vec::new();p.append(&mut draws,cam);assert_eq!(draws.len(),64);
         assert!(draws.iter().all(|d|a.alpha_mode(d.material)==AlphaMode::Blend));
+        p.tick(0.,Profile::Ultra,&budget);
+        assert_eq!(p.pool.as_ref().unwrap().limit(),MAX_PREVIEW);
+        p.tick(0.1,Profile::Eco,&budget);
+        assert_eq!(p.pool.as_ref().unwrap().limit(),64);
         p.remove(&mut a);assert!(a.is_empty());assert_eq!(budget.used(),0);
     }
 }

@@ -849,3 +849,40 @@ Camera/tools/history are session-only; project format OEPROJ07 unchanged.
 New picking, projection, snap, history and scene integration tests.
 V22 CI still running at inspection; V23 source requires CI and physical
 touch validation. No APK release or signing changes.
+
+
+## V24 — particle simulation and editable VFX preview
+
+V22 run 47220323436 and V23 run 47221603271: all 17 jobs passed,
+including macOS, Windows, Linux and ARM64 Android. No physical tablet QA.
+
+Core particles module: dependency-free deterministic seeded emitters,
+continuous fractional emission and burst, bounded preallocated CPU pool
+(up to 65,536), lifetime, velocity, acceleration, size/RGBA interpolation,
+saturation counters and cooperative memory reservation. Hosts may advance
+one pool and submit multiple emitters. Not a GPU compute simulation.
+
+Game / editable scene / Particle effects: enable one live preview,
+choose Fire, Smoke, Sparks, Rain, Snow or Magic; play/pause/restart,
+burst 64 particles, place emitter at selected object, adjust spawn rate,
+lifetime, spread, XYZ position/velocity, vertical acceleration, initial
+and final size/color. Position copies the selected transform at click;
+does not attach/follow. Preview fixed 60 Hz steps, at most six per UI
+update; long inactive gaps are dropped. Profile caps ECO 64, Balanced
+128, High 256, Ultra 512. Quality changes may reset preview and memory.
+Pool releases on disable. Eight quantized age materials share one
+radial texture and billboard mesh. GPU preloads palette without drawing
+dummy geometry; particles enter the existing depth-tested sorted Blend
+pipeline, never cast shadows. CPU uses alpha mask instead. Fire, sparks
+and magic have HDR emission; no lighting of other geometry. Preview
+renders at profile update cadence, not measured display FPS. Rain/snow
+are point-emitter billboards, not full weather simulation.
+
+VFX is opt-in, session-only and not saved in OEPROJ07. Eight highest
+u64 material IDs reserved for preview; records with these extreme IDs
+are now rejected. Additional preview allowances are 520 draws / 1040
+triangles. No new workspaces or signing changes. Regression tests:
+pool lifecycle/determinism/budget, CPU occlusion, shared palette and
+GPU preloading. V24 CI pending. Next: GPU optimization and device QA;
+persistent multiple scene emitters, collision, GPU instancing and VFX
+node integration remain future work. APK distribution still deferred.

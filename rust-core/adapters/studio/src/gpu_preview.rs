@@ -64,6 +64,31 @@ mod tests{
     // Explicit CI Vulkan software test, not a physical GPU benchmark.
     #[test]
     #[ignore = "requires a Vulkan software adapter"]
+    fn studio_gpu_preview_preloads_particle_palette(){
+        let budget=Budget::new(16*1024*1024);let mut assets=Assets::new(budget.clone(),4);
+        let (v,i)=oe_core::assets::quad();assets.add_mesh(MeshId(1),&v,&i).unwrap();
+        for (id,color) in [(1,[255,0,0,128]),(2,[0,255,0,128])]{
+            assets.add_material(MaterialId(id),Material{color,texture:None}).unwrap();
+            assets.set_alpha_mode(MaterialId(id),oe_core::assets::AlphaMode::Blend).unwrap();
+        }
+        let mut world=World::new(1);let entity=world.spawn().unwrap();
+        let model=Transform{translation:Vec3::new(0.,0.,-2.),..Transform::default()}.matrix();
+        let palette=[Draw{entity,mesh:MeshId(1),material:MaterialId(1),model},Draw{entity,mesh:MeshId(1),material:MaterialId(2),model}];
+        let vp=Camera::perspective(Vec3::ZERO,Quat::IDENTITY,1.,1.,0.1,100.).unwrap().view_projection();
+        let baseline=budget.used();let mut p=GpuPreview::new(budget.clone(),true).unwrap();
+        let clear=[0,0,0,255];let direction=Vec3::new(0.,0.,1.);
+        let blank=p.render(&assets,&[],vp,(65,65),RenderLimits::default(),false,0.,direction,None,None,clear,&palette).unwrap();
+        assert!(blank.rgba().chunks_exact(4).all(|x|x==clear));drop(blank);
+        let retained=p.resident_bytes();
+        for (d,channel) in [(palette[0],0),(palette[1],1)]{
+            let frame=p.render(&assets,&[d],vp,(65,65),RenderLimits::default(),false,0.,direction,None,None,clear,&palette).unwrap();
+            let c=&frame.rgba()[(32*65+32)*4..(32*65+32)*4+4];assert!((126..=130).contains(&c[channel]));
+            drop(frame);assert_eq!(p.resident_bytes(),retained);
+        }
+        drop(p);assert_eq!(budget.used(),baseline);
+    }
+    #[test]
+    #[ignore = "requires a Vulkan software adapter"]
     fn studio_gpu_preview_reuses_and_releases_resources(){
         let budget=Budget::new(16*1024*1024);
         let mut assets=Assets::new(budget.clone(),2);

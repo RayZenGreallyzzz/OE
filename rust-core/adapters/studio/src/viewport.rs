@@ -35,6 +35,10 @@ pub fn axes()->[Vec3;3]{[Vec3::new(1.,0.,0.),Vec3::new(0.,1.,0.),Vec3::new(0.,0.
 pub const COLORS:[Color32;3]=[Color32::from_rgb(240,80,80),Color32::from_rgb(85,220,125),Color32::from_rgb(90,150,255)];
 #[derive(Debug,Clone,Copy)]
 pub struct Handle{pub axis:usize,pub start:Pos2,pub end:Pos2,pub world_len:f32}
+/// Leave a dedicated inspector region below the fixed viewport.
+pub fn viewport_height(available:f32,large:bool)->f32{
+    if large{(available-26.).max(24.)}else{(available*0.63).max(24.).min((available-70.).max(24.))}
+}
 pub const MIN_DISTANCE:f32=0.00001;
 pub const MAX_DISTANCE:f32=1_000_000.;
 pub fn zoom_distance(distance:f32,factor:f32)->f32{

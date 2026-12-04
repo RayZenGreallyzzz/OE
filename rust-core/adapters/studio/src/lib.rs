@@ -538,7 +538,7 @@ impl Studio{
                     if ui.button(lang.text("Open resource manager")).clicked(){self.state.workspace=Workspace::Assets;ctx.request_repaint();}
                     if ui.button(lang.text("Return to live physics scene")).clicked(){self.editable=false;self.preview.dirty=true;ctx.request_repaint();}
                 });
-                egui::ScrollArea::vertical().id_source("editable_scene_scroll").show(ui,|ui|self.editor.show(ui,lang,self.preview.profile,self.imports.library_root()));
+                self.editor.show(ui,lang,self.preview.profile,self.imports.library_root());
             }else if matches!(self.state.workspace,Workspace::Game|Workspace::Hybrid){
                 if self.state.workspace==Workspace::Game&&ui.button(lang.text("Open scene editor")).clicked(){self.editable=true;self.state.pause();ctx.request_repaint();}
                 ui.horizontal_wrapped(|ui|{

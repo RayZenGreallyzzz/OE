@@ -72,7 +72,7 @@ pub struct SceneEditor{
     rigs:BTreeMap<String,std::sync::Arc<oe_core::skeletal::Rig>>,rig_players:BTreeMap<String,crate::rig_player::Playback>,
     embedded:BTreeMap<String,MaterialSpec>,next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
     draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,camera_center:Vec3,
-    tool:Tool,grid:bool,snap:bool,history:History,gesture:Option<Gesture>,pinching:bool,uniform_scale:bool,view_only:bool,
+    tool:Tool,grid:bool,snap:bool,history:History,gesture:Option<Gesture>,pinching:bool,uniform_scale:bool,view_only:bool,viewport_quality:Option<crate::state::Profile>,
     vfx:vfx::Preview,
     gpu:Option<AsyncPreview>,display_camera:Option<Camera>,submitted_camera:Option<Camera>,lit:bool,pbr:bool,shadows:bool,hdr:bool,sky:bool,hdr_settings:HdrSettings,background:[u8;4],ambient:f32,light_yaw:f32,light_elevation:f32,backend_notice:String,
 }
@@ -82,7 +82,7 @@ impl SceneEditor{
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
             groups:BTreeMap::new(),next_group_material:u64::MAX-1024,rigs:BTreeMap::new(),rig_players:BTreeMap::new(),
             embedded:BTreeMap::new(),next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,camera_center:Vec3::new(0.,1.,0.),
-            tool:Tool::default(),grid:true,snap:false,history:History::default(),gesture:None,pinching:false,uniform_scale:true,view_only:false,vfx:vfx::Preview::new(),
+            tool:Tool::default(),grid:true,snap:false,history:History::default(),gesture:None,pinching:false,uniform_scale:true,view_only:false,viewport_quality:None,vfx:vfx::Preview::new(),
             gpu:None,display_camera:None,submitted_camera:None,lit:true,pbr:true,shadows:false,hdr:false,sky:true,hdr_settings:HdrSettings::default(),background:[15,20,31,255],ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
     }
     pub fn records(&self)->Vec<Record>{self.objects.iter().map(|o|o.record.clone()).collect()}
@@ -462,7 +462,7 @@ impl SceneEditor{
     }
     fn viewport(&mut self,ui:&mut egui::Ui,lang:Language){
         let Some(t)=&self.texture else{return;};
-        let width=ui.available_width().clamp(1.,1920.).min(if self.view_only{(ui.available_height().max(100.))*16./9.}else{1920.});
+        let width=ui.available_width().clamp(1.,1920.).min(viewport::viewport_height(ui.available_height(),self.view_only)*16./9.);
         let response=ui.add(egui::Image::new((t.id(),Vec2::new(width,width*9./16.))).sense(egui::Sense::click_and_drag()));
         let rect=response.rect;let camera=self.display_camera.unwrap_or_else(||self.camera());
         let painter=ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
@@ -658,16 +658,41 @@ impl SceneEditor{
             if ui.add_sized([110.,36.],egui::Button::new(lang.text("Focus selected"))).clicked(){self.focus_selected();}
             if ui.add_sized([110.,36.],egui::Button::new(lang.text(if self.view_only{"Editor controls"}else{"Large viewport"}))).clicked(){self.view_only=!self.view_only;}
         });
-        if self.view_only{
-            if let Err(e)=self.render(ui.ctx(),profile){self.notice=e;}
-            self.viewport(ui,lang);if self.dirty{ui.ctx().request_repaint();}return;
-        }
+        use crate::state::Profile;
+        ui.horizontal_wrapped(|ui|{
+            ui.label(lang.text("Preview quality"));
+            for (quality,label) in [(None,"Auto"),(Some(Profile::Eco),"ECO"),(Some(Profile::Balanced),"Balanced"),(Some(Profile::High),"High"),(Some(Profile::Ultra),"Ultra")]{
+                if ui.selectable_label(self.viewport_quality==quality,lang.text(label)).clicked(){self.viewport_quality=quality;self.dirty=true;}
+            }
+        });
+        let profile=self.viewport_quality.unwrap_or(profile);
+        let (w,h)=profile.dimensions();
+        ui.label(format!("{} × {}",w,h));
+        ui.horizontal_wrapped(|ui|{
+            for (tool,label) in [(Tool::Orbit,"Orbit"),(Tool::Move,"Move"),(Tool::Rotate,"Rotate"),(Tool::Scale,"Scale")]{
+                if ui.selectable_value(&mut self.tool,tool,lang.text(label)).changed(){self.finish_gesture();}
+            }
+            ui.checkbox(&mut self.grid,lang.text("Grid"));
+            ui.checkbox(&mut self.snap,lang.text("Snap"));
+        });
+        if self.vfx.tick(ui.input(|i|i.time),profile,&self.budget){self.dirty=true;}
+        if self.vfx.playing(){ui.ctx().request_repaint_after(profile.period());}
+        if let Err(e)=self.render(ui.ctx(),profile){self.texture=None;self.notice=e;}
+        // Viewport sits outside the inspector scroll area, so touch
+        // gestures and mouse wheel never compete with panel scrolling.
+        self.viewport(ui,lang);
+        if !self.notice.is_empty(){ui.colored_label(Color32::LIGHT_RED,&self.notice);}
+        if self.view_only{if self.dirty{ui.ctx().request_repaint();}return;}
+        egui::ScrollArea::vertical().id_source("editable_inspector").show(ui,|ui|{
+        egui::CollapsingHeader::new(lang.text("Scene objects")).default_open(true).show(ui,|ui|{
         ui.label(lang.text("Static objects and image sprites; no physics simulation in this editor yet."));
         ui.horizontal_wrapped(|ui|{
             if ui.button(lang.text("Add cube")).clicked(){self.notice=self.add("cube",None).err().unwrap_or_default();}
             if ui.add_enabled(self.selected.is_some(),egui::Button::new(lang.text("Duplicate object"))).clicked(){self.notice=self.duplicate().err().unwrap_or_default();}
             if ui.add_enabled(self.selected.is_some(),egui::Button::new(lang.text("Delete object"))).clicked(){self.notice=self.remove().err().unwrap_or_default();}
         });
+        });
+        ui.collapsing(lang.text("Rendering settings"),|ui|{
         ui.horizontal_wrapped(|ui|{
             if ui.selectable_label(self.gpu.is_none(),lang.text("CPU preview")).clicked(){
                 self.gpu=None;self.backend_notice.clear();self.dirty=true;
@@ -703,15 +728,12 @@ impl SceneEditor{
             let mut rgb=[self.background[0],self.background[1],self.background[2]];
             if ui.color_edit_button_srgb(&mut rgb).changed(){self.background=[rgb[0],rgb[1],rgb[2],255];self.dirty=true;}
         });
+        });
+        ui.collapsing(lang.text("Camera settings"),|ui|{
         if ui.add(egui::Slider::new(&mut self.camera_yaw,-std::f32::consts::PI..=std::f32::consts::PI).text(lang.text("Camera orbit"))).changed(){self.dirty=true;}
         if ui.add(egui::Slider::new(&mut self.camera_pitch,-1.4..=1.4).text(lang.text("Camera elevation"))).changed(){self.dirty=true;}
         if ui.add(egui::Slider::new(&mut self.camera_distance,viewport::MIN_DISTANCE..=viewport::MAX_DISTANCE).logarithmic(true).text(lang.text("Camera distance"))).changed(){self.dirty=true;}
         ui.horizontal_wrapped(|ui|{
-            for (tool,label) in [(Tool::Orbit,"Orbit"),(Tool::Move,"Move"),(Tool::Rotate,"Rotate"),(Tool::Scale,"Scale")]{
-                if ui.selectable_value(&mut self.tool,tool,lang.text(label)).changed(){self.finish_gesture();}
-            }
-            ui.checkbox(&mut self.grid,lang.text("Grid"));
-            ui.checkbox(&mut self.snap,lang.text("Snap"));
             if ui.add_enabled(self.history.can_undo(),egui::Button::new(lang.text("Undo transform"))).clicked(){self.undo_transform(false);}
             if ui.add_enabled(self.history.can_redo(),egui::Button::new(lang.text("Redo transform"))).clicked(){self.undo_transform(true);}
             if ui.add_enabled(self.selected.is_some(),egui::Button::new(lang.text("Focus selected"))).clicked(){
@@ -719,13 +741,11 @@ impl SceneEditor{
             }
             if ui.button(lang.text("Reset camera")).clicked(){self.camera_center=Vec3::new(0.,1.,0.);self.camera_yaw=0.;self.camera_pitch=-0.25;self.camera_distance=8.;self.dirty=true;}
         });
+        });
         self.animation_controls(ui,lang,profile);
         let selected=self.objects.iter().find(|o|Some(o.record.id)==self.selected).map(|o|o.record.transform().translation);
         if self.vfx.controls(ui,lang,&mut self.assets,&self.budget,profile,selected){self.invalidate_assets();}
-        if self.vfx.tick(ui.input(|i|i.time),profile,&self.budget){self.dirty=true;}
-        if self.vfx.playing(){ui.ctx().request_repaint_after(profile.period());}
-        if let Err(e)=self.render(ui.ctx(),profile){self.texture=None;self.notice=e;}
-        self.viewport(ui,lang);
+        egui::CollapsingHeader::new(lang.text("Object properties")).default_open(true).show(ui,|ui|{
         ui.label(format!("{}: {}",lang.text("Objects"),self.objects.len()));
         egui::ScrollArea::vertical().id_source("editable_objects").max_height(150.).show(ui,|ui|{
             for o in &self.objects{
@@ -759,10 +779,10 @@ impl SceneEditor{
                 if let Some(t)=self.world.get_mut::<Transform>(o.entity){*t=r.transform();o.record=r;self.history.record(edit);self.dirty=true;}
             }
         }
-        self.material_controls(ui,lang,root);
+        });
+        ui.collapsing(lang.text("Object material"),|ui|self.material_controls(ui,lang,root));
         // Request one new frame after editing properties below the viewport.
         if self.dirty{ui.ctx().request_repaint();}
-        if !self.notice.is_empty(){ui.colored_label(Color32::LIGHT_RED,&self.notice);}
         if let Some(gpu)=&self.gpu{
             ui.label(format!("{}: {} | {}: {} KiB",lang.text(if gpu.hardware(){"Hardware GPU"}else{"Software adapter"}),gpu.label(),
                 lang.text("Tracked GPU resources"),gpu.resident_bytes()/1024));
@@ -773,6 +793,7 @@ impl SceneEditor{
         if !self.backend_notice.is_empty(){
             ui.colored_label(Color32::LIGHT_RED,format!("{}: {}",lang.text("CPU fallback"),self.backend_notice));
         }
+        });
     }
 }
 #[cfg(test)]

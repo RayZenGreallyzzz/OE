@@ -126,7 +126,7 @@ return {moving:Math.abs(b.x-ox)>1e-7,jumped,landed}}
 
 
 // Enemy movement stays horizontal and uses the same swept collision/gravity as the player.
-function platformMobStep(m,mob,actor,cfg,dt,chase){if(!Number.isFinite(mob.vy)){Object.assign(mob,platformBody(m,mob))}const speed=Math.max(0,Math.min(12,mob.speed*(mob.slowUntil>mob._time?.4375:1)/m.cellMeters)),dx=chase&&speed>0&&Math.abs(actor.x-mob.x)>.05?Math.sign(actor.x-mob.x):0;const oldX=mob.x;const result=platformStep(m,mob,{...cfg,walk:Math.max(.5,speed),run:Math.max(.5,speed),doubleJump:false},{x:dx*Math.min(1,speed/.5),run:false,jump:false},dt);return {...result,moving:Math.abs(mob.x-oldX)>1e-7}}
+function platformMobStep(m,mob,actor,cfg,dt,chase,time=0){if(!Number.isFinite(mob.vy)){Object.assign(mob,platformBody(m,mob))}const speed=Math.max(0,Math.min(12,mob.speed*(mob.slowUntil>time?.4375:1)/m.cellMeters)),dx=chase&&speed>0&&Math.abs(actor.x-mob.x)>.05?Math.sign(actor.x-mob.x):0;const oldX=mob.x;const result=platformStep(m,mob,{...cfg,walk:Math.max(.5,speed),run:Math.max(.5,speed),doubleJump:false},{x:dx*Math.min(1,speed/.5),run:false,jump:false},dt);return {...result,moving:Math.abs(mob.x-oldX)>1e-7}}
 function platformDash(m,actor,body,dx,meters){if(!body||!Number.isFinite(dx)||!Number.isFinite(meters)||meters<=0)return;platformAxis(m,body,'x',Math.sign(dx)*Math.min(Math.abs(dx),meters/m.cellMeters));actor.x=body.x;actor.y=body.y}
 function hazardHit(zones,actor,timers,time){if(!Number.isFinite(time))return null;let damage=0,name='';for(const z of zones||[]){if(!z.hazardDamage||!logicInside(z,actor)||time+1e-9<(timers[z.id]??0))continue;timers[z.id]=time+z.hazardInterval;damage+=z.hazardDamage;name=z.name}return damage?{damage:Math.min(damage,1000000),name}:null}
 

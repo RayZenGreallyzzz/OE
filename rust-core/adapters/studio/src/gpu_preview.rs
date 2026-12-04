@@ -1,8 +1,9 @@
-//! Opt-in on-demand GPU preview. Separate device; synchronous readback.
+//! Opt-in on-demand GPU preview. Separate device; bounded worker for frame rendering/readback.
 //! Retain uploaded assets across transform/camera changes, release on CPU switch.
 use oe_core::{assets::{Assets,Material},budget::Budget,compute::{ComputeBackend,DeviceKind},
     lighting::DirectionalLight,math::{Mat4,Vec3},render::{Draw,MaterialId}};
-use oe_gpu::{Gpu,graphics::{FrameTarget,GraphicsResources,RenderLimits,RenderedImage,PbrView,HdrView}};
+use oe_gpu::{Gpu,graphics::{FrameTarget,GraphicsResources,RenderLimits,RenderedImage,PbrView,HdrView,PbrSurface,ShadowView,HdrSettings,SkyView}};
+use std::{collections::HashMap,sync::mpsc,time::{Instant,Duration}};
 
 pub(crate) struct GpuPreview{
     // Drop resources before the creating device.
@@ -26,9 +27,14 @@ impl GpuPreview{
         self.resources.as_ref().map_or(0,GraphicsResources::resident_bytes)
             +self.target.as_ref().map_or(0,FrameTarget::resident_bytes)
     }
+    #[cfg(test)]
     pub fn render(&mut self,assets:&Assets,draws:&[Draw],vp:Mat4,size:(u32,u32),
         limits:RenderLimits,lit:bool,ambient:f32,direction:Vec3,pbr:Option<PbrView<'_>>,hdr:Option<HdrView<'_>>,clear:[u8;4],extra_snapshot:&[Draw])->Result<RenderedImage,String>{
-        if self.hdr_active!=hdr.is_some(){self.resources=None;self.hdr_active=hdr.is_some();}
+        self.prepare(assets,draws,size,limits,hdr.is_some(),extra_snapshot)?;
+        self.draw(draws,vp,limits,lit,ambient,direction,pbr,hdr,clear)
+    }
+    fn prepare(&mut self,assets:&Assets,draws:&[Draw],size:(u32,u32),limits:RenderLimits,hdr:bool,extra_snapshot:&[Draw])->Result<(),String>{
+        if self.hdr_active!=hdr{self.resources=None;self.hdr_active=hdr;}
         if self.resources.is_none(){
             let mut upload=Vec::new();
             upload.try_reserve_exact(draws.len()+extra_snapshot.len()).map_err(|e|e.to_string())?;
@@ -38,8 +44,14 @@ impl GpuPreview{
         }
         if self.target.as_ref().map(|t|(t.width(),t.height()))!=Some(size){
             self.target=None;
-            self.target=Some(self.gpu.create_frame_target(size.0,size.1).map_err(|e|format!("{e:?}"))?);
+            let mut target=self.gpu.create_frame_target(size.0,size.1).map_err(|e|format!("{e:?}"))?;
+            target.cache_attachments(true);
+            self.target=Some(target);
         }
+        Ok(())
+    }
+    fn draw(&mut self,draws:&[Draw],vp:Mat4,limits:RenderLimits,lit:bool,ambient:f32,direction:Vec3,
+        pbr:Option<PbrView<'_>>,hdr:Option<HdrView<'_>>,clear:[u8;4])->Result<RenderedImage,String>{
         let light=if lit{Some(DirectionalLight::new(direction,ambient)
             .ok_or("Invalid ambient light")?)}else{None};
         let resources=self.resources.as_ref().expect("prepared");
@@ -53,6 +65,81 @@ impl GpuPreview{
             self.gpu.render_to_target_lit(resources,target,draws,vp,clear,limits,light)
         }.map_err(|e|format!("{e:?}"))?;
         self.gpu.read_target(target).map_err(|e|format!("{e:?}"))
+    }
+}
+
+struct OwnedPbr{eye:Vec3,light:DirectionalLight,surfaces:HashMap<MaterialId,PbrSurface>,shadow:Option<ShadowView>}
+struct OwnedHdr{settings:HdrSettings,emission:HashMap<MaterialId,u8>,sky:Option<SkyView>}
+struct FrameJob{state:GpuPreview,draws:Vec<Draw>,vp:Mat4,limits:RenderLimits,lit:bool,ambient:f32,direction:Vec3,
+    pbr:Option<OwnedPbr>,hdr:Option<OwnedHdr>,clear:[u8;4]}
+struct Completed{state:GpuPreview,image:Result<RenderedImage,String>,elapsed:Duration}
+/// At most one submitted frame. Snapshot preparation is still synchronous;
+/// the worker owns the GPU state while rendering and mapping readback.
+pub(crate) struct AsyncPreview{
+    idle:Option<GpuPreview>,submit:mpsc::SyncSender<FrameJob>,receive:mpsc::Receiver<Completed>,
+    pending:bool,invalidate:bool,tints:HashMap<MaterialId,Material>,label:String,hardware:bool,
+    bytes:usize,last_ms:f64,
+}
+impl AsyncPreview{
+    pub fn new(budget:Budget,software:bool)->Result<Self,String>{
+        let state=GpuPreview::new(budget,software)?;
+        let label=state.label();let hardware=state.hardware();
+        let (submit,jobs)=mpsc::sync_channel::<FrameJob>(1);
+        let (results,receive)=mpsc::sync_channel::<Completed>(1);
+        std::thread::Builder::new().name("oe-preview".into()).spawn(move||{
+            while let Ok(mut j)=jobs.recv(){
+                let start=Instant::now();
+                let pbr=j.pbr.as_ref().map(|p|PbrView{eye:p.eye,light:p.light,surfaces:&p.surfaces,shadow:p.shadow});
+                let hdr=j.hdr.as_ref().map(|h|HdrView{settings:h.settings,emission:&h.emission,sky:h.sky});
+                let image=j.state.draw(&j.draws,j.vp,j.limits,j.lit,j.ambient,j.direction,pbr,hdr,j.clear);
+                if results.send(Completed{state:j.state,image,elapsed:start.elapsed()}).is_err(){break;}
+            }
+        }).map_err(|e|e.to_string())?;
+        Ok(Self{idle:Some(state),submit,receive,pending:false,invalidate:false,tints:HashMap::new(),
+            label,hardware,bytes:0,last_ms:0.})
+    }
+    pub fn label(&self)->&str{&self.label}
+    pub fn hardware(&self)->bool{self.hardware}
+    pub fn pending(&self)->bool{self.pending}
+    pub fn resident_bytes(&self)->usize{self.idle.as_ref().map_or(self.bytes,GpuPreview::resident_bytes)}
+    pub fn last_ms(&self)->f64{self.last_ms}
+    pub fn invalidate_assets(&mut self){
+        if let Some(state)=&mut self.idle{state.invalidate_assets();}
+        else{self.invalidate=true;self.tints.clear();}
+    }
+    pub fn update_tint(&mut self,id:MaterialId,material:Material){
+        if let Some(state)=&mut self.idle{state.update_tint(id,material);}
+        else if !self.invalidate{self.tints.insert(id,material);}
+    }
+    pub fn poll(&mut self)->Result<Option<RenderedImage>,String>{
+        if !self.pending{return Ok(None);}
+        match self.receive.try_recv(){
+            Ok(mut done)=>{
+                self.pending=false;self.last_ms=done.elapsed.as_secs_f64()*1000.;
+                let stale=self.invalidate||!self.tints.is_empty();
+                if self.invalidate{done.state.invalidate_assets();}
+                else{for (id,m) in self.tints.drain(){done.state.update_tint(id,m);}}
+                self.invalidate=false;self.tints.clear();
+                self.bytes=done.state.resident_bytes();self.idle=Some(done.state);
+                done.image.map(|image|if stale{None}else{Some(image)})
+            },
+            Err(mpsc::TryRecvError::Empty)=>Ok(None),
+            Err(mpsc::TryRecvError::Disconnected)=>{self.pending=false;Err("GPU worker disconnected".into())}
+        }
+    }
+    pub fn submit(&mut self,assets:&Assets,draws:&[Draw],vp:Mat4,size:(u32,u32),limits:RenderLimits,
+        lit:bool,ambient:f32,direction:Vec3,pbr:Option<PbrView<'_>>,hdr:Option<HdrView<'_>>,clear:[u8;4],extra_snapshot:&[Draw])->Result<(),String>{
+        if self.pending{return Err("GPU frame already pending".into());}
+        let state=self.idle.as_mut().ok_or("GPU worker has no idle state")?;
+        state.prepare(assets,draws,size,limits,hdr.is_some(),extra_snapshot)?;
+        self.bytes=state.resident_bytes();
+        let mut owned=Vec::new();owned.try_reserve_exact(draws.len()).map_err(|e|e.to_string())?;
+        owned.extend_from_slice(draws);
+        let pbr=pbr.map(|p|OwnedPbr{eye:p.eye,light:p.light,surfaces:p.surfaces.clone(),shadow:p.shadow});
+        let hdr=hdr.map(|h|OwnedHdr{settings:h.settings,emission:h.emission.clone(),sky:h.sky});
+        let job=FrameJob{state:self.idle.take().expect("idle"),draws:owned,vp,limits,lit,ambient,direction,pbr,hdr,clear};
+        self.submit.try_send(job).map_err(|_|"GPU worker unavailable".to_owned())?;
+        self.pending=true;Ok(())
     }
 }
 

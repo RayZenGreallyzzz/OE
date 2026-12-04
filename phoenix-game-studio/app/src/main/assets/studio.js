@@ -237,8 +237,8 @@ setupHUDDesigner();
 function logicCommit(next){const old=logicPrefs;logicPrefs=E.logicSettings(next,map.width,map.height);history([['logicPrefs',0,old,logicPrefs]]);syncLogicDesigner()}
 function logicToast(text){$('logicToast').textContent=text;$('logicToast').hidden=false;logicToastUntil=performance.now()+3500}
 function startLogic(){logicChanges.clear();logicRun=E.logicRuntime(logicPrefs,map.width,map.height);$('logicButton').hidden=!logicPrefs.enabled||!logicPrefs.rules.some(r=>r.enabled&&r.event==='button');$('logicToast').hidden=true;logicToastUntil=0}
-function stopLogic(){for(const c of [...logicChanges.values()].reverse())map[c[0]][c[1]]=c[2];logicChanges.clear();logicRun=null;$('logicButton').hidden=true;$('logicToast').hidden=true;logicToastUntil=0;dirty=true}
-function logicCell(layer,i,v){if(map[layer][i]===v)return false;const key=layer+':'+i;if(!logicChanges.has(key))logicChanges.set(key,[layer,i,map[layer][i]]);map[layer][i]=v;return true}
+function stopLogic(){E.logicRollback(map,logicChanges);logicRun=null;$('logicButton').hidden=true;$('logicToast').hidden=true;logicToastUntil=0;dirty=true}
+function logicCell(layer,i,v){return E.logicCellWrite(map,logicChanges,layer,i,v)}
 function logicAction(r,z){if(r.action==='message'){logicToast(r.actionText);return true}
 if(r.action==='gold'&&arenaState){arenaState.gold=Math.min(1e9,arenaState.gold+Math.round(r.actionValue));refreshArenaHUD();return true}
 if(r.action==='heal'&&arenaState&&arenaState.hp>0){const v=A.stats(arenaState);arenaState.hp=Math.min(v.hp,arenaState.hp+Math.round(v.hp*r.actionValue/100));refreshArenaHUD();return true}

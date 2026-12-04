@@ -112,7 +112,8 @@ fn stl(b:&[u8],l:GlbLimits,budget:&Budget)->Result<ImportedMesh,GlbError>{
         let mut t=line.split_whitespace();
         if t.next()!=Some("facet")||t.next()!=Some("normal"){return Err(GlbError::Invalid);}
         let _=position(&mut t)?;if t.next().is_some(){return Err(GlbError::Invalid);}
-        if lines.next().map(|s|s.split_whitespace().collect::<Vec<_>>())!=Some(vec!["outer","loop"]){return Err(GlbError::Invalid);}
+        let mut outer=lines.next().ok_or(GlbError::Invalid)?.split_whitespace();
+        if outer.next()!=Some("outer")||outer.next()!=Some("loop")||outer.next().is_some(){return Err(GlbError::Invalid);}
         for _ in 0..3{
             let mut t=lines.next().ok_or(GlbError::Invalid)?.split_whitespace();
             if t.next()!=Some("vertex"){return Err(GlbError::Invalid);}

@@ -281,6 +281,61 @@ mod tests{
         if let Ok(Asset::Mesh(mesh))=&q.entries[2].result{assert!(crate::model_preview::ModelPreview::new(mesh).check_preview(mesh));}assert!(q.entries[3].result.is_ok());
         assert_eq!(q.budget.used(),8+3*std::mem::size_of::<oe_core::assets::Vertex>()+12);q.entries.clear();assert_eq!(q.budget.used(),0);fs::remove_dir_all(root).unwrap();
     }
+    #[test]fn embedded_glb_texture_survives_scene_roundtrip(){
+        let root=std::env::temp_dir().join(format!("oe-embedded-scene-{}",std::process::id()));
+        let _=fs::remove_dir_all(&root);fs::create_dir_all(&root).unwrap();
+        let original=glb_fixture();
+        let json_len=u32::from_le_bytes(original[12..16].try_into().unwrap()) as usize;
+        let bin_at=20+json_len+8;
+        let mut bin=original[bin_at..bin_at+66].to_vec();
+        while bin.len()%4!=0{bin.push(0);}
+        let start=bin.len();bin.extend_from_slice(PNG);let declared=bin.len();
+        let mut json=std::str::from_utf8(&original[20..20+json_len]).unwrap().trim_end().to_owned();
+        json=json.replace("\"byteLength\":66",&format!("\"byteLength\":{declared}"));
+        json=json.replace("\"byteOffset\":60,\"byteLength\":6}]",&format!("\"byteOffset\":60,\"byteLength\":6}},{{\"buffer\":0,\"byteOffset\":{start},\"byteLength\":{}}}]",PNG.len()));
+        json=json.replace("\"indices\":2}","\"indices\":2,\"material\":0}");
+        json.pop();
+        json.push_str(",\"images\":[{\"bufferView\":2,\"mimeType\":\"image/png\"}],\"textures\":[{\"source\":0}],\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0.2,\"roughnessFactor\":0.8}}]}");
+        let mut json=json.into_bytes();while json.len()%4!=0{json.push(b' ');}while bin.len()%4!=0{bin.push(0);}
+        let mut bytes=b"glTF".to_vec();bytes.extend(2u32.to_le_bytes());bytes.extend(((28+json.len()+bin.len()) as u32).to_le_bytes());
+        bytes.extend((json.len() as u32).to_le_bytes());bytes.extend(b"JSON");bytes.extend(json);
+        bytes.extend((bin.len() as u32).to_le_bytes());bytes.extend(b"BIN\0");bytes.extend(bin);
+        let input=root.join("textured.glb");let lib=root.join("library");fs::write(&input,bytes).unwrap();
+        let budget=Budget::new(MEMORY);
+        let loaded=read_asset_store(&input,&budget,Some(&lib)).unwrap();
+        let source=loaded.saved.as_ref().unwrap().file_name().unwrap().to_str().unwrap();
+        let Asset::Mesh(mesh)=&loaded.asset else{panic!("mesh fixture")};
+        let mat=mesh.material().expect("embedded material");
+        let color=mat.image.as_ref().unwrap().rgba();
+        let mut scene=crate::scene_editor::SceneEditor::new(budget.clone());
+        scene.add(source,Some(mesh)).unwrap();
+        let records=scene.records();assert_eq!(records[0].material.surface.metallic,51);assert_eq!(records[0].material.surface.roughness,204);
+        let frame=scene.test_frame();assert!(frame.rgba().chunks_exact(4).any(|p|p[..3]==color[..3]&&p[3]==255));drop(frame);
+        drop(scene);drop(loaded);fs::remove_file(input).unwrap();
+        let mut restored=crate::scene_editor::SceneEditor::restore(&records,Some(&lib),budget.clone()).unwrap();
+        assert_eq!(restored.records(),records);
+        let frame=restored.test_frame();assert!(frame.rgba().chunks_exact(4).any(|p|p!=[15,20,31,255]));drop(frame);
+        drop(restored);assert_eq!(budget.used(),0);fs::remove_dir_all(root).unwrap();
+    }
+    #[test]fn obj_stl_library_scene_roundtrip(){
+        let root=std::env::temp_dir().join(format!("oe-static-mesh-scene-{}",std::process::id()));
+        let _=fs::remove_dir_all(&root);fs::create_dir_all(&root).unwrap();
+        let budget=Budget::new(MEMORY);let lib=root.join("library");
+        let mut scene=crate::scene_editor::SceneEditor::new(budget.clone());
+        for (name,bytes) in [("triangle.obj",b"v -0.5 -0.5 0\nv 0.5 -0.5 0\nv 0 0.5 0\nf 1 2 3\n".as_slice()),
+            ("triangle.stl",b"solid triangle\nfacet normal 0 0 1\nouter loop\nvertex -0.5 -0.5 0\nvertex 0.5 -0.5 0\nvertex 0 0.5 0\nendloop\nendfacet\nendsolid triangle\n".as_slice())]{
+            let path=root.join(name);fs::write(&path,bytes).unwrap();
+            let loaded=read_asset_store(&path,&budget,Some(&lib)).unwrap();
+            let source=loaded.saved.as_ref().unwrap().file_name().unwrap().to_str().unwrap();
+            let Asset::Mesh(mesh)=&loaded.asset else{panic!("static mesh fixture")};
+            assert_eq!(mesh.indices().len(),3);
+            scene.add(source,Some(mesh)).unwrap();fs::remove_file(path).unwrap();
+        }
+        let records=scene.records();drop(scene);
+        let restored=crate::scene_editor::SceneEditor::restore(&records,Some(&lib),budget.clone()).unwrap();
+        assert_eq!(restored.records(),records);drop(restored);assert_eq!(budget.used(),0);
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]fn imported_mesh_scene_roundtrip_and_shared_geometry(){
         let root=std::env::temp_dir().join(format!("oe-scene-asset-{}",std::process::id()));
         let _=fs::remove_dir_all(&root);fs::create_dir_all(&root).unwrap();

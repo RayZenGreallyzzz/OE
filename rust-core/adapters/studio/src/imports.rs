@@ -240,6 +240,30 @@ mod tests{
         out.extend((json.len() as u32).to_le_bytes());out.extend(b"JSON");out.extend(json);
         out.extend((bin.len() as u32).to_le_bytes());out.extend(b"BIN\0");out.extend(bin);out
     }
+    #[test]fn library_direct_placement_and_bmp_scene_restore(){
+        let root=std::env::temp_dir().join(format!("oe-bmp-scene-{}",std::process::id()));
+        let _=fs::remove_dir_all(&root);fs::create_dir_all(&root).unwrap();
+        let path=root.join("test.bmp");
+        // 1x1 uncompressed 24-bit BMP, red pixel plus row padding.
+        let mut bmp=vec![0u8;58];bmp[..2].copy_from_slice(b"BM");
+        bmp[2..6].copy_from_slice(&58u32.to_le_bytes());bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes());bmp[18..22].copy_from_slice(&1u32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&1u32.to_le_bytes());bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bmp[28..30].copy_from_slice(&24u16.to_le_bytes());bmp[56]=255;
+        fs::write(&path,&bmp).unwrap();
+        let mut q=Imports::new(Some(root.join("inbox")));let ctx=egui::Context::default();
+        let saved=read_asset_store(&path,&q.budget,q.library_root()).unwrap().saved.unwrap();
+        q.queue.push_back((saved,false,true));
+        for _ in 0..500{q.poll(&ctx,true);if q.idle(){break;}thread::sleep(Duration::from_millis(10));}
+        assert!(q.idle());assert!(q.take_placement());assert!(!q.take_placement());
+        let (name,image)=q.selected_image().unwrap();assert_eq!(image.rgba(),&[255,0,0,255]);
+        let mut scene=crate::scene_editor::SceneEditor::new(q.budget());
+        scene.add_image(name,image).unwrap();scene.focus_selected();
+        let records=scene.records();
+        let restored=crate::scene_editor::SceneEditor::restore(&records,q.library_root(),q.budget()).unwrap();
+        assert_eq!(restored.records(),records);
+        drop(restored);drop(scene);drop(q);fs::remove_dir_all(root).unwrap();
+    }
     #[test]fn real_batch_continues_after_invalid_file(){
         let root=std::env::temp_dir().join(format!("oe-import-{}",std::process::id()));
         let _=fs::remove_dir_all(&root);fs::create_dir_all(&root).unwrap();

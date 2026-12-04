@@ -446,6 +446,23 @@ mod tests{
     fn limits()->GlbLimits{GlbLimits{json_allowance:1024*1024,..GlbLimits::default()}}
     fn budget()->Budget{Budget::new(2*1024*1024)}
     #[test]
+    fn complete_static_scene_with_transformed_meshes(){
+        let (mut j,bin)=fixture();let b=budget();
+        let part=j["meshes"][0]["primitives"][0].clone();
+        j["meshes"][0]["primitives"]=json!([part.clone(),part.clone()]);
+        j["meshes"].as_array_mut().unwrap().push(json!({"primitives":[part]}));
+        j["nodes"]=json!([{"translation":[2,0,0],"children":[1,2]},{"mesh":0},{"mesh":1,"translation":[0,3,0]}]);
+        j["scenes"]=json!([{"nodes":[0]}]);j["scene"]=json!(0);
+        let m=decode_glb_scene_geometry(&pack(&j,&bin),limits(),&b).unwrap();
+        assert_eq!(m.indices(),&[0,1,2,3,4,5,6,7,8]);
+        assert_eq!(m.vertices()[0].position,Vec3::new(1.5,-0.5,0.));
+        assert_eq!(m.vertices()[6].position,Vec3::new(1.5,2.5,0.));
+        drop(m);assert_eq!(b.used(),0);
+        assert!(decode_glb_scene_geometry(&pack(&j,&bin),GlbLimits{max_indices:8,..limits()},&b).is_err());
+        j["nodes"][1]["children"]=json!([0]);
+        assert!(decode_glb_scene_geometry(&pack(&j,&bin),limits(),&b).is_err());assert_eq!(b.used(),0);
+    }
+    #[test]
     fn interleaved_geometry_and_budget(){
         let (j,bin)=fixture();let b=budget();
         let mesh=decode_glb(&pack(&j,&bin),0,0,limits(),&b).unwrap();

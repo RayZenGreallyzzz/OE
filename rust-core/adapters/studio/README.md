@@ -921,3 +921,27 @@ No physical performance improvement measured. Added software Vulkan
 worker and cache tests; V25 build pending. VersionCode 25 source only,
 no signed APK distributed. Next: verify CI and fix regressions, measure
 actual device responsiveness, complete release-signing/device QA.
+
+## V26 candidate — asset import and placement repair
+
+The V25 Android screenshot exposed the old 3,000-triangle sampled
+wireframe in the resource workspace. Replaced it with a solid,
+depth-tested, face-lit 384x216 reference preview of every decoded
+triangle (explicit one-million-triangle preview limit; error rather
+than sampling). No geometry duplication in that preview. Added direct
+library-to-scene placement through the import worker, inline placement
+button and automatic framing of the selected model. Raster formats:
+PNG, JPEG, BMP, WebP, GIF (static), TIFF (default image), TGA, ICO,
+PNM. Stored original bytes are preserved and each decoded raster can
+be used as sprite, base texture or normal map. Non-PNG raster decoding
+uses image 0.24.9 with explicit dimension and cooperative memory limits;
+the decoder allocation limit is not a hard process memory cap.
+GLB scene import now flattens all supported triangle primitives in the
+default scene with node transforms, bounded by total geometry and memory.
+Static geometry only: original GLB textures/materials, skinning, morph
+targets, animations, sparse accessors, compression and external buffers
+remain unsupported. Existing single-primitive APIs unchanged.
+New scene hierarchy, limits, direct-placement and format regression tests.
+This is a source candidate; CI and physical device QA required before
+distribution. Further format priorities: OBJ/MTL, glTF + external files,
+FBX, STL, PLY, DAE, SVG, PSD, DDS/KTX2, audio and animation.

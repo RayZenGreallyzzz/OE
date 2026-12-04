@@ -37,6 +37,18 @@ final class RecoveryPolicy {
         // Exclude special-use, documentation, transition and non-global IPv6.
         return !(x==32&&y==1&&(z<2||z==13&&(b[3]&255)==184))&&!(x==32&&y==2)&&!(x==63&&(y&240)==240);
     }
+    static int kind(String u,String mime){
+        String path=URI.create(u).getPath().toLowerCase(Locale.ROOT),m=mime==null?"":mime.toLowerCase(Locale.ROOT);
+        if(m.startsWith("image/")||path.matches(".*\\.(png|jpe?g|webp|gif|avif|svg|ico|ktx2?|dds)$"))return 1;
+        if(path.matches(".*\\.(glb|gltf)$")||m.startsWith("model/"))return 4;
+        if(path.matches(".*\\.(json|tmx|tsx|atlas|map)$")||m.contains("json"))return 3;
+        if(path.matches(".*\\.(html?|css|m?js|wasm)$")||m.contains("html")||m.contains("javascript")||m.contains("css"))return 2;
+        if(m.startsWith("audio/")||m.startsWith("video/")||path.matches(".*\\.(ogg|mp3|wav|m4a|mp4|webm)$"))return 5;
+        return 6;
+    }
+    static boolean matches(int filter,String url,String mime,String status){
+        if(filter<=0)return true;if(filter==7)return "missing".equals(status)||"paused".equals(status);if(filter==8)return "original".equals(status);return kind(url,mime)==filter;
+    }
     static long rangeRemaining(String range,long offset,long length){
         if(range==null||offset<=0)return -1;
         Matcher m=Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)").matcher(range);

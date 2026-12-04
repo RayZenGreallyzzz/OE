@@ -25,6 +25,15 @@ public class RecoveryPolicyTest {
         check(RecoveryPolicy.rangeRemaining("bytes 3-5/6",3,4)==-1);
         check(RecoveryPolicy.rangeRemaining("bytes 3-9223372036854775807/9223372036854775807",3,-1)==-1);
         check(RecoveryPolicy.rangeRemaining(null,3,3)==-1);
+        check(RecoveryPolicy.kind("https://example.com/a.PNG?v=1","")==1);
+        check(RecoveryPolicy.kind("https://example.com/a","text/html")==2);
+        check(RecoveryPolicy.kind("https://example.com/world.json","application/json")==3);
+        check(RecoveryPolicy.kind("https://example.com/mesh.gltf","application/json")==4);
+        check(RecoveryPolicy.kind("https://example.com/a.mp3","")==5);
+        check(RecoveryPolicy.kind("https://example.com/a.bin","")==6);
+        check(RecoveryPolicy.matches(7,"https://example.com/a","", "missing"));
+        check(!RecoveryPolicy.matches(7,"https://example.com/a","", "original"));
+        check(RecoveryPolicy.matches(8,"https://example.com/a","", "original"));
         System.out.println("Recovery policy: "+n+" checks passed");
     }
 }

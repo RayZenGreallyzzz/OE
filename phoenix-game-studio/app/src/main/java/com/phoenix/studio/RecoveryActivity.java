@@ -14,7 +14,10 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.*;
 import java.util.zip.*;
@@ -27,12 +30,16 @@ public final class RecoveryActivity extends Activity {
     private static final int BUF=256*1024,SAVE_ZIP=701,MAX_FILES=10000;
     private static final AtomicBoolean ACTIVE=new AtomicBoolean();
     private final AtomicBoolean stop=new AtomicBoolean();
-    private volatile Call current;
+    private final Set<Call> calls=ConcurrentHashMap.newKeySet();
+    private final ThreadLocal<Call> current=new ThreadLocal<>();
+    private final Object reportLock=new Object();
+    private final Set<String> checked=new LinkedHashSet<>();
+    private int workers=2;
     private boolean busy=false;
     private File root;
     private final LinkedHashMap<String,JSONObject> rows=new LinkedHashMap<>();
     private final List<String> shown=new ArrayList<>();
-    private EditText project,url,budget;private ListView list;private TextView status;
+    private EditText project,url,budget,workerCount,search;private Spinner filter;private ListView list;private TextView status;
     private Button open,add,download,pause,zip,all,clear;
     private long used,limit;
     private final OkHttpClient client=new OkHttpClient.Builder()
@@ -48,43 +55,51 @@ public final class RecoveryActivity extends Activity {
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
         LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);l.setPadding(dp(10),dp(8),dp(10),dp(8));
-        TextView title=new TextView(this);title.setText("Phoenix Recovery 0.2 · публичные файлы");title.setTextSize(19);l.addView(title);
+        TextView title=new TextView(this);title.setText("Phoenix Recovery 0.3 · публичные файлы");title.setTextSize(19);l.addView(title);
         project=edit("Имя проекта (латиница)",getPreferences(0).getString("project","game"));
         open=button("Открыть",this::openProject);row(l,project,open);
         url=edit("https://адрес-игры","");url.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);l.addView(url);
         add=button("＋ URL",this::addUrl);
-        budget=edit("Лимит ГиБ (0 = без лимита)","10");budget.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);row(l,add,budget);
+        budget=edit("Лимит ГиБ (0 = без лимита)","10");budget.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);workerCount=edit("Потоки 1–8","2");workerCount.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);row(l,add,budget,workerCount);
         download=button("Скачать выбранные",this::confirmDownload);pause=button("Пауза",this::cancel);row(l,download,pause);
         all=button("Выбрать все",()->selectAll(true));clear=button("Снять выбор",()->selectAll(false));zip=button("ZIP",this::chooseZip);row(l,all,clear,zip);
         status=new TextView(this);status.setText("Откройте проект, добавьте адрес своей игры.");status.setTextSize(14);l.addView(status);
+        filter=new Spinner(this);filter.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Все типы","Изображения","Код","Карты / JSON","Модели","Звук / видео","Прочее","Ошибки","Скачанные"}));search=edit("Поиск по URL","");row(l,filter,search);
         list=new ListView(this);list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);l.addView(list,new LinearLayout.LayoutParams(-1,0,1));
-        TextView note=new TextView(this);note.setText("HTTPS · выбор файлов вручную. Загружаем только разрешённые публичные ресурсы; серверный код не восстанавливается.");note.setTextSize(12);l.addView(note);
+        list.setOnItemClickListener((parent,v,pos,id)->{String u=shown.get(pos);if(list.isItemChecked(pos))checked.add(u);else checked.remove(u);});
+        list.setOnItemLongClickListener((parent,v,pos,id)->{if(!busy)preview(shown.get(pos));return true;});
+        filter.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int i,long id){if(!busy)refresh();}public void onNothingSelected(AdapterView<?> p){}});
+        search.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int before,int count){if(!busy)refresh();}public void afterTextChanged(android.text.Editable e){}});
+        TextView note=new TextView(this);note.setText("HTTPS · долгий тап по скачанному файлу — предпросмотр. Выбор сохраняется при фильтрации. Загружаем только разрешённые публичные ресурсы; серверный код не восстанавливается.");note.setTextSize(12);l.addView(note);
         setContentView(l);openProject();
     }
     private void message(String s){if(!isDestroyed())status.setText(s);}
     private void post(String s){runOnUiThread(()->message(s));}
-    private void setBusy(boolean value){busy=value;for(View v:new View[]{project,open,url,add,budget,download,zip,all,clear,list})v.setEnabled(!value);pause.setEnabled(value);}
-    private void selectAll(boolean yes){for(int i=0;i<shown.size();i++)list.setItemChecked(i,yes);}
+    private void setBusy(boolean value){busy=value;for(View v:new View[]{project,open,url,add,budget,workerCount,download,zip,all,clear,list,filter,search})v.setEnabled(!value);pause.setEnabled(value);}
+    private void selectAll(boolean yes){for(int i=0;i<shown.size();i++){list.setItemChecked(i,yes);if(yes)checked.add(shown.get(i));else checked.remove(shown.get(i));}message("Выбрано всего: "+checked.size());}
     private void refresh(){
         shown.clear();List<String> labels=new ArrayList<>();
         for(Map.Entry<String,JSONObject> e:rows.entrySet()){
-            shown.add(e.getKey());JSONObject r=e.getValue();
+            JSONObject r=e.getValue();String u=e.getKey(),q=search.getText().toString().trim().toLowerCase(Locale.ROOT);int type=filter.getSelectedItemPosition();
+            if(!u.toLowerCase(Locale.ROOT).contains(q)||!RecoveryPolicy.matches(type,u,r.optString("mime"),r.optString("status")))continue;
+            shown.add(u);
             labels.add(r.optString("status","pending")+" · "+r.optLong("size",0)/1024+" КиБ\n"+e.getKey()+(r.has("error")?"\n"+r.optString("error"):""));
         }
-        list.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_list_item_multiple_choice,labels));list.clearChoices();
+        list.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_list_item_multiple_choice,labels));list.clearChoices();for(int i=0;i<shown.size();i++)if(checked.contains(shown.get(i)))list.setItemChecked(i,true);
     }
     private static byte[] readSmall(InputStream in,long max)throws IOException{
         ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[65536];long n=0;int k;
         while((k=in.read(b))!=-1){n+=k;if(n>max)throw new IOException("Лимит анализа/метаданных");out.write(b,0,k);}return out.toByteArray();
     }
     private AtomicFile report(){return new AtomicFile(new File(root,"recovery-report.json"));}
-    private void save()throws Exception{
+    private void save()throws Exception{synchronized(reportLock){
         JSONArray a=new JSONArray();for(JSONObject r:rows.values())a.put(r);
         JSONObject obj=new JSONObject().put("format","phoenix-recovery-android-1").put("updated",System.currentTimeMillis()).put("files",a);
         byte[] b=obj.toString().getBytes(StandardCharsets.UTF_8);if(b.length>MAX_REPORT)throw new IOException("Отчёт слишком большой");
         AtomicFile af=report();FileOutputStream out=af.startWrite();
         try{out.write(b);af.finishWrite(out);}catch(Exception ex){af.failWrite(out);throw ex;}
-    }
+    }}
+    private void commit(String u,JSONObject r)throws Exception{synchronized(reportLock){rows.put(u,new JSONObject(r.toString()));save();}}
     private void openProject(){
         if(busy||ACTIVE.get())return;
         String name=project.getText().toString().trim();if(!name.matches("[A-Za-z0-9_-]{1,40}")){message("Имя проекта: латиница, цифры, _ и -");return;}
@@ -99,7 +114,7 @@ public final class RecoveryActivity extends Activity {
                 if(files.length()>MAX_FILES)throw new IOException("Слишком много файлов");
                 for(int i=0;i<files.length();i++){JSONObject r=files.getJSONObject(i);String u=RecoveryPolicy.url(r.getString("url"),null);loaded.put(u,r);}
             }
-            root=candidate;rows.clear();rows.putAll(loaded);getPreferences(0).edit().putString("project",name).apply();refresh();
+            root=candidate;checked.clear();rows.clear();rows.putAll(loaded);getPreferences(0).edit().putString("project",name).apply();refresh();
             message("Проект "+name+" · "+rows.size()+" файлов · свободно "+String.format(Locale.US,"%.1f",root.getUsableSpace()/(double)GIB)+" ГиБ");
         }catch(Exception ex){message("Ошибка: "+ex.getMessage());}
         setBusy(false);
@@ -107,17 +122,17 @@ public final class RecoveryActivity extends Activity {
     private void addUrl(){
         if(root==null||busy)return;
         try{
-            String u=RecoveryPolicy.url(url.getText().toString(),null);List<String> old=selection();putUrl(u);save();refresh();old.add(u);for(String x:old)list.setItemChecked(shown.indexOf(x),true);url.setText("");message("URL добавлен. Выберите файлы и нажмите «Скачать».");
+            String u=RecoveryPolicy.url(url.getText().toString(),null);putUrl(u);save();checked.add(u);refresh();url.setText("");message("URL добавлен. Выберите файлы и нажмите «Скачать».");
         }catch(Exception ex){message("Ошибка: "+ex.getMessage());}
     }
-    private void putUrl(String u)throws Exception{
+    private void putUrl(String u)throws Exception{synchronized(reportLock){
         if(rows.containsKey(u))return;if(rows.size()>=MAX_FILES)throw new IOException("Лимит списка 10000 URL; создайте другой проект");
         rows.put(u,new JSONObject().put("url",u).put("status","pending"));
-    }
-    private List<String> selection(){SparseBooleanArray a=list.getCheckedItemPositions();List<String> selected=new ArrayList<>();for(int i=0;i<shown.size();i++)if(a.get(i))selected.add(shown.get(i));return selected;}
+    }}
+    private List<String> selection(){return new ArrayList<>(checked); }
     private void confirmDownload(){
         if(root==null||busy)return;List<String> selected=selection();if(selected.isEmpty()){message("Выберите хотя бы один файл");return;}
-        try{double n=Double.parseDouble(budget.getText().toString());if(!Double.isFinite(n)||n<0||n>100000)throw new Exception();limit=(long)(n*GIB);}catch(Exception ex){message("Неверный лимит ГиБ");return;}
+        try{double n=Double.parseDouble(budget.getText().toString());if(!Double.isFinite(n)||n<0||n>100000)throw new Exception();limit=(long)(n*GIB);workers=Integer.parseInt(workerCount.getText().toString());if(workers<1||workers>8)throw new Exception();}catch(Exception ex){message("Проверьте лимит ГиБ и число потоков (1–8)");return;}
         Set<String> hosts=new TreeSet<>();for(String s:selected)hosts.add(RecoveryPolicy.host(s));
         String names=String.join("\n",hosts);if(names.length()>3000){message("Слишком много разных доменов; скачивайте группами");return;}
         new AlertDialog.Builder(this).setTitle("Подтверждение загрузки").setMessage("Скачивать "+selected.size()+" публичных файлов своих игр (или с разрешением) с доменов:\n"+names+"\nБез cookies и авторизации.")
@@ -129,10 +144,10 @@ public final class RecoveryActivity extends Activity {
         stop.set(false);setBusy(true);
         new Thread(()->{
             try{job.run();}catch(Exception ex){post(stop.get()?"Приостановлено. Выберите файлы для продолжения.":"Ошибка: "+ex.getMessage());}
-            finally{current=null;ACTIVE.set(false);runOnUiThread(()->{if(!isDestroyed()){refresh();setBusy(false);}});}
+            finally{calls.clear();ACTIVE.set(false);runOnUiThread(()->{if(!isDestroyed()){refresh();setBusy(false);}});}
         },"phoenix-recovery").start();
     }
-    private void cancel(){stop.set(true);Call c=current;if(c!=null)c.cancel();if(busy)message("Остановка…");}
+    private void cancel(){stop.set(true);for(Call c:calls)c.cancel();if(busy)message("Остановка…");}
     @Override protected void onStop(){if(busy)cancel();super.onStop();}
     @Override public void onBackPressed(){if(busy){cancel();return;}super.onBackPressed();}
     private void checkStop()throws IOException{if(stop.get())throw new InterruptedIOException("Приостановлено");}
@@ -141,19 +156,38 @@ public final class RecoveryActivity extends Activity {
     private String digest(File f)throws Exception{
         MessageDigest m=MessageDigest.getInstance("SHA-256");byte[] b=new byte[BUF];try(InputStream in=new FileInputStream(f)){int n;while((n=in.read(b))!=-1){checkStop();m.update(b,0,n);}}return RecoveryPolicy.hex(m.digest());
     }
-    private void runDownloads(List<String> urls)throws Exception{
-        used=disk(local("originals"));int done=0;
-        for(String u:urls){checkStop();JSONObject r=rows.get(u);
-            try{fetch(u,r,done+1,urls.size());}
-            catch(Exception ex){if(!"original".equals(r.optString("status"))){r.put("status",stop.get()?"paused":"missing");r.put("error",stop.get()?"Приостановлено":String.valueOf(ex.getMessage()));}else r.put("note","Анализ не завершён");}
-            save();done++;
-        }
-        post((stop.get()?"Приостановлено: ":"Обработано: ")+done+"/"+urls.size()+" · список обновлён. Выберите найденные зависимости или ZIP.");
+    private synchronized void reserve(long n)throws IOException{
+        if(limit>0&&n>limit-used)throw new IOException("Лимит проекта; увеличьте ГиБ или установите 0");
+        if(root.getUsableSpace()<n+32L*1024*1024)throw new IOException("Недостаточно свободного места");
+        used+=n;
     }
+    private synchronized void release(long n){used=Math.max(0,used-n);}
+    private void runDownloads(List<String> urls)throws Exception{
+        used=disk(local("originals"));AtomicInteger next=new AtomicInteger(),done=new AtomicInteger();
+        ExecutorService pool=Executors.newFixedThreadPool(Math.min(workers,urls.size()));
+        List<Future<?>> jobs=new ArrayList<>();
+        for(int i=0;i<Math.min(workers,urls.size());i++)jobs.add(pool.submit(()->{
+            while(!stop.get()){
+                int index=next.getAndIncrement();if(index>=urls.size())break;
+                String u=urls.get(index);JSONObject r;
+                synchronized(reportLock){r=new JSONObject(rows.get(u).toString());}
+                try{fetch(u,r,index+1,urls.size());}
+                catch(Exception ex){if(!"original".equals(r.optString("status"))){r.put("status",stop.get()?"paused":"missing");r.put("error",stop.get()?"Приостановлено":String.valueOf(ex.getMessage()));}else r.put("note","Анализ не завершён");}
+                finally{forgetCall();}
+                commit(u,r);int count=done.incrementAndGet();post("Обработано "+count+"/"+urls.size()+" · потоков "+workers);
+            }
+            return null;
+        }));
+        pool.shutdown();Exception error=null;
+        for(Future<?> f:jobs)try{f.get();}catch(ExecutionException ex){if(error==null)error=new IOException("Ошибка записи отчёта",ex.getCause());stop.set(true);for(Call c:calls)c.cancel();}
+        if(error!=null)throw error;
+        post((stop.get()?"Приостановлено: ":"Обработано: ")+done.get()+"/"+urls.size()+" · список обновлён.");
+    }
+    private void forgetCall(){Call old=current.get();if(old!=null)calls.remove(old);current.remove();}
     private Response request(String u,Map<String,String> headers)throws Exception{
-        Request.Builder b=new Request.Builder().url(u).get().header("User-Agent","Phoenix-Recovery-Android/0.2").header("Accept-Encoding","identity");
+        Request.Builder b=new Request.Builder().url(u).get().header("User-Agent","Phoenix-Recovery-Android/0.3").header("Accept-Encoding","identity");
         for(Map.Entry<String,String> h:headers.entrySet())b.header(h.getKey(),h.getValue());
-        checkStop();current=client.newCall(b.build());return current.execute();
+        checkStop();forgetCall();Call c=client.newCall(b.build());current.set(c);calls.add(c);if(stop.get())c.cancel();return c.execute();
     }
     private Response follow(String seed,Map<String,String> headers)throws Exception{
         String u=seed;
@@ -171,7 +205,7 @@ public final class RecoveryActivity extends Activity {
     private static boolean strong(String e){return e!=null&&e.startsWith("\"")&&e.endsWith("\"")&&e.length()<=1024;}
     private void fetch(String u,JSONObject r,int index,int total)throws Exception{
         String path=RecoveryPolicy.path(u);File dest=local(path),part=local(path+".part");
-        if(!dest.getParentFile().isDirectory()&&!dest.getParentFile().mkdirs())throw new IOException("Папка недоступна");
+        if(!dest.getParentFile().isDirectory()&&!dest.getParentFile().mkdirs()&&!dest.getParentFile().isDirectory())throw new IOException("Папка недоступна");
         if("original".equals(r.optString("status"))&&dest.isFile()&&dest.length()==r.optLong("size")&&digest(dest).equals(r.optString("sha256"))){scan(dest,r);return;}
         r.put("status","pending");r.remove("error");
         long offset=part.isFile()?part.length():0;String tag=r.optString("etag"),previousFinal=r.optString("final_url");
@@ -192,30 +226,51 @@ public final class RecoveryActivity extends Activity {
                 long rem=RecoveryPolicy.rangeRemaining(response.header("Content-Range"),offset,expected);
                 if(!resume||rem<0||!tag.equals(response.header("ETag"))||!previousFinal.equals(finalUrl))throw new IOException("Некорректный Range/ETag");
                 expected=rem;
-            }else{if(part.exists()){long old=part.length();if(!part.delete())throw new IOException("Не удалось заменить часть");used=Math.max(0,used-old);}offset=0;}
-            r.put("etag",response.header("ETag","")).put("final_url",finalUrl).put("status","downloading").put("path",path);save();
+            }else{if(part.exists()){long old=part.length();if(!part.delete())throw new IOException("Не удалось заменить часть");release(old);}offset=0;}
+            r.put("etag",response.header("ETag","")).put("final_url",finalUrl).put("status","downloading").put("path",path);commit(u,r);
             long received=0,last=0;byte[] b=new byte[BUF];
             try(InputStream in=body.byteStream();FileOutputStream out=new FileOutputStream(part,offset>0)){
                 int n;while((n=in.read(b))!=-1){checkStop();if(expected>=0&&received+n>expected)throw new IOException("Ответ длиннее заявленного");
-                    if(limit>0&&used+n>limit)throw new IOException("Лимит проекта; увеличьте ГиБ или установите 0");
-                    if(root.getUsableSpace()<n+32L*1024*1024)throw new IOException("Недостаточно свободного места");
-                    out.write(b,0,n);received+=n;used+=n;
+                    reserve(n);out.write(b,0,n);received+=n;
                     if(System.currentTimeMillis()-last>500){last=System.currentTimeMillis();post(index+"/"+total+" · "+String.format(Locale.US,"%.1f МиБ",(offset+received)/1048576.0)+" · "+u);}
                 }out.getFD().sync();
             }
             if(expected>=0&&received!=expected)throw new IOException("Неполный ответ");
             String sha=digest(part);long old=dest.isFile()?dest.length():0;
             java.nio.file.Files.move(part.toPath(),dest.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            used=Math.max(0,used-old);r.put("status","original").put("path",path).put("size",dest.length()).put("sha256",sha).put("date",System.currentTimeMillis());r.remove("error");save();
+            release(old);r.put("status","original").put("path",path).put("size",dest.length()).put("sha256",sha).put("date",System.currentTimeMillis());r.remove("error");commit(u,r);
             scan(dest,r);
-        }finally{current=null;}
+        }finally{forgetCall();}
     }
     private void scan(File f,JSONObject r)throws Exception{
         String mime=r.optString("mime");String u=r.optString("final_url",r.getString("url"));
         if(!mime.contains("html")&&!mime.contains("javascript")&&!mime.contains("css")&&!mime.contains("json")&&!URI.create(u).getPath().matches("(?i).*\\.(html?|m?js|css|json|map|gltf)$"))return;
         if(f.length()>SCAN){r.put("note","Текст больше 8 МиБ: анализ пропущен, оригинал сохранён");return;}
         String text;try(InputStream in=new FileInputStream(f)){text=new String(readSmall(in,SCAN),StandardCharsets.UTF_8);}
-        for(String link:RecoveryPolicy.links(text,u)){checkStop();if(rows.size()>=MAX_FILES){r.put("note","Лимит списка 10000 URL");break;}putUrl(link);}
+        for(String link:RecoveryPolicy.links(text,u)){checkStop();try{putUrl(link);}catch(IOException ex){r.put("note","Лимит списка 10000 URL");break;}}
+    }
+    private void preview(String u){
+        JSONObject r=rows.get(u);if(r==null)return;
+        String details=u+"\n"+r.optString("status")+"\n"+r.optString("mime")+"\n"+r.optLong("size")+" байт\nSHA-256: "+r.optString("sha256","—");
+        if(!"original".equals(r.optString("status"))){new AlertDialog.Builder(this).setTitle("Ресурс").setMessage(details).setPositiveButton("OK",null).show();return;}
+        try{
+            File f=local(RecoveryPolicy.path(u));if(!f.isFile())throw new IOException("Файл отсутствует");
+            LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(12),dp(8),dp(12),dp(8));
+            TextView meta=new TextView(this);meta.setText(details);panel.addView(meta);
+            int kind=RecoveryPolicy.kind(u,r.optString("mime"));
+            if(kind==1&&f.length()<=32L*1024*1024){
+                BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;BitmapFactory.decodeFile(f.getPath(),o);
+                if(o.outWidth>0&&o.outHeight>0&&o.outWidth<=32768&&o.outHeight<=32768){
+                    o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1024)o.inSampleSize*=2;o.inJustDecodeBounds=false;
+                    Bitmap img=BitmapFactory.decodeFile(f.getPath(),o);
+                    if(img!=null){ImageView v=new ImageView(this);v.setImageBitmap(img);v.setScaleType(ImageView.ScaleType.FIT_CENTER);panel.addView(v,new LinearLayout.LayoutParams(-1,dp(240)));}
+                }
+            }else if(kind==2||kind==3){
+                byte[] buf=new byte[16384];int n;try(InputStream in=new FileInputStream(f)){n=in.read(buf);}
+                TextView text=new TextView(this);text.setText(n<0?"":new String(buf,0,n,StandardCharsets.UTF_8));text.setTextIsSelectable(true);text.setTypeface(android.graphics.Typeface.MONOSPACE);panel.addView(text);
+            }
+            ScrollView sc=new ScrollView(this);sc.addView(panel);new AlertDialog.Builder(this).setTitle("Локальный предпросмотр").setView(sc).setPositiveButton("OK",null).show();
+        }catch(Exception ex){message("Предпросмотр: "+ex.getMessage());}
     }
     private void chooseZip(){
         if(root==null||busy)return;boolean any=false;for(JSONObject r:rows.values())if("original".equals(r.optString("status")))any=true;

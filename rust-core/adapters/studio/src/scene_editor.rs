@@ -50,7 +50,7 @@ pub fn valid_source(s:&str)->bool{
 }
 impl Record{
     pub fn valid(&self)->bool{
-        self.id>0&&!vfx::reserved(self.id)&&valid_source(&self.source)&&self.material.valid()&&
+        self.id>0&&self.id<u64::MAX/2&&!vfx::reserved(self.id)&&valid_source(&self.source)&&self.material.valid()&&
         self.position.iter().all(|x|x.is_finite()&&x.abs()<=10000.)&&
         self.yaw.is_finite()&&self.yaw.abs()<=std::f32::consts::TAU&&
         self.scale.iter().all(|x|x.is_finite()&&(0.0001..=1000.).contains(x))
@@ -64,8 +64,11 @@ impl Record{
     }
 }
 struct Object{record:Record,entity:Entity}
+struct GroupPart{mesh:MeshId,material:MaterialId,surface:PbrSurface,texture:Option<TextureId>}
+struct GroupSource{parts:Vec<GroupPart>}
 pub struct SceneEditor{
     world:World,assets:Assets,budget:Budget,objects:Vec<Object>,meshes:BTreeMap<String,MeshId>,textures:BTreeMap<String,TextureId>,
+    groups:BTreeMap<String,GroupSource>,next_group_material:u64,
     embedded:BTreeMap<String,MaterialSpec>,next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
     draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,camera_center:Vec3,
     tool:Tool,grid:bool,snap:bool,history:History,gesture:Option<Gesture>,
@@ -76,6 +79,7 @@ impl SceneEditor{
     pub fn new(budget:Budget)->Self{
         let assets=Assets::new(budget.clone(),MAX_OBJECTS*4+vfx::PALETTE+3);
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
+            groups:BTreeMap::new(),next_group_material:u64::MAX-1024,
             embedded:BTreeMap::new(),next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,camera_center:Vec3::new(0.,1.,0.),
             tool:Tool::default(),grid:true,snap:false,history:History::default(),gesture:None,vfx:vfx::Preview::new(),
             gpu:None,display_camera:None,submitted_camera:None,lit:true,pbr:true,shadows:false,hdr:false,sky:true,hdr_settings:HdrSettings::default(),background:[15,20,31,255],ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
@@ -106,8 +110,63 @@ impl SceneEditor{
             }
             self.embedded.insert(source.to_owned(),MaterialSpec::from_imported(m));
         }
-        self.next_mesh=next;self.meshes.insert(source.to_owned(),id);
+        self.next_mesh=next;
+        if let Some(g)=mesh.and_then(ImportedMesh::material_groups){
+            if let Err(e)=self.install_groups(source,mesh.unwrap(),g){self.assets.remove_mesh(id);return Err(e);}
+        }
+        self.meshes.insert(source.to_owned(),id);
         if let Some(gpu)=&mut self.gpu{gpu.invalidate_assets();}Ok(id)
+    }
+    fn install_groups(&mut self,source:&str,mesh:&ImportedMesh,g:&oe_import::glb::MaterialGroups)->Result<(),String>{
+        // Group materials are shared by every instance of this source.
+        // Keep a separate high-ID namespace, away from object and VFX IDs.
+        let mut parts=Vec::new();let mut materials=Vec::new();let mut textures=Vec::new();let mut meshes=Vec::new();
+        let result=(||{
+            for m in &g.materials{
+                let material=MaterialId(self.next_group_material);
+                self.next_group_material=self.next_group_material.checked_sub(1).filter(|v|*v>u64::MAX/2).ok_or("Group material IDs exhausted")?;
+                let texture=if let Some(image)=&m.image{
+                    let id=TextureId(self.next_texture);self.next_texture=self.next_texture.checked_add(1).ok_or("Texture ID exhausted")?;
+                    self.assets.add_texture(id,image.width(),image.height(),image.rgba()).map_err(|e|format!("{e:?}"))?;
+                    textures.push(id);Some(id)
+                }else{None};
+                self.assets.add_material(material,Material{color:m.color,texture}).map_err(|e|format!("{e:?}"))?;
+                materials.push(material);
+                self.assets.set_alpha_mode(material,m.alpha).map_err(|e|format!("{e:?}"))?;
+            }
+            for part in &g.parts{
+                let id=MeshId(self.next_mesh);self.next_mesh=self.next_mesh.checked_add(1).ok_or("Mesh ID exhausted")?;
+                let offset=u32::try_from(part.vertices.start).map_err(|e|e.to_string())?;
+                let count=part.indices.len();
+                let _temp=self.budget.reserve(count.checked_mul(4).ok_or("Index overflow")?).map_err(|e|format!("{e:?}"))?;
+                let mut indices=Vec::new();indices.try_reserve_exact(count).map_err(|e|e.to_string())?;
+                for &i in &mesh.indices()[part.indices.clone()]{indices.push(i.checked_sub(offset).ok_or("Invalid part index")?);}
+                self.assets.add_mesh(id,&mesh.vertices()[part.vertices.clone()],&indices).map_err(|e|format!("{e:?}"))?;
+                meshes.push(id);
+                let material=materials[part.material];let m=&g.materials[part.material];
+                parts.push(GroupPart{mesh:id,material,surface:PbrSurface{metallic:m.metallic,roughness:m.roughness},
+                    texture:self.assets.material(material).and_then(|m|m.texture)});
+            }
+            Ok::<(),String>(())
+        })();
+        if let Err(e)=result{
+            for id in meshes{self.assets.remove_mesh(id);}
+            for id in materials{self.assets.remove_material(id);}
+            for id in textures{let _=self.assets.remove_texture(id);}
+            return Err(e);
+        }
+        self.groups.insert(source.to_owned(),GroupSource{parts});Ok(())
+    }
+    fn extract_draws(&mut self){
+        render::extract(&self.world,MAX_OBJECTS,&mut self.draws);
+        let mut expanded=Vec::new();
+        for d in self.draws.drain(..){
+            let group=self.objects.iter().find(|o|o.entity==d.entity).and_then(|o|self.groups.get(&o.record.source));
+            if let Some(g)=group{
+                for part in &g.parts{expanded.push(Draw{mesh:part.mesh,material:part.material,..d});}
+            }else{expanded.push(d);}
+        }
+        self.draws=expanded;
     }
     fn ensure_texture(&mut self,source:&str,image:Option<&oe_import::ImportedImage>)->Result<TextureId,String>{
         if let Some(&id)=self.textures.get(source){return Ok(id);}
@@ -121,6 +180,12 @@ impl SceneEditor{
         self.meshes.retain(|source,id|{
             if self.objects.iter().any(|o|&o.record.source==source){true}
             else{self.assets.remove_mesh(*id);false}
+        });
+        self.groups.retain(|source,g|{
+            if self.meshes.contains_key(source){return true;}
+            for p in &g.parts{self.assets.remove_mesh(p.mesh);self.assets.remove_material(p.material);}
+            for p in &g.parts{if let Some(t)=p.texture{let _=self.assets.remove_texture(t);}}
+            false
         });
         self.embedded.retain(|source,_|self.meshes.contains_key(source));
         self.textures.retain(|source,id|self.embedded.contains_key(source)||matches!(self.assets.remove_texture(*id),Err(oe_core::assets::AssetError::InUse)));
@@ -242,6 +307,7 @@ impl SceneEditor{
         let index=self.objects.iter().position(|o|Some(o.record.id)==self.selected).ok_or("Select an object")?;
         let id=self.objects[index].record.id;
         let source=self.objects[index].record.source.clone();
+        if self.groups.contains_key(&source){return Err("Imported material slots are read-only for now".into());}
         let texture=match spec.texture_source(&source){
             Some(name)=>Some(self.ensure_texture(name,image)?),
             None=>self.embedded_texture(&source),
@@ -274,6 +340,7 @@ impl SceneEditor{
     pub fn set_normal_map(&mut self,source:Option<&str>,image:Option<&oe_import::ImportedImage>)->Result<(),String>{
         let index=self.objects.iter().position(|o|Some(o.record.id)==self.selected).ok_or("Select an object")?;
         if source.is_some_and(|s|!valid_source(s)||!image_source(s)){return Err("Invalid normal map".into());}
+        if self.groups.contains_key(&self.objects[index].record.source){return Err("Imported material slots are read-only for now".into());}
         let id=MaterialId(self.objects[index].record.id);
         let texture=source.map(|s|self.ensure_texture(s,image)).transpose()?;
         if let Err(e)=self.assets.set_normal_map(id,texture){self.collect_unused();return Err(format!("{e:?}"));}
@@ -286,6 +353,7 @@ impl SceneEditor{
             ui.label(lang.text("Select an object"));return;
         };
         ui.label(format!("#{} {}",record.id,record.source));
+        if let Some(g)=self.groups.get(&record.source){ui.label(format!("{}: {}",lang.text("Material parts"),g.parts.len()));ui.label(lang.text("Imported material slots are read-only for now"));return;}
         let mut color=self.material_color(&record.material,&record.source);
         ui.horizontal_wrapped(|ui|{
             ui.label(lang.text("Base color / alpha"));
@@ -352,7 +420,7 @@ impl SceneEditor{
     }
     #[cfg(test)]
     pub(crate) fn test_frame(&mut self)->Frame{
-        render::extract(&self.world,MAX_OBJECTS,&mut self.draws);
+        self.extract_draws();
         let mut frame=Frame::new(64,64,&self.budget).unwrap();
         let camera=Camera::perspective(Vec3::new(0.,1.,4.),Quat::from_axis_angle(Vec3::new(0.,1.,0.),0.).unwrap(),0.9,1.,0.1,100.).unwrap();
         frame.clear([15,20,31,255]);
@@ -481,15 +549,15 @@ impl SceneEditor{
         if self.texture.as_ref().map(|t|t.size())!=Some([w as usize,h as usize]){self.dirty=true;}
         if !self.dirty{return Ok(());}
         self.dirty=false;
-        render::extract(&self.world,MAX_OBJECTS,&mut self.draws);
+        self.extract_draws();
         let camera=self.camera();let q=camera.rotation;
         let vp=camera.view_projection();
         self.vfx.append(&mut self.draws,camera);
-        let limits=RenderLimits{max_draws:MAX_OBJECTS+vfx::MAX_PREVIEW+vfx::PALETTE,max_triangles:PREVIEW_TRIANGLES+2*(vfx::MAX_PREVIEW+vfx::PALETTE)};
+        let limits=RenderLimits{max_draws:MAX_OBJECTS*4+vfx::MAX_PREVIEW+vfx::PALETTE,max_triangles:PREVIEW_TRIANGLES+2*(vfx::MAX_PREVIEW+vfx::PALETTE)};
         let direction=Vec3::new(self.light_yaw.sin()*self.light_elevation.cos(),self.light_elevation.sin(),self.light_yaw.cos()*self.light_elevation.cos());
         if let Some(gpu)=&mut self.gpu{
             let surfaces:HashMap<MaterialId,PbrSurface>=if self.pbr&&self.lit{
-                self.objects.iter().map(|o|(MaterialId(o.record.id),o.record.material.surface)).collect()
+                self.objects.iter().map(|o|(MaterialId(o.record.id),o.record.material.surface)).chain(self.groups.values().flat_map(|g|g.parts.iter().map(|p|(p.material,p.surface)))).collect()
             }else{HashMap::new()};
             let pbr=if self.pbr&&self.lit{
                 Some(PbrView{eye:camera.position,light:DirectionalLight::new(direction,self.ambient)

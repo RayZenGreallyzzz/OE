@@ -21,6 +21,20 @@ impl ModelPreview{
         let camera=Camera::perspective(q.rotate(Vec3::new(0.,0.,2.8/self.zoom)),q,0.9,16./9.,0.1,100.).unwrap();
         let mut frame=Frame::new(384,216,budget).map_err(|e|format!("{e:?}"))?;
         frame.clear([15,20,31,255]);
+        if let Some(groups)=mesh.material_groups(){
+            let mut textures=Assets::new(budget.clone(),groups.materials.len());
+            for (i,m) in groups.materials.iter().enumerate(){
+                if let Some(image)=&m.image{textures.add_texture(TextureId(i as u64+1),image.width(),image.height(),image.rgba()).map_err(|e|format!("{e:?}"))?;}
+            }
+            for part in &groups.parts{
+                let m=&groups.materials[part.material];
+                frame.draw_mesh_preview_material(mesh.vertices(),&mesh.indices()[part.indices.clone()],
+                    camera.view_projection()*self.normalization,q.rotate(Vec3::new(0.4,0.7,1.)),
+                    m.color,textures.texture(TextureId(part.material as u64+1)),m.alpha,MAX_TRIANGLES)
+                    .map_err(|e|format!("Solid preview: {e:?}"))?;
+            }
+            return Ok(frame);
+        }
         let mut texture_assets=Assets::new(budget.clone(),1);
         let material=mesh.material();
         if let Some(image)=material.and_then(|m|m.image.as_ref()){
@@ -40,7 +54,8 @@ impl ModelPreview{
     }
     pub fn show(&mut self,ui:&mut egui::Ui,lang:crate::locale::Language,mesh:&ImportedMesh,budget:&Budget){
         ui.label(format!("{}: {}",lang.text("Solid preview triangles"),self.total));
-        ui.label(lang.text("Static geometry; common embedded material when supported. No skin animation."));
+        ui.label(lang.text("Static geometry with embedded materials. No skin animation."));
+        if let Some(g)=mesh.material_groups(){ui.label(format!("{}: {}",lang.text("Material slots"),g.materials.len()));}
         if let Some(warning)=mesh.material_warning(){ui.colored_label(egui::Color32::YELLOW,lang.text(warning));}
         ui.horizontal_wrapped(|ui|{
             self.dirty|=ui.add(egui::Slider::new(&mut self.yaw,-std::f32::consts::PI..=std::f32::consts::PI).text(lang.text("Yaw"))).changed();

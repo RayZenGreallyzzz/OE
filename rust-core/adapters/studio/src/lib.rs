@@ -8,6 +8,7 @@ mod library;
 mod model_preview;
 mod scene_editor;
 mod viewport;
+mod vfx;
 mod gpu_preview;
 use scene_editor::SceneEditor;
 #[cfg(target_os="android")]

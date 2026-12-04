@@ -8,6 +8,7 @@ use crate::{locale::Language,gpu_preview::GpuPreview};
 use oe_gpu::graphics::{RenderLimits,PbrSurface,PbrView,ShadowView,HdrSettings,HdrView,SkyView};
 use oe_core::{lighting::DirectionalLight,picking::Ray,math::Vec2 as CoreVec2};
 use crate::viewport::{self,Tool,Pose,Edit,History,Handle};
+use crate::vfx;
 #[derive(Clone,Copy)]
 enum Gesture{Orbit{yaw:f32,pitch:f32,start:egui::Pos2},Axis{ id:u64,pose:Pose,handle:Handle,start:egui::Pos2,tool:Tool},Rotate{id:u64,pose:Pose,center:egui::Pos2,start:egui::Pos2}}
 
@@ -45,7 +46,7 @@ pub fn valid_source(s:&str)->bool{
 }
 impl Record{
     pub fn valid(&self)->bool{
-        self.id>0&&self.id<u64::MAX&&valid_source(&self.source)&&self.material.valid()&&
+        self.id>0&&!vfx::reserved(self.id)&&valid_source(&self.source)&&self.material.valid()&&
         self.position.iter().all(|x|x.is_finite()&&x.abs()<=10000.)&&
         self.yaw.is_finite()&&self.yaw.abs()<=std::f32::consts::TAU&&
         self.scale.iter().all(|x|x.is_finite()&&(0.0001..=1000.).contains(x))
@@ -64,14 +65,15 @@ pub struct SceneEditor{
     next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
     draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,camera_center:Vec3,
     tool:Tool,grid:bool,snap:bool,history:History,gesture:Option<Gesture>,
+    vfx:vfx::Preview,
     gpu:Option<GpuPreview>,lit:bool,pbr:bool,shadows:bool,hdr:bool,sky:bool,hdr_settings:HdrSettings,background:[u8;4],ambient:f32,light_yaw:f32,light_elevation:f32,backend_notice:String,
 }
 impl SceneEditor{
     pub fn new(budget:Budget)->Self{
-        let assets=Assets::new(budget.clone(),MAX_OBJECTS*4+1);
+        let assets=Assets::new(budget.clone(),MAX_OBJECTS*4+vfx::PALETTE+3);
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
             next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,camera_center:Vec3::new(0.,1.,0.),
-            tool:Tool::default(),grid:true,snap:false,history:History::default(),gesture:None,
+            tool:Tool::default(),grid:true,snap:false,history:History::default(),gesture:None,vfx:vfx::Preview::new(),
             gpu:None,lit:true,pbr:true,shadows:false,hdr:false,sky:true,hdr_settings:HdrSettings::default(),background:[15,20,31,255],ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
     }
     pub fn records(&self)->Vec<Record>{self.objects.iter().map(|o|o.record.clone()).collect()}
@@ -428,7 +430,8 @@ impl SceneEditor{
         render::extract(&self.world,MAX_OBJECTS,&mut self.draws);
         let camera=self.camera();let q=camera.rotation;
         let vp=camera.view_projection();
-        let limits=RenderLimits{max_draws:MAX_OBJECTS,max_triangles:PREVIEW_TRIANGLES};
+        self.vfx.append(&mut self.draws,camera);
+        let limits=RenderLimits{max_draws:MAX_OBJECTS+vfx::MAX_PREVIEW+vfx::PALETTE,max_triangles:PREVIEW_TRIANGLES+2*(vfx::MAX_PREVIEW+vfx::PALETTE)};
         let mut gpu_image=None;
         let direction=Vec3::new(self.light_yaw.sin()*self.light_elevation.cos(),self.light_elevation.sin(),self.light_yaw.cos()*self.light_elevation.cos());
         if let Some(gpu)=&mut self.gpu{
@@ -447,8 +450,10 @@ impl SceneEditor{
             let sky=self.sky.then_some(SkyView{forward:q.rotate(Vec3::new(0.,0.,-1.)),
                 right:q.rotate(Vec3::new((0.45f32).tan()*16./9.,0.,0.)),
                 up:q.rotate(Vec3::new(0.,(0.45f32).tan(),0.))});
+            let mut emission=emission;
+            if self.vfx.active(){for i in 0..vfx::PALETTE{emission.insert(vfx::material(i),64);}}
             let hdr=(self.hdr&&pbr.is_some()).then_some(HdrView{settings:self.hdr_settings,emission:&emission,sky});
-            match gpu.render(&self.assets,&self.draws,vp,(w,h),limits,self.lit,self.ambient,direction,pbr,hdr,self.background){
+            match gpu.render(&self.assets,&self.draws,vp,(w,h),limits,self.lit,self.ambient,direction,pbr,hdr,self.background,&self.vfx.palette_draws()){
                 Ok(image)=>gpu_image=Some(image),
                 Err(e)=>{self.backend_notice=format!("GPU preview failed: {e}");}
             }
@@ -460,7 +465,7 @@ impl SceneEditor{
         }else{
             let mut frame=Frame::new(w,h,&self.budget).map_err(|e|format!("{e:?}"))?;
             frame.clear(self.background);
-            frame.draw_cutout(&self.assets,&self.draws,vp,PREVIEW_TRIANGLES).map_err(|e|format!("Scene preview: {e:?}"))?;
+            frame.draw_cutout(&self.assets,&self.draws,vp,limits.max_triangles).map_err(|e|format!("Scene preview: {e:?}"))?;
             egui::ColorImage::from_rgba_unmultiplied(size,frame.rgba())
         };
         if let Some(t)=&mut self.texture{t.set(img,TextureOptions::LINEAR);}else{
@@ -527,6 +532,10 @@ impl SceneEditor{
             }
             if ui.button(lang.text("Reset camera")).clicked(){self.camera_center=Vec3::new(0.,1.,0.);self.camera_yaw=0.;self.camera_pitch=-0.25;self.camera_distance=8.;self.dirty=true;}
         });
+        let selected=self.objects.iter().find(|o|Some(o.record.id)==self.selected).map(|o|o.record.transform().translation);
+        if self.vfx.controls(ui,lang,&mut self.assets,&self.budget,profile,selected){self.invalidate_assets();}
+        if self.vfx.tick(ui.input(|i|i.time),profile,&self.budget){self.dirty=true;}
+        if self.vfx.playing(){ui.ctx().request_repaint_after(profile.period());}
         if let Err(e)=self.render(ui.ctx(),profile){self.texture=None;self.notice=e;}
         self.viewport(ui,lang);
         ui.label(format!("{}: {}",lang.text("Objects"),self.objects.len()));

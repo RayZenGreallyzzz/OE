@@ -23,7 +23,7 @@ pub enum GlbError {
     Budget(BudgetExceeded), Asset(AssetError),
 }
 /// Base-color material for one or more static triangle primitives.
-pub struct ImportedMaterial{pub color:[u8;4],pub metallic:u8,pub roughness:u8,pub alpha:oe_core::assets::AlphaMode,pub image:Option<crate::ImportedImage>}
+pub struct ImportedMaterial{pub color:[u8;4],pub metallic:u8,pub roughness:u8,pub alpha:oe_core::assets::AlphaMode,pub image:Option<crate::ImportedImage>,pub normal_image:Option<crate::ImportedImage>,pub metallic_roughness_image:Option<crate::ImportedImage>}
 #[derive(Debug,Clone)]
 pub struct MaterialPart{
     pub vertices:std::ops::Range<usize>,pub indices:std::ops::Range<usize>,pub material:usize,
@@ -337,7 +337,7 @@ fn decode_scene(bytes:&[u8],limits:GlbLimits,budget:&Budget,load_material:bool)-
                         Ok((m,partial))=>{if partial{mesh.material_warning=Some("Additional GLB material channels not imported");}m},
                         Err(_)=>{
                             mesh.material_warning=Some("Some embedded GLB materials unavailable");
-                            ImportedMaterial{color:[220,200,165,255],metallic:0,roughness:255,alpha:oe_core::assets::AlphaMode::Opaque,image:None}
+                            ImportedMaterial{color:[220,200,165,255],metallic:0,roughness:255,alpha:oe_core::assets::AlphaMode::Opaque,image:None,normal_image:None,metallic_roughness_image:None}
                         }
                     };
                     let slot=materials.len();materials.push(m);slots.insert(key,slot);slot
@@ -361,14 +361,18 @@ fn attach_material(mesh:&mut ImportedMesh,root:&Value,bin:&[u8],id:Option<usize>
 }
 fn read_scene_material(root:&Value,bin:&[u8],id:Option<usize>,uv:bool,budget:&Budget)->Result<(ImportedMaterial,bool),GlbError>{
     use oe_core::assets::AlphaMode;
-    let mut out=ImportedMaterial{color:[255;4],metallic:255,roughness:255,alpha:AlphaMode::Opaque,image:None};
+    let mut out=ImportedMaterial{color:[255;4],metallic:255,roughness:255,alpha:AlphaMode::Opaque,image:None,normal_image:None,metallic_roughness_image:None};
     let Some(id)=id else{return Ok((out,false));};
     let m=entry(root,"materials",id)?;
-    let mut partial=m.get("extensions").is_some()||["normalTexture","occlusionTexture","emissiveTexture","emissiveFactor"].iter().any(|k|m.get(*k).is_some());
+    let mut partial=m.get("extensions").is_some()||["occlusionTexture","emissiveTexture","emissiveFactor"].iter().any(|k|m.get(*k).is_some());
     out.alpha=match m.get("alphaMode").and_then(Value::as_str).unwrap_or("OPAQUE"){
         "OPAQUE"=>AlphaMode::Opaque,"MASK"=>AlphaMode::Mask,"BLEND"=>AlphaMode::Blend,_=>return Err(GlbError::Unsupported),
     };
     if out.alpha==AlphaMode::Mask&&m.get("alphaCutoff").and_then(Value::as_f64).is_some_and(|x|(x-0.5).abs()>1e-6){partial=true;}
+    if let Some(info)=m.get("normalTexture"){
+        if info.get("scale").and_then(Value::as_f64).is_some_and(|x|(x-1.).abs()>1e-6){partial=true;}
+        match embedded_image(root,bin,info,uv,budget){Ok((image,sampler))=>{out.normal_image=Some(image);partial|=sampler;},Err(_)=>partial=true}
+    }
     let Some(p)=m.get("pbrMetallicRoughness")else{return Ok((out,partial));};
     if !p.is_object(){return Err(GlbError::Invalid);}
     fn unit(v:&Value)->Result<f64,GlbError>{v.as_f64().filter(|x|(0.0..=1.0).contains(x)).ok_or(GlbError::Invalid)}
@@ -382,11 +386,20 @@ fn read_scene_material(root:&Value,bin:&[u8],id:Option<usize>,uv:bool,budget:&Bu
     }
     if let Some(v)=p.get("metallicFactor"){out.metallic=(unit(v)?*255.).round() as u8;}
     if let Some(v)=p.get("roughnessFactor"){out.roughness=(unit(v)?*255.).round() as u8;}
-    partial|=p.get("metallicRoughnessTexture").is_some()||p.get("extensions").is_some();
+    partial|=p.get("extensions").is_some();
+    if let Some(info)=p.get("metallicRoughnessTexture"){
+        match embedded_image(root,bin,info,uv,budget){Ok((image,sampler))=>{out.metallic_roughness_image=Some(image);partial|=sampler;},Err(_)=>partial=true}
+    }
     if let Some(info)=p.get("baseColorTexture"){
+        let (image,sampler)=embedded_image(root,bin,info,uv,budget)?;
+        out.image=Some(image);partial|=sampler;
+    }
+    Ok((out,partial))
+}
+fn embedded_image(root:&Value,bin:&[u8],info:&Value,uv:bool,budget:&Budget)->Result<(crate::ImportedImage,bool),GlbError>{
         if !uv||optional(info,"texCoord",0)?!=0||info.get("extensions").is_some(){return Err(GlbError::Unsupported);}
         let tex=entry(root,"textures",field(info,"index")?)?;
-        partial|=tex.get("sampler").is_some();
+        let sampler=tex.get("sampler").is_some();
         let img=entry(root,"images",field(tex,"source")?)?;
         if img.get("uri").is_some(){return Err(GlbError::Unsupported);}
         let view=entry(root,"bufferViews",field(img,"bufferView")?)?;
@@ -399,9 +412,7 @@ fn read_scene_material(root:&Value,bin:&[u8],id:Option<usize>,uv:bool,budget:&Bu
             Some("image/jpeg")=>crate::raster::decode(data,image::ImageFormat::Jpeg,limits,budget),
             _=>return Err(GlbError::Unsupported),
         }.map_err(|_|GlbError::Unsupported)?;
-        out.image=Some(decoded);
-    }
-    Ok((out,partial))
+    Ok((decoded,sampler))
 }
 fn node_matrix(node:&Value)->Result<oe_core::math::Mat4,GlbError>{
     use oe_core::math::{Mat4,Quat,Transform};

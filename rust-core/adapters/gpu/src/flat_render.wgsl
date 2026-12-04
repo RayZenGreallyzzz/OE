@@ -12,6 +12,7 @@ struct DrawParams {
 @group(0) @binding(1) var tex: texture_2d<f32>;
 @group(0) @binding(2) var shadow_depth: texture_depth_2d;
 @group(0) @binding(3) var normal_tex: texture_2d<f32>;
+@group(0) @binding(4) var mr_tex: texture_2d<f32>;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -48,10 +49,10 @@ fn smith_schlick(n: f32,k: f32) -> f32 {
 }
 // Direct GGX / Schlick Fresnel / Smith approximation; one white light.
 // Ambient is an artistic diffuse term, not environment lighting.
-fn shade_pbr(base: vec3<f32>,normal: vec3<f32>,world: vec3<f32>,visibility: f32) -> vec3<f32> {
+fn shade_pbr(base: vec3<f32>,normal: vec3<f32>,world: vec3<f32>,visibility: f32,mr:vec2<f32>) -> vec3<f32> {
     let albedo=srgb_decode(base);
-    let metal=params.pbr.x;
-    let rough=clamp(params.pbr.y,0.08,1.0);
+    let metal=params.pbr.x*mr.x;
+    let rough=clamp(params.pbr.y*mr.y,0.08,1.0);
     let v=safe_normal(params.eye.xyz-world);
     let l=params.light.xyz;
     let h=safe_normal(v+l);
@@ -126,7 +127,8 @@ fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
     if dot(fragment.normal,fragment.normal)>1e-12 {n=safe_normal(fragment.normal);if dot(n,geometric)<0.0 {n=-n;}}
     var mapped=safe_normal(n);
     let det=du.x*dv.y-du.y*dv.x;
-    if params.eye.w>0.5 && abs(det)>1e-12 && dot(n,n)>1e-30 {
+    let flags=u32(params.eye.w);
+    if (flags & 1u)!=0u && abs(det)>1e-12 && dot(n,n)>1e-30 {
         let tangent=(dx*dv.y-dy*du.y)/det;
         let bitangent=(dy*du.x-dx*dv.x)/det;
         let t=safe_normal(tangent-mapped*dot(mapped,tangent));
@@ -150,7 +152,9 @@ fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
     if params.alpha_mode.x==2.0 && rgba.a==0u {discard;}
     let opacity=select(1.0,base.a,params.alpha_mode.x==2.0);
     if params.pbr.z > 0.5 {
-        return vec4<f32>(shade_pbr(base.rgb,mapped,fragment.world,shadow_visibility(fragment.light_clip)),opacity);
+        var mr=vec2<f32>(1.0);
+        if (flags & 2u)!=0u {let data=filtered_texel(mr_tex,fragment.uv,du,dv);mr=vec2<f32>(data.b,data.g);}
+        return vec4<f32>(shade_pbr(base.rgb,mapped,fragment.world,shadow_visibility(fragment.light_clip),mr),opacity);
     }
     return vec4<f32>(base.rgb * shade,opacity);
 }

@@ -107,14 +107,14 @@ impl Texture{
 }
 pub struct Assets{
     budget:Budget,limit:usize,meshes:HashMap<MeshId,Mesh>,
-    textures:HashMap<TextureId,Texture>,materials:HashMap<MaterialId,Material>,normal_maps:HashMap<MaterialId,TextureId>,alpha_modes:HashMap<MaterialId,AlphaMode>,
+    textures:HashMap<TextureId,Texture>,materials:HashMap<MaterialId,Material>,normal_maps:HashMap<MaterialId,TextureId>,metallic_roughness_maps:HashMap<MaterialId,TextureId>,alpha_modes:HashMap<MaterialId,AlphaMode>,
 }
 fn copied<T:Copy>(source:&[T])->Result<Vec<T>,AssetError>{
     let mut v=Vec::new();v.try_reserve_exact(source.len()).map_err(|_|AssetError::Allocation)?;
     v.extend_from_slice(source);Ok(v)
 }
 impl Assets{
-    pub fn new(budget:Budget,max_assets:usize)->Self{Self{budget,limit:max_assets,meshes:HashMap::new(),textures:HashMap::new(),materials:HashMap::new(),normal_maps:HashMap::new(),alpha_modes:HashMap::new()}}
+    pub fn new(budget:Budget,max_assets:usize)->Self{Self{budget,limit:max_assets,meshes:HashMap::new(),textures:HashMap::new(),materials:HashMap::new(),normal_maps:HashMap::new(),metallic_roughness_maps:HashMap::new(),alpha_modes:HashMap::new()}}
     pub fn len(&self)->usize{self.meshes.len()+self.textures.len()+self.materials.len()}
     pub fn is_empty(&self)->bool{self.len()==0}
     fn capacity(&self)->Result<(),AssetError>{if self.len()>=self.limit{Err(AssetError::Capacity)}else{Ok(())}}
@@ -187,15 +187,22 @@ impl Assets{
         Ok(())
     }
     pub fn normal_map(&self,id:MaterialId)->Option<TextureId>{self.normal_maps.get(&id).copied()}
+    /// glTF linear data texture: G=roughness, B=metallic.
+    pub fn set_metallic_roughness_map(&mut self,id:MaterialId,texture:Option<TextureId>)->Result<(),AssetError>{
+        if !self.materials.contains_key(&id)||texture.is_some_and(|t|!self.textures.contains_key(&t)){return Err(AssetError::Invalid);}
+        if let Some(t)=texture{self.metallic_roughness_maps.insert(id,t);}else{self.metallic_roughness_maps.remove(&id);}
+        Ok(())
+    }
+    pub fn metallic_roughness_map(&self,id:MaterialId)->Option<TextureId>{self.metallic_roughness_maps.get(&id).copied()}
     pub fn set_alpha_mode(&mut self,id:MaterialId,mode:AlphaMode)->Result<(),AssetError>{
         if !self.materials.contains_key(&id){return Err(AssetError::Invalid);}
         if mode==AlphaMode::Mask{self.alpha_modes.remove(&id);}else{self.alpha_modes.insert(id,mode);}
         Ok(())
     }
     pub fn alpha_mode(&self,id:MaterialId)->AlphaMode{self.alpha_modes.get(&id).copied().unwrap_or_default()}
-    pub fn remove_material(&mut self,id:MaterialId)->bool{self.normal_maps.remove(&id);self.alpha_modes.remove(&id);self.materials.remove(&id).is_some()}
+    pub fn remove_material(&mut self,id:MaterialId)->bool{self.normal_maps.remove(&id);self.metallic_roughness_maps.remove(&id);self.alpha_modes.remove(&id);self.materials.remove(&id).is_some()}
     pub fn remove_texture(&mut self,id:TextureId)->Result<bool,AssetError>{
-        if self.materials.values().any(|m|m.texture==Some(id))||self.normal_maps.values().any(|t|*t==id){return Err(AssetError::InUse);}
+        if self.materials.values().any(|m|m.texture==Some(id))||self.normal_maps.values().any(|t|*t==id)||self.metallic_roughness_maps.values().any(|t|*t==id){return Err(AssetError::InUse);}
         Ok(self.textures.remove(&id).is_some())
     }
 }

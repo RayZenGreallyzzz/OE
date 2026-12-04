@@ -149,6 +149,28 @@ fn main() {
         drop(image);drop(snapshot);drop(scene);assert_eq!(budget.used(),baseline);
         println!("Smooth vertex normal interpolation passed: {left} -> {middle} -> {right}");
     }
+    // glTF packed metallic/roughness data must change actual PBR pixels.
+    {
+        let baseline=budget.used();let mut scene=Assets::new(budget.clone(),4);
+        let (v,i)=quad();scene.add_mesh(MeshId(1),&v,&i).unwrap();
+        scene.add_material(MaterialId(1),Material{color:[200,90,50,255],texture:None}).unwrap();
+        scene.add_texture(TextureId(1),1,1,&[0,230,0,255]).unwrap();
+        scene.add_texture(TextureId(2),1,1,&[0,60,255,255]).unwrap();
+        let mut draw=draws[0];draw.mesh=MeshId(1);draw.material=MaterialId(1);
+        draw.model=Transform{translation:Vec3::new(0.,0.,-2.),..Transform::default()}.matrix();
+        let light=DirectionalLight::new(Vec3::new(0.,0.,1.),0.2).unwrap();
+        let surfaces=std::collections::HashMap::from([(MaterialId(1),PbrSurface{metallic:255,roughness:255})]);
+        let mut pixels=Vec::new();
+        for id in [TextureId(1),TextureId(2)]{
+            scene.set_metallic_roughness_map(MaterialId(1),Some(id)).unwrap();
+            assert!(scene.remove_texture(id).is_err());
+            let snapshot=gpu.prepare_graphics(&scene,&[draw],limits).unwrap();
+            gpu.render_to_target_pbr(&snapshot,&mut target,&[draw],vp,clear,limits,PbrView{eye:Vec3::ZERO,light,surfaces:&surfaces,shadow:None}).unwrap();
+            let image=gpu.read_target(&target).unwrap();pixels.push(pixel(&image,64,48));
+        }
+        assert_ne!(pixels[0],pixels[1]);drop(scene);assert_eq!(budget.used(),baseline);
+        println!("Packed metallic/roughness map pixels: {pixels:?}");
+    }
     // Opposite tangent-space normals must produce visibly different lighting.
     {
         let baseline=budget.used();

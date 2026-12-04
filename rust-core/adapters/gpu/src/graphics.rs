@@ -136,6 +136,7 @@ pub struct GraphicsResources {
     materials: HashMap<MaterialId,Material>,
     textures: HashMap<Option<TextureId>,ResidentTexture>,
     normal_maps:HashMap<MaterialId,TextureId>,
+    metallic_roughness_maps:HashMap<MaterialId,TextureId>,
     alpha_modes:HashMap<MaterialId,AlphaMode>,
     bytes: usize,
     _reservation: Reservation,
@@ -199,7 +200,7 @@ impl Gpu {
         let mut mesh_ids = HashSet::new();
         let mut materials = HashMap::new();
         let mut texture_ids = HashSet::new();
-        let mut normal_maps=HashMap::new();
+        let mut normal_maps=HashMap::new();let mut metallic_roughness_maps=HashMap::new();
         let mut alpha_modes=HashMap::new();
         mesh_ids.try_reserve(draws.len()).map_err(transfer_backend)?;
         materials.try_reserve(draws.len()).map_err(transfer_backend)?;
@@ -229,11 +230,12 @@ impl Gpu {
             materials.insert(draw.material,material);
             let normal=assets.normal_map(draw.material);
             if let Some(id)=normal{normal_maps.insert(draw.material,id);}
+            let mr=assets.metallic_roughness_map(draw.material);if let Some(id)=mr{metallic_roughness_maps.insert(draw.material,id);}
             if !cutout{if let Some(id)=material.texture{
                 let t=assets.texture(id).ok_or_else(||invalid("missing texture"))?;
                 if t.rgba().chunks_exact(4).any(|p|p[3]!=255){return Err(invalid("opaque renderer does not support texture alpha"));}
             }}
-            for id in [Some(material.texture),normal.map(Some)].into_iter().flatten(){
+            for id in [Some(material.texture),normal.map(Some),mr.map(Some)].into_iter().flatten(){
             if texture_ids.insert(id) {
                 let (bytes,upload) = if let Some(id)=id {
                     let t=assets.texture(id).ok_or_else(||invalid("missing texture"))?;
@@ -277,6 +279,7 @@ impl Gpu {
                     texture_entry(1,wgpu::TextureSampleType::Float{filterable:true}),
                     texture_entry(2,wgpu::TextureSampleType::Depth),
                     texture_entry(3,wgpu::TextureSampleType::Float{filterable:true}),
+                    texture_entry(4,wgpu::TextureSampleType::Float{filterable:true}),
                 ],
             });
             let pipeline_layout=self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{
@@ -381,7 +384,7 @@ impl Gpu {
             self.device.poll(wgpu::Maintain::Wait);
             Ok((pipeline,blend_pipeline,color_layout,shadow_pipeline,post_pipeline,sky_pipeline))
         })?;
-        Ok(GraphicsResources {owner:self.owner.clone(),pipeline,blend_pipeline,color_layout,shadow_pipeline,post_pipeline,sky_pipeline,cutout,meshes,materials,textures,normal_maps,alpha_modes,bytes:resident,_reservation:reservation})
+        Ok(GraphicsResources {owner:self.owner.clone(),pipeline,blend_pipeline,color_layout,shadow_pipeline,post_pipeline,sky_pipeline,cutout,meshes,materials,textures,normal_maps,metallic_roughness_maps,alpha_modes,bytes:resident,_reservation:reservation})
     }
 
     /// Compatibility API: prepares a temporary snapshot for one frame.
@@ -551,6 +554,7 @@ impl Gpu {
                 let material=resources.materials.get(&draw.material).expect("preflight material");
                 let texture=resources.textures.get(&material.texture).expect("snapshot texture");
                 let normal=resources.normal_maps.get(&draw.material).and_then(|id|resources.textures.get(&Some(*id)));
+                let mr=resources.metallic_roughness_maps.get(&draw.material).and_then(|id|resources.textures.get(&Some(*id)));
                 let mut params=[0.0f32;68];
                 params[64]=match alpha{AlphaMode::Opaque=>0.,AlphaMode::Mask=>1.,AlphaMode::Blend=>2.};
                 if let Some(h)=&hdr{params[65]=1.;params[66]=h.settings.environment;
@@ -569,7 +573,7 @@ impl Gpu {
                     let surface=view.surfaces.get(&draw.material).copied().unwrap_or_default();
                     params[40..44].copy_from_slice(&[surface.metallic as f32/255.,
                         surface.roughness as f32/255.,1.,0.]);
-                    params[44..48].copy_from_slice(&[view.eye.x,view.eye.y,view.eye.z,if normal.is_some(){1.}else{0.}]);
+                    params[44..48].copy_from_slice(&[view.eye.x,view.eye.y,view.eye.z,(if normal.is_some(){1.}else{0.})+(if mr.is_some(){2.}else{0.})]);
                 }
                 if let Some((m,_))=shadow{
                     params[43]=1.;
@@ -584,6 +588,7 @@ impl Gpu {
                         wgpu::BindGroupEntry {binding:1,resource:wgpu::BindingResource::TextureView(&texture.view)},
                         wgpu::BindGroupEntry {binding:2,resource:wgpu::BindingResource::TextureView(shadow_view)},
                         wgpu::BindGroupEntry {binding:3,resource:wgpu::BindingResource::TextureView(&normal.unwrap_or(texture).view)},
+                        wgpu::BindGroupEntry {binding:4,resource:wgpu::BindingResource::TextureView(&mr.unwrap_or(texture).view)},
                     ],
                 });
                 let shadow_bind=if casts{Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor{

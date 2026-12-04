@@ -10,17 +10,26 @@ struct GpuModel{assets:Assets,draws:Vec<Draw>,surfaces:HashMap<MaterialId,PbrSur
 impl GpuModel{
     fn new(mesh:&ImportedMesh,budget:&Budget,model:Mat4)->Result<Self,String>{
         let count=mesh.material_groups().map_or(1,|g|g.parts.len());
-        let mut assets=Assets::new(budget.clone(),count.checked_mul(3).ok_or("Asset count overflow")?);
+        let mut assets=Assets::new(budget.clone(),count.checked_mul(5).ok_or("Asset count overflow")?);
         let mut world=World::new(1);let entity=world.spawn().map_err(|e|format!("{e:?}"))?;
         let mut draws=Vec::new();let mut surfaces=HashMap::new();
         let mut install=|i:usize,vertices:&[oe_core::assets::Vertex],indices:&[u32],material:Option<&oe_import::glb::ImportedMaterial>|->Result<(),String>{
             let id=i as u64+1;let mesh_id=MeshId(id);let mat_id=MaterialId(id);
             assets.add_mesh(mesh_id,vertices,indices).map_err(|e|format!("{e:?}"))?;
             let texture=if let Some(img)=material.and_then(|m|m.image.as_ref()){
-                let id=TextureId(id);assets.add_texture_filtered(id,img.width(),img.height(),img.rgba()).map_err(|e|format!("{e:?}"))?;Some(id)
+                let id=TextureId(id*3);assets.add_texture_filtered(id,img.width(),img.height(),img.rgba()).map_err(|e|format!("{e:?}"))?;Some(id)
             }else{None};
             assets.add_material(mat_id,Material{color:material.map_or([220,200,165,255],|m|m.color),texture}).map_err(|e|format!("{e:?}"))?;
             assets.set_alpha_mode(mat_id,material.map_or(AlphaMode::Opaque,|m|m.alpha)).map_err(|e|format!("{e:?}"))?;
+            if let Some(m)=material{
+                for (channel,image) in [(1,&m.normal_image),(2,&m.metallic_roughness_image)]{
+                    if let Some(img)=image{
+                        let tex=TextureId(id*3+channel);
+                        assets.add_texture_filtered(tex,img.width(),img.height(),img.rgba()).map_err(|e|format!("{e:?}"))?;
+                        if channel==1{assets.set_normal_map(mat_id,Some(tex))}else{assets.set_metallic_roughness_map(mat_id,Some(tex))}.map_err(|e|format!("{e:?}"))?;
+                    }
+                }
+            }
             surfaces.insert(mat_id,material.map_or(PbrSurface{metallic:0,roughness:200},|m|PbrSurface{metallic:m.metallic,roughness:m.roughness}));
             draws.push(Draw{entity,mesh:mesh_id,material:mat_id,model});Ok(())
         };

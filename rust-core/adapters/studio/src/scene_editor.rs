@@ -65,13 +65,13 @@ impl Record{
     }
 }
 struct Object{record:Record,entity:Entity}
-struct GroupPart{mesh:MeshId,material:MaterialId,surface:PbrSurface,texture:Option<TextureId>,vertices:std::ops::Range<usize>}
+struct GroupPart{mesh:MeshId,material:MaterialId,surface:PbrSurface,texture:Option<TextureId>,normal:Option<TextureId>,mr:Option<TextureId>,vertices:std::ops::Range<usize>}
 struct GroupSource{parts:Vec<GroupPart>}
 pub struct SceneEditor{
     world:World,assets:Assets,budget:Budget,objects:Vec<Object>,meshes:BTreeMap<String,MeshId>,textures:BTreeMap<String,TextureId>,
     groups:BTreeMap<String,GroupSource>,next_group_material:u64,
     rigs:BTreeMap<String,std::sync::Arc<oe_core::skeletal::Rig>>,rig_players:BTreeMap<String,crate::rig_player::Playback>,
-    embedded:BTreeMap<String,MaterialSpec>,next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
+    embedded:BTreeMap<String,MaterialSpec>,embedded_channels:BTreeMap<String,(Option<TextureId>,Option<TextureId>)>,next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
     draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,camera_center:Vec3,grid_floor:f32,
     tool:Tool,grid:bool,snap:bool,history:History,gesture:Option<Gesture>,pinching:bool,uniform_scale:bool,view_only:bool,viewport_quality:Option<crate::state::Profile>,viewport_pixels:(u32,u32),
     vfx:vfx::Preview,
@@ -79,10 +79,10 @@ pub struct SceneEditor{
 }
 impl SceneEditor{
     pub fn new(budget:Budget)->Self{
-        let assets=Assets::new(budget.clone(),MAX_OBJECTS*4+vfx::PALETTE+3);
+        let assets=Assets::new(budget.clone(),MAX_OBJECTS*6+vfx::PALETTE+3);
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
             groups:BTreeMap::new(),next_group_material:u64::MAX-1024,rigs:BTreeMap::new(),rig_players:BTreeMap::new(),
-            embedded:BTreeMap::new(),next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,camera_center:Vec3::new(0.,1.,0.),grid_floor:0.,
+            embedded:BTreeMap::new(),embedded_channels:BTreeMap::new(),next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,camera_center:Vec3::new(0.,1.,0.),grid_floor:0.,
             tool:Tool::default(),grid:true,snap:false,history:History::default(),gesture:None,pinching:false,uniform_scale:true,view_only:false,viewport_quality:None,viewport_pixels:(384,216),vfx:vfx::Preview::new(),
             gpu:None,gpu_attempted:false,display_camera:None,submitted_camera:None,lit:true,pbr:true,shadows:false,hdr:false,sky:true,hdr_settings:HdrSettings::default(),background:[15,20,31,255],ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
     }
@@ -110,6 +110,19 @@ impl SceneEditor{
             if let Some(image)=&m.image{
                 if let Err(e)=self.ensure_texture(source,Some(image)){self.assets.remove_mesh(id);return Err(e);}
             }
+            let mut channels=Vec::new();
+            let result=(||{
+                for image in [&m.normal_image,&m.metallic_roughness_image]{
+                    channels.push(self.install_channel(image.as_ref())?);
+                }
+                Ok::<(),String>(())
+            })();
+            if let Err(e)=result{
+                for id in channels.into_iter().flatten(){let _=self.assets.remove_texture(id);}
+                self.assets.remove_mesh(id);
+                return Err(e);
+            }
+            self.embedded_channels.insert(source.to_owned(),(channels[0],channels[1]));
             self.embedded.insert(source.to_owned(),MaterialSpec::from_imported(m));
         }
         self.next_mesh=next;
@@ -136,6 +149,12 @@ impl SceneEditor{
                 self.assets.add_material(material,Material{color:m.color,texture}).map_err(|e|format!("{e:?}"))?;
                 materials.push(material);
                 self.assets.set_alpha_mode(material,m.alpha).map_err(|e|format!("{e:?}"))?;
+                let normal=self.install_channel(m.normal_image.as_ref())?;
+                if let Some(id)=normal{textures.push(id);}
+                let mr=self.install_channel(m.metallic_roughness_image.as_ref())?;
+                if let Some(id)=mr{textures.push(id);}
+                self.assets.set_normal_map(material,normal).map_err(|e|format!("{e:?}"))?;
+                self.assets.set_metallic_roughness_map(material,mr).map_err(|e|format!("{e:?}"))?;
             }
             for part in &g.parts{
                 let id=MeshId(self.next_mesh);self.next_mesh=self.next_mesh.checked_add(1).ok_or("Mesh ID exhausted")?;
@@ -148,7 +167,7 @@ impl SceneEditor{
                 meshes.push(id);
                 let material=materials[part.material];let m=&g.materials[part.material];
                 parts.push(GroupPart{mesh:id,material,surface:PbrSurface{metallic:m.metallic,roughness:m.roughness},
-                    texture:self.assets.material(material).and_then(|m|m.texture),vertices:part.vertices.clone()});
+                    texture:self.assets.material(material).and_then(|m|m.texture),normal:self.assets.normal_map(material),mr:self.assets.metallic_roughness_map(material),vertices:part.vertices.clone()});
             }
             Ok::<(),String>(())
         })();
@@ -171,6 +190,13 @@ impl SceneEditor{
         }
         self.draws=expanded;
     }
+    fn install_channel(&mut self,image:Option<&oe_import::ImportedImage>)->Result<Option<TextureId>,String>{
+        let Some(image)=image else{return Ok(None);};
+        let id=TextureId(self.next_texture);
+        let next=self.next_texture.checked_add(1).ok_or("Texture ID exhausted")?;
+        self.assets.add_texture_filtered(id,image.width(),image.height(),image.rgba()).map_err(|e|format!("{e:?}"))?;
+        self.next_texture=next;Ok(Some(id))
+    }
     fn ensure_texture(&mut self,source:&str,image:Option<&oe_import::ImportedImage>)->Result<TextureId,String>{
         if let Some(&id)=self.textures.get(source){return Ok(id);}
         let image=image.ok_or("Missing material texture")?;
@@ -187,11 +213,17 @@ impl SceneEditor{
         self.groups.retain(|source,g|{
             if self.meshes.contains_key(source){return true;}
             for p in &g.parts{self.assets.remove_mesh(p.mesh);self.assets.remove_material(p.material);}
-            for p in &g.parts{if let Some(t)=p.texture{let _=self.assets.remove_texture(t);}}
+            for p in &g.parts{for t in [p.texture,p.normal,p.mr].into_iter().flatten(){let _=self.assets.remove_texture(t);}}
             false
         });
         self.rigs.retain(|source,_|self.meshes.contains_key(source));self.rig_players.retain(|source,_|self.meshes.contains_key(source));
         self.embedded.retain(|source,_|self.meshes.contains_key(source));
+        self.embedded_channels.retain(|source,(normal,mr)|{
+            if self.meshes.contains_key(source){true}else{
+                for t in [*normal,*mr].into_iter().flatten(){let _=self.assets.remove_texture(t);}
+                false
+            }
+        });
         self.textures.retain(|source,id|self.embedded.contains_key(source)||matches!(self.assets.remove_texture(*id),Err(oe_core::assets::AssetError::InUse)));
     }
     fn imported_default(&self,source:&str)->MaterialSpec{self.embedded.get(source).cloned().unwrap_or_default()}
@@ -217,11 +249,13 @@ impl SceneEditor{
                 None=>self.embedded_texture(&record.source),
             };
             let color=self.material_color(&record.material,&record.source);
-            let normal=record.material.normal_map.as_deref().map(|name|self.textures.get(name).copied().ok_or("Missing normal map")).transpose()?;
+            let channels=self.embedded_channels.get(&record.source).copied().unwrap_or_default();
+            let normal=record.material.normal_map.as_deref().map(|name|self.textures.get(name).copied().ok_or("Missing normal map")).transpose()?.or(channels.0);
             let material=MaterialId(record.id);
             self.assets.add_material(material,Material{color,texture})
                 .map_err(|e|format!("{e:?}"))?;
             if let Err(e)=self.assets.set_normal_map(material,normal){self.assets.remove_material(material);return Err(format!("{e:?}"));}
+            if let Err(e)=self.assets.set_metallic_roughness_map(material,channels.1){self.assets.remove_material(material);return Err(format!("{e:?}"));}
             if let Err(e)=self.assets.set_alpha_mode(material,record.material.alpha){self.assets.remove_material(material);return Err(format!("{e:?}"));}
             let entity=match self.world.spawn(){
                 Ok(e)=>e,Err(e)=>{self.assets.remove_material(material);return Err(format!("{e:?}"));}
@@ -318,7 +352,7 @@ impl SceneEditor{
         };
         let old_normal=self.assets.normal_map(MaterialId(id));
         let old_alpha=self.assets.alpha_mode(MaterialId(id));
-        let normal=spec.normal_map.as_deref().map(|name|self.textures.get(name).copied().ok_or("Missing normal map")).transpose()?;
+        let normal=spec.normal_map.as_deref().map(|name|self.textures.get(name).copied().ok_or("Missing normal map")).transpose()?.or_else(||self.embedded_channels.get(&source).and_then(|c|c.0));
         let material=Material{color:self.material_color(&spec,&source),texture};
         let old=match self.assets.replace_material(MaterialId(id),material){
             Ok(old)=>old,Err(e)=>{self.collect_unused();return Err(format!("{e:?}"));}
@@ -346,7 +380,7 @@ impl SceneEditor{
         if source.is_some_and(|s|!valid_source(s)||!image_source(s)){return Err("Invalid normal map".into());}
         if self.groups.contains_key(&self.objects[index].record.source){return Err("Imported material slots are read-only for now".into());}
         let id=MaterialId(self.objects[index].record.id);
-        let texture=source.map(|s|self.ensure_texture(s,image)).transpose()?;
+        let texture=source.map(|s|self.ensure_texture(s,image)).transpose()?.or_else(||self.embedded_channels.get(&self.objects[index].record.source).and_then(|c|c.0));
         if let Err(e)=self.assets.set_normal_map(id,texture){self.collect_unused();return Err(format!("{e:?}"));}
         self.objects[index].record.material.normal_map=source.map(str::to_owned);
         self.collect_unused();self.invalidate_assets();Ok(())

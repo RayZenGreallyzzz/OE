@@ -21,19 +21,27 @@ pub enum GlbError {
     Invalid, Unsupported, Limit, Overflow, Allocation, Json(serde_json::Error),
     Budget(BudgetExceeded), Asset(AssetError),
 }
-/// Base material shared by every imported primitive in a static scene.
+/// Base-color material for one or more static triangle primitives.
 pub struct ImportedMaterial{pub color:[u8;4],pub metallic:u8,pub roughness:u8,pub alpha:oe_core::assets::AlphaMode,pub image:Option<crate::ImportedImage>}
+#[derive(Debug,Clone)]
+pub struct MaterialPart{
+    pub vertices:std::ops::Range<usize>,pub indices:std::ops::Range<usize>,pub material:usize,
+}
+pub struct MaterialGroups{
+    pub parts:Vec<MaterialPart>,pub materials:Vec<ImportedMaterial>,_reservation:Reservation,
+}
 pub struct ImportedMesh {
     vertices:Vec<Vertex>,indices:Vec<u32>,_reservation:Reservation,
-    material:Option<ImportedMaterial>,material_warning:Option<&'static str>,
+    material:Option<ImportedMaterial>,material_warning:Option<&'static str>,groups:Option<MaterialGroups>,
 }
 impl ImportedMesh {
     pub fn vertices(&self)->&[Vertex]{&self.vertices}
     pub fn indices(&self)->&[u32]{&self.indices}
     pub fn material(&self)->Option<&ImportedMaterial>{self.material.as_ref()}
     pub fn material_warning(&self)->Option<&'static str>{self.material_warning}
+    pub fn material_groups(&self)->Option<&MaterialGroups>{self.groups.as_ref()}
     pub(crate) fn from_geometry(vertices:Vec<Vertex>,indices:Vec<u32>,reservation:Reservation,warning:Option<&'static str>)->Self{
-        Self{vertices,indices,_reservation:reservation,material:None,material_warning:warning}
+        Self{vertices,indices,_reservation:reservation,material:None,material_warning:warning,groups:None}
     }
 }
 fn add(a:usize,b:usize)->Result<usize,GlbError>{a.checked_add(b).ok_or(GlbError::Overflow)}
@@ -197,7 +205,7 @@ fn decode_primitive(root:&Value,bin:&[u8],mesh:usize,primitive:usize,limits:GlbL
         }) {return Err(GlbError::Invalid);}
         indices.push(index);
     }
-    Ok(ImportedMesh{vertices,indices,_reservation:reservation,material:None,material_warning:None})
+    Ok(ImportedMesh{vertices,indices,_reservation:reservation,material:None,material_warning:None,groups:None})
 }
 /// Flatten the selected static GLB scene into a single mesh, preserving
 /// node transforms and every triangle primitive. Materials, skinning and
@@ -205,8 +213,7 @@ fn decode_primitive(root:&Value,bin:&[u8],mesh:usize,primitive:usize,limits:GlbL
 pub fn decode_glb_scene_geometry(bytes:&[u8],limits:GlbLimits,budget:&Budget)->Result<ImportedMesh,GlbError>{
     decode_scene(bytes,limits,budget,false)
 }
-/// Geometry plus a common embedded base-color material when supported.
-/// Mixed materials remain geometry-only with an explicit warning.
+/// Geometry plus common or per-primitive embedded base-color materials.
 pub fn decode_glb_asset(bytes:&[u8],limits:GlbLimits,budget:&Budget)->Result<ImportedMesh,GlbError>{
     decode_scene(bytes,limits,budget,true)
 }
@@ -246,6 +253,7 @@ fn decode_scene(bytes:&[u8],limits:GlbLimits,budget:&Budget,load_material:bool)-
     }
     let mut parts=Vec::new();let mut nv=0usize;let mut ni=0usize;
     let mut shared_material:Option<Option<usize>>=None;let mut mixed=false;let mut has_uv=true;
+    let mut descriptors=Vec::new();
     for (mesh,model) in instances{
         let primitives=entry(&root,"meshes",mesh)?.get("primitives").and_then(Value::as_array).ok_or(GlbError::Invalid)?;
         if add(parts.len(),primitives.len())?>MAX_PARTS{return Err(GlbError::Limit);}
@@ -260,7 +268,14 @@ fn decode_scene(bytes:&[u8],limits:GlbLimits,budget:&Budget,load_material:bool)-
             let mut remaining=limits;remaining.max_vertices=limits.max_vertices.saturating_sub(nv);
             remaining.max_indices=limits.max_indices.saturating_sub(ni);
             let part=decode_primitive(&root,bin,mesh,primitive,remaining,budget)?;
+            let vstart=nv;let istart=ni;
             nv=add(nv,part.vertices.len())?;ni=add(ni,part.indices.len())?;
+            if load_material{
+                let p=&primitives[primitive];
+                let id=p.get("material").map(number).transpose()?;
+                let uv=p.get("attributes").and_then(|a|a.get("TEXCOORD_0")).is_some();
+                descriptors.push((vstart..nv,istart..ni,id,uv));
+            }
             parts.push((part,model));
         }
     }
@@ -281,8 +296,32 @@ fn decode_scene(bytes:&[u8],limits:GlbLimits,budget:&Budget,load_material:bool)-
         for mut v in p.vertices{v.position=m.transform_point(v.position).ok_or(GlbError::Invalid)?;vertices.push(v);}
         for i in p.indices{indices.push(offset.checked_add(i).ok_or(GlbError::Overflow)?);}
     }
-    let mut mesh=ImportedMesh{vertices,indices,_reservation:reservation,material:None,material_warning:None};
-    if load_material{attach_material(&mut mesh,&root,bin,shared_material.flatten(),mixed,has_uv,budget);}
+    let mut mesh=ImportedMesh{vertices,indices,_reservation:reservation,material:None,material_warning:None,groups:None};
+    if load_material{
+        if mixed{
+            let bytes=mul(descriptors.len(),std::mem::size_of::<MaterialPart>()+std::mem::size_of::<ImportedMaterial>())?;
+            let reservation=budget.reserve(bytes).map_err(GlbError::Budget)?;
+            let mut parts=Vec::new();let mut materials=Vec::new();
+            parts.try_reserve_exact(descriptors.len()).map_err(|_|GlbError::Allocation)?;
+            materials.try_reserve_exact(descriptors.len()).map_err(|_|GlbError::Allocation)?;
+            let mut slots=std::collections::HashMap::new();
+            for (vertices,indices,id,uv) in descriptors{
+                let key=(id,uv);
+                let material=if let Some(&slot)=slots.get(&key){slot}else{
+                    let m=match read_scene_material(&root,bin,id,uv,budget){
+                        Ok((m,partial))=>{if partial{mesh.material_warning=Some("Additional GLB material channels not imported");}m},
+                        Err(_)=>{
+                            mesh.material_warning=Some("Some embedded GLB materials unavailable");
+                            ImportedMaterial{color:[220,200,165,255],metallic:0,roughness:255,alpha:oe_core::assets::AlphaMode::Opaque,image:None}
+                        }
+                    };
+                    let slot=materials.len();materials.push(m);slots.insert(key,slot);slot
+                };
+                parts.push(MaterialPart{vertices,indices,material});
+            }
+            mesh.groups=Some(MaterialGroups{parts,materials,_reservation:reservation});
+        }else{attach_material(&mut mesh,&root,bin,shared_material.flatten(),false,has_uv,budget);}
+    }
     Ok(mesh)
 }
 fn attach_material(mesh:&mut ImportedMesh,root:&Value,bin:&[u8],id:Option<usize>,mixed:bool,uv:bool,budget:&Budget){
@@ -674,7 +713,9 @@ mod tests{
         let mut part=j["meshes"][0]["primitives"][0].clone();part.as_object_mut().unwrap().remove("material");
         j["meshes"][0]["primitives"].as_array_mut().unwrap().push(part);
         let mesh=decode_glb_asset(&pack(&j,&bin),limits(),&b).unwrap();
-        assert_eq!(mesh.indices().len(),6);assert!(mesh.material().is_none());assert!(mesh.material_warning().is_some());
+        assert_eq!(mesh.indices().len(),6);assert!(mesh.material().is_none());
+        let groups=mesh.material_groups().unwrap();assert_eq!(groups.parts.len(),2);assert_eq!(groups.materials.len(),2);
+        assert_eq!(groups.parts[0].indices,0..3);assert_eq!(groups.parts[1].indices,3..6);
         drop(mesh);assert_eq!(b.used(),0);
     }
     #[test]

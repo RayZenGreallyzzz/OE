@@ -39,12 +39,12 @@ impl GpuPreview{
             let mut upload=Vec::new();
             upload.try_reserve_exact(draws.len()+extra_snapshot.len()).map_err(|e|e.to_string())?;
             upload.extend_from_slice(draws);upload.extend_from_slice(extra_snapshot);
-            self.resources=Some(if self.hdr_active{self.gpu.prepare_graphics_hdr(assets,&upload,limits)}else if self.msaa{self.gpu.prepare_graphics_msaa(assets,&upload,limits)}else{self.gpu.prepare_graphics_cutout(assets,&upload,limits)}
+            self.resources=Some(if self.hdr_active&&self.msaa{self.gpu.prepare_graphics_hdr_msaa(assets,&upload,limits)}else if self.hdr_active{self.gpu.prepare_graphics_hdr(assets,&upload,limits)}else if self.msaa{self.gpu.prepare_graphics_msaa(assets,&upload,limits)}else{self.gpu.prepare_graphics_cutout(assets,&upload,limits)}
                 .map_err(|e|format!("{e:?}"))?);
         }
         if self.target.as_ref().map(|t|(t.width(),t.height()))!=Some(size){
             self.target=None;
-            let mut target=if self.msaa&&!hdr{self.gpu.create_frame_target_msaa(size.0,size.1)}else{self.gpu.create_frame_target(size.0,size.1)}.map_err(|e|format!("{e:?}"))?;
+            let mut target=if self.msaa&&hdr{self.gpu.create_frame_target_hdr_msaa(size.0,size.1)}else if self.msaa{self.gpu.create_frame_target_msaa(size.0,size.1)}else{self.gpu.create_frame_target(size.0,size.1)}.map_err(|e|format!("{e:?}"))?;
             target.cache_attachments(true);
             self.target=Some(target);
         }

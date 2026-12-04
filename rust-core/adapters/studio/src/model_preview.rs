@@ -4,7 +4,7 @@ use oe_core::{assets::{Assets,AlphaMode,TextureId},budget::Budget,camera::Camera
 use eframe::egui::{self,Vec2,TextureHandle,TextureOptions};
 use crate::{rig_player::Playback,gpu_preview::AsyncPreview};
 use oe_core::{assets::Material,ecs::World,render::{Draw,MeshId,MaterialId},lighting::DirectionalLight};
-use oe_gpu::graphics::{RenderLimits,PbrSurface,PbrView};
+use oe_gpu::graphics::{RenderLimits,PbrSurface,PbrView,HdrSettings,HdrView};
 use std::collections::HashMap;
 struct GpuModel{assets:Assets,draws:Vec<Draw>,surfaces:HashMap<MaterialId,PbrSurface>,pose:(usize,u32)}
 impl GpuModel{
@@ -55,7 +55,7 @@ impl GpuModel{
     }
 }
 const MAX_TRIANGLES:usize=usize::MAX;
-pub struct ModelPreview{normalization:Mat4,total:usize,yaw:f32,pitch:f32,zoom:f32,dirty:bool,texture:Option<TextureHandle>,notice:String,playback:Playback,pinching:bool,grid:bool,grid_floor:f32,display_camera:Option<Camera>,gpu:Option<AsyncPreview>,gpu_model:Option<GpuModel>,gpu_attempted:bool,gpu_notice:String,submitted:Option<(Camera,(u32,u32))>,textures:std::cell::RefCell<Option<Assets>>}
+pub struct ModelPreview{normalization:Mat4,total:usize,yaw:f32,pitch:f32,zoom:f32,dirty:bool,texture:Option<TextureHandle>,notice:String,playback:Playback,pinching:bool,grid:bool,grid_floor:f32,display_camera:Option<Camera>,gpu:Option<AsyncPreview>,gpu_model:Option<GpuModel>,gpu_attempted:bool,hdr:bool,gpu_notice:String,submitted:Option<(Camera,(u32,u32))>,textures:std::cell::RefCell<Option<Assets>>}
 impl ModelPreview{
     pub fn new(mesh:&ImportedMesh)->Self{
         let mut lo=[f64::INFINITY;3];let mut hi=[f64::NEG_INFINITY;3];
@@ -65,7 +65,7 @@ impl ModelPreview{
         let s=(1./extent) as f32;
         let normalization=Mat4{cols:[[s,0.,0.,0.],[0.,s,0.,0.],[0.,0.,s,0.],
             [(-center[0]/extent) as f32,(-center[1]/extent) as f32,(-center[2]/extent) as f32,1.]]};
-        Self{normalization,total:mesh.indices().len()/3,yaw:0.45,pitch:-0.25,zoom:1.,dirty:true,texture:None,notice:String::new(),playback:Playback::default(),pinching:false,grid:true,grid_floor:((lo[1]-center[1])/extent) as f32,display_camera:None,gpu:None,gpu_model:None,gpu_attempted:false,gpu_notice:String::new(),submitted:None,textures:std::cell::RefCell::new(None)}
+        Self{normalization,total:mesh.indices().len()/3,yaw:0.45,pitch:-0.25,zoom:1.,dirty:true,texture:None,notice:String::new(),playback:Playback::default(),pinching:false,grid:true,grid_floor:((lo[1]-center[1])/extent) as f32,display_camera:None,gpu:None,gpu_model:None,gpu_attempted:false,hdr:false,gpu_notice:String::new(),submitted:None,textures:std::cell::RefCell::new(None)}
     }
     fn camera(&self,pixels:(u32,u32))->Camera{
         let q=Quat::from_axis_angle(Vec3::new(0.,1.,0.),self.yaw).unwrap()
@@ -139,7 +139,9 @@ impl ModelPreview{
         let direction=camera.rotation.rotate(Vec3::new(0.4,0.7,1.));
         let light=DirectionalLight::new(direction,0.45).ok_or("Invalid light")?;
         let view=PbrView{eye:camera.position,light,surfaces:&model.surfaces,shadow:None};
-        gpu.submit(&model.assets,&model.draws,camera.view_projection(),pixels,RenderLimits{max_draws:usize::MAX,max_triangles:usize::MAX},true,0.45,direction,Some(view),None,[15,20,31,255],&[])?;
+        let emission=HashMap::new();
+        let hdr=self.hdr.then_some(HdrView{settings:HdrSettings{exposure:0.,environment:1.,bloom:0.,threshold:1.},emission:&emission,sky:None});
+        gpu.submit(&model.assets,&model.draws,camera.view_projection(),pixels,RenderLimits{max_draws:usize::MAX,max_triangles:usize::MAX},true,0.45,direction,Some(view),hdr,[15,20,31,255],&[])?;
         self.submitted=Some((camera,pixels));self.dirty=false;ctx.request_repaint_after(std::time::Duration::from_millis(16));Ok(())
     }
     #[cfg(test)]
@@ -154,7 +156,7 @@ impl ModelPreview{
         ui.horizontal_wrapped(|ui|{
             if ui.selectable_label(self.gpu.is_none(),lang.text("CPU preview")).clicked(){self.gpu=None;self.gpu_model=None;self.submitted=None;self.gpu_notice.clear();self.dirty=true;}
             if ui.selectable_label(self.gpu.is_some(),lang.text("GPU preview (experimental)")).clicked()&&self.gpu.is_none(){self.start_gpu(budget);}
-            if let Some(gpu)=&self.gpu{ui.label(gpu.label());}
+            if let Some(gpu)=&self.gpu{ui.label(gpu.label());self.dirty|=ui.checkbox(&mut self.hdr,lang.text("HDR and post processing")).changed();}
         });
         if !self.gpu_notice.is_empty(){ui.colored_label(egui::Color32::YELLOW,&self.gpu_notice);}
         if let Some(r)=mesh.rig(){

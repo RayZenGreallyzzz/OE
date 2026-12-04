@@ -94,7 +94,7 @@ pub struct FrameTarget {
     width:u32,height:u32,
     color:wgpu::Texture,
     _depth:wgpu::Texture,
-    msaa:Option<Auxiliary>,samples:u32,
+    msaa:Option<Auxiliary>,samples:u32,msaa_hdr:bool,
     pub(super) color_view:wgpu::TextureView,
     depth_view:wgpu::TextureView,
     valid:bool,
@@ -193,9 +193,13 @@ impl Gpu {
     pub fn prepare_graphics_hdr(&self,assets:&Assets,draws:&[Draw],limits:RenderLimits)->Result<GraphicsResources,TransferError>{
         self.prepare_graphics_impl(assets,draws,limits,true,true,1)
     }
-    /// Four-sample LDR color/depth; legacy and HDR snapshots remain single-sample.
+    /// Four-sample LDR color/depth; legacy snapshots remain single-sample.
     pub fn prepare_graphics_msaa(&self,assets:&Assets,draws:&[Draw],limits:RenderLimits)->Result<GraphicsResources,TransferError>{
         self.prepare_graphics_impl(assets,draws,limits,true,false,4)
+    }
+    /// Resolve four-sample linear HDR before tone mapping.
+    pub fn prepare_graphics_hdr_msaa(&self,assets:&Assets,draws:&[Draw],limits:RenderLimits)->Result<GraphicsResources,TransferError>{
+        self.prepare_graphics_impl(assets,draws,limits,true,true,4)
     }
     fn prepare_graphics_impl(&self, assets: &Assets, draws: &[Draw], limits: RenderLimits, cutout: bool,hdr:bool,samples:u32)
         -> Result<GraphicsResources, TransferError>
@@ -344,7 +348,7 @@ impl Gpu {
                 let sky=self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
                     label:Some("oe analytic sky"),layout:None,
                     vertex:wgpu::VertexState{module:&shader,entry_point:"vs_fullscreen",buffers:&[]},
-                    primitive:Default::default(),depth_stencil:None,multisample:Default::default(),
+                    primitive:Default::default(),depth_stencil:None,multisample:wgpu::MultisampleState{count:samples,..Default::default()},
                     fragment:Some(wgpu::FragmentState{module:&shader,entry_point:"fs_sky",targets:&[
                         Some(wgpu::ColorTargetState{format:wgpu::TextureFormat::Rgba16Float,blend:None,write_mask:wgpu::ColorWrites::ALL})
                     ]}),multiview:None,
@@ -411,12 +415,15 @@ impl Gpu {
 
     /// Reusable color/depth attachments. No readback allocation until requested.
     pub fn create_frame_target(&self,width:u32,height:u32)->Result<FrameTarget,TransferError>{
-        self.create_frame_target_samples(width,height,1)
+        self.create_frame_target_samples(width,height,1,false)
     }
     pub fn create_frame_target_msaa(&self,width:u32,height:u32)->Result<FrameTarget,TransferError>{
-        self.create_frame_target_samples(width,height,4)
+        self.create_frame_target_samples(width,height,4,false)
     }
-    fn create_frame_target_samples(&self,width:u32,height:u32,samples:u32)->Result<FrameTarget,TransferError>{
+    pub fn create_frame_target_hdr_msaa(&self,width:u32,height:u32)->Result<FrameTarget,TransferError>{
+        self.create_frame_target_samples(width,height,4,true)
+    }
+    fn create_frame_target_samples(&self,width:u32,height:u32,samples:u32,msaa_hdr:bool)->Result<FrameTarget,TransferError>{
         let max=self.device.limits().max_texture_dimension_2d;
         if width==0||height==0||width>max||height>max{return Err(TransferError::DeviceLimit);}
         let pixels=mul(width as usize,height as usize)?;
@@ -440,13 +447,14 @@ impl Gpu {
             Ok((color,depth,color_view,depth_view))
         })?;
         let msaa=if samples>1{
-            let reservation=self.budget.reserve(mul(pixels,4*samples as usize)?).map_err(TransferError::Budget)?;
+            let color_bytes=if msaa_hdr{8}else{4};
+            let reservation=self.budget.reserve(mul(pixels,color_bytes*samples as usize)?).map_err(TransferError::Budget)?;
             Some(self.transfer_scope(||{
-                let texture=self.device.create_texture(&wgpu::TextureDescriptor{label:Some("oe multisample color"),size:wgpu::Extent3d{width,height,depth_or_array_layers:1},mip_level_count:1,sample_count:samples,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,usage:wgpu::TextureUsages::RENDER_ATTACHMENT,view_formats:&[]});
+                let texture=self.device.create_texture(&wgpu::TextureDescriptor{label:Some("oe multisample color"),size:wgpu::Extent3d{width,height,depth_or_array_layers:1},mip_level_count:1,sample_count:samples,dimension:wgpu::TextureDimension::D2,format:if msaa_hdr{wgpu::TextureFormat::Rgba16Float}else{wgpu::TextureFormat::Rgba8Unorm},usage:wgpu::TextureUsages::RENDER_ATTACHMENT,view_formats:&[]});
                 let view=texture.create_view(&Default::default());Ok(Auxiliary{_texture:texture,view,_reservation:reservation})
             })?)
         }else{None};
-        Ok(FrameTarget{owner:self.owner.clone(),width,height,color,_depth:depth,color_view,depth_view,msaa,samples,
+        Ok(FrameTarget{owner:self.owner.clone(),width,height,color,_depth:depth,color_view,depth_view,msaa,samples,msaa_hdr,
             valid:false,cache:None,bytes,_reservation:reservation})
     }
 
@@ -504,7 +512,7 @@ impl Gpu {
         if !Arc::ptr_eq(&self.owner,&resources.owner)||!Arc::ptr_eq(&self.owner,&target.owner){
             return Err(TransferError::ForeignBuffer);
         }
-        if resources.samples!=target.samples{return Err(invalid("MSAA snapshot/target mismatch"));}
+        if resources.samples!=target.samples||(target.samples>1&&target.msaa_hdr!=hdr.is_some()){return Err(invalid("MSAA snapshot/target mismatch"));}
         if resources.post_pipeline.is_some()!=hdr.is_some(){return Err(invalid("HDR snapshot/render mismatch"));}
         if draws.len()>limits.max_draws||!finite(vp){return Err(invalid("draw limit or invalid camera matrix"));}
         let mut triangles=0usize;
@@ -653,7 +661,7 @@ impl Gpu {
                 });
                 let mut pass=enc.begin_render_pass(&wgpu::RenderPassDescriptor{
                     label:Some("oe analytic sky pass"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{
-                        view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store},
+                        view:target.msaa.as_ref().map_or(view,|a|&a.view),resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store},
                     })],depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None,
                 });
                 pass.set_pipeline(pipeline);pass.set_bind_group(0,&bind,&[]);pass.draw(0..3,0..1);
@@ -663,7 +671,7 @@ impl Gpu {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label:Some("oe flat render"),
                     color_attachments:&[Some(wgpu::RenderPassColorAttachment {
-                        view:target.msaa.as_ref().map(|a|&a.view).unwrap_or_else(||hdr_view.unwrap_or(&target.color_view)),resolve_target:target.msaa.as_ref().map(|_|&target.color_view),
+                        view:target.msaa.as_ref().map(|a|&a.view).unwrap_or_else(||hdr_view.unwrap_or(&target.color_view)),resolve_target:target.msaa.as_ref().map(|_|hdr_view.unwrap_or(&target.color_view)),
                         ops:wgpu::Operations {load:if sky.is_some(){wgpu::LoadOp::Load}else{wgpu::LoadOp::Clear(wgpu::Color {r,g,b,a})},store:wgpu::StoreOp::Store},
                     })],
                     depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment {

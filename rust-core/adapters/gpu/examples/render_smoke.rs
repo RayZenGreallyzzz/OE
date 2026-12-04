@@ -308,6 +308,25 @@ fn main() {
             assert_eq!(cached.resident_bytes(),base+128*128*4+128*96*8+128*96*4);
         }
         cached.cache_attachments(false);assert_eq!(cached.resident_bytes(),base);
+        // Resolve HDR multisampling into linear RGBA16F, including sky,
+        // before the post pass. Do not resolve directly into RGBA8.
+        {
+            let before=budget.used();
+            let aa=gpu.prepare_graphics_hdr_msaa(&scene,&[d],limits).unwrap();
+            let mut target=gpu.create_frame_target_hdr_msaa(129,97).unwrap();
+            assert_eq!(target.resident_bytes(),129*97*52);
+            let mut tilted=d;tilted.model=Transform{translation:Vec3::new(0.,0.,-2.),rotation:Quat::from_axis_angle(Vec3::new(0.,0.,1.),0.37).unwrap(),..Transform::default()}.matrix();
+            for sky in [None,Some(SkyView{forward:Vec3::new(0.,0.,-1.),right:Vec3::new(0.7,0.,0.),up:Vec3::new(0.,0.5,0.)})]{
+                gpu.render_to_target_hdr(&aa,&mut target,&[tilted],vp,black,limits,
+                    PbrView{eye:Vec3::ZERO,light,surfaces:&surfaces,shadow:None},
+                    HdrView{settings,emission:&emission,sky}).unwrap();
+                let image=gpu.read_target(&target).unwrap();
+                assert!(pixel(&image,64,48)[0]>225);
+                if sky.is_none(){assert!(image.rgba().chunks_exact(4).any(|p|p[0]>10&&p[0]<225));}
+                else{assert!(pixel(&image,0,0)[2]>pixel(&image,0,96)[2]);}
+            }
+            drop(target);drop(aa);assert_eq!(budget.used(),before);
+        }
         drop(cached);
         drop(snapshot);drop(scene);assert_eq!(budget.used(),baseline);
         println!("HDR exposure, environment, procedural sky, emission and bloom: {halo} halo pixels");

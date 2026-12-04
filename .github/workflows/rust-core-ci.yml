@@ -377,7 +377,7 @@ jobs:
         run: cargo +stable test --manifest-path adapters/studio/Cargo.toml
       - name: Studio GPU viewport integration (software Vulkan)
         if: matrix.os == 'ubuntu-latest'
-        run: cargo +stable test --manifest-path adapters/studio/Cargo.toml studio_gpu_preview_reuses_and_releases_resources -- --ignored
+        run: cargo +stable test --manifest-path adapters/studio/Cargo.toml studio_gpu_preview_ -- --ignored
         env:
           WGPU_BACKEND: vulkan
           XDG_RUNTIME_DIR: /tmp

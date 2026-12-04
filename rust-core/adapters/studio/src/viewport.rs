@@ -35,8 +35,31 @@ pub fn axes()->[Vec3;3]{[Vec3::new(1.,0.,0.),Vec3::new(0.,1.,0.),Vec3::new(0.,0.
 pub const COLORS:[Color32;3]=[Color32::from_rgb(240,80,80),Color32::from_rgb(85,220,125),Color32::from_rgb(90,150,255)];
 #[derive(Debug,Clone,Copy)]
 pub struct Handle{pub axis:usize,pub start:Pos2,pub end:Pos2,pub world_len:f32}
+pub const MIN_DISTANCE:f32=0.00001;
+pub const MAX_DISTANCE:f32=1_000_000.;
+pub fn zoom_distance(distance:f32,factor:f32)->f32{
+    if !factor.is_finite()||factor<=0.{return distance;}
+    (distance/factor.clamp(0.1,10.)).clamp(MIN_DISTANCE,MAX_DISTANCE)
+}
+pub fn grid_step(distance:f32)->f32{
+    let raw=(distance/5.).clamp(0.000001,1_000_000.);
+    10f32.powf(raw.log10().floor())
+}
+pub fn fit_bounds(bounds:oe_core::assets::Bounds,t:oe_core::math::Transform)->Option<(Vec3,f32)>{
+    let center=bounds.min*0.5+bounds.max*0.5;
+    let center=t.matrix().transform_point(center)?;
+    let half=bounds.max*0.5-bounds.min*0.5;
+    let radius=Vec3::new(half.x*t.scale.x,half.y*t.scale.y,half.z*t.scale.z).length();
+    if !radius.is_finite(){return None;}
+    let d=(radius/0.45f32.sin()*1.25).max((center.length()*f32::EPSILON*16.).max(MIN_DISTANCE));
+    Some((center,d.clamp(MIN_DISTANCE,MAX_DISTANCE)))
+}
+pub fn pan_delta(camera:Camera,delta:Vec2,distance:f32,height:f32)->Vec3{
+    let units=2.*distance*0.45f32.tan()/height.max(1.);
+    camera.rotation.rotate(Vec3::new(-delta.x*units,delta.y*units,0.))
+}
 pub fn handles(camera:Camera,rect:Rect,position:Vec3,axes:[Vec3;3])->[Option<Handle>;3]{
-    let len=((position-camera.position).length()*0.13).clamp(0.2,5.);
+    let len=((position-camera.position).length()*0.13).clamp(MIN_DISTANCE*0.1,MAX_DISTANCE*0.1);
     std::array::from_fn(|axis|{
         let start=project(camera,rect,position)?;
         let end=project(camera,rect,position+axes[axis]*len)?;
@@ -60,11 +83,12 @@ pub fn draw_handles(p:&egui::Painter,handles:&[Option<Handle>;3],scale:bool){
     }
 }
 pub fn grid(p:&egui::Painter,camera:Camera,rect:Rect,center:Vec3){
-    let cx=center.x.round();let cz=center.z.round();
-    for i in -10..=10{
-        let n=i as f32;
-        for (a,b) in [(Vec3::new(cx+n,0.,cz-10.),Vec3::new(cx+n,0.,cz+10.)),
-            (Vec3::new(cx-10.,0.,cz+n),Vec3::new(cx+10.,0.,cz+n))]{
+    let step=grid_step((center-camera.position).length());
+    let cx=(center.x/step).round()*step;let cz=(center.z/step).round()*step;
+    for i in -20..=20{
+        let n=i as f32*step;let span=20.*step;
+        for (a,b) in [(Vec3::new(cx+n,0.,cz-span),Vec3::new(cx+n,0.,cz+span)),
+            (Vec3::new(cx-span,0.,cz+n),Vec3::new(cx+span,0.,cz+n))]{
             if let (Some(a),Some(b))=(project(camera,rect,a),project(camera,rect,b)){
                 p.line_segment([a,b],Stroke::new(1.,Color32::from_white_alpha(if i==0{85}else{35})));
             }
@@ -83,6 +107,16 @@ pub fn angle_delta(center:Pos2,start:Pos2,now:Pos2)->f32{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn camera_fit_and_grid_cover_small_and_large_models(){
+        use oe_core::{assets::Bounds,math::Transform};
+        for size in [0.0001f32,0.01,1.,1000.]{
+            let b=Bounds{min:Vec3::new(-size,-size,-size),max:Vec3::new(size,size,size)};
+            let (center,d)=fit_bounds(b,Transform::default()).unwrap();
+            assert_eq!(center,Vec3::ZERO);assert!(d>size);
+            assert!(zoom_distance(d,2.)<d);
+            assert!(grid_step(d*0.01)<grid_step(d));
+        }
+    }
     #[test]fn axis_projection_and_snap(){
         let h=Handle{axis:0,start:Pos2::ZERO,end:Pos2::new(50.,0.),world_len:2.};
         assert_eq!(axis_delta(h,Vec2::new(25.,10.)),1.);

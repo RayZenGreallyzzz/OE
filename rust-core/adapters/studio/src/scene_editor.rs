@@ -72,7 +72,7 @@ pub struct SceneEditor{
     rigs:BTreeMap<String,std::sync::Arc<oe_core::skeletal::Rig>>,rig_players:BTreeMap<String,crate::rig_player::Playback>,
     embedded:BTreeMap<String,MaterialSpec>,next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
     draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,camera_center:Vec3,
-    tool:Tool,grid:bool,snap:bool,history:History,gesture:Option<Gesture>,
+    tool:Tool,grid:bool,snap:bool,history:History,gesture:Option<Gesture>,pinching:bool,uniform_scale:bool,view_only:bool,
     vfx:vfx::Preview,
     gpu:Option<AsyncPreview>,display_camera:Option<Camera>,submitted_camera:Option<Camera>,lit:bool,pbr:bool,shadows:bool,hdr:bool,sky:bool,hdr_settings:HdrSettings,background:[u8;4],ambient:f32,light_yaw:f32,light_elevation:f32,backend_notice:String,
 }
@@ -82,7 +82,7 @@ impl SceneEditor{
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
             groups:BTreeMap::new(),next_group_material:u64::MAX-1024,rigs:BTreeMap::new(),rig_players:BTreeMap::new(),
             embedded:BTreeMap::new(),next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,camera_center:Vec3::new(0.,1.,0.),
-            tool:Tool::default(),grid:true,snap:false,history:History::default(),gesture:None,vfx:vfx::Preview::new(),
+            tool:Tool::default(),grid:true,snap:false,history:History::default(),gesture:None,pinching:false,uniform_scale:true,view_only:false,vfx:vfx::Preview::new(),
             gpu:None,display_camera:None,submitted_camera:None,lit:true,pbr:true,shadows:false,hdr:false,sky:true,hdr_settings:HdrSettings::default(),background:[15,20,31,255],ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
     }
     pub fn records(&self)->Vec<Record>{self.objects.iter().map(|o|o.record.clone()).collect()}
@@ -237,7 +237,11 @@ impl SceneEditor{
     pub fn add(&mut self,source:&str,mesh:Option<&ImportedMesh>)->Result<(),String>{
         let material=mesh.and_then(ImportedMesh::material).map(MaterialSpec::from_imported).unwrap_or_else(||self.imported_default(source));
         let record=Record{id:self.next_id,source:source.to_owned(),position:[0.,1.,0.],yaw:0.,scale:[1.;3],material};
-        self.insert(record,mesh,None,None)
+        self.insert(record,mesh,None,None)?;
+        if let Some(r)=self.rigs.get(source){if r.clips().len()>0{
+            if let Err(e)=self.apply_rig_pose(source,Some(0),0.){self.notice=e;}
+        }else if let Err(e)=self.apply_rig_pose(source,None,0.){self.notice=e;}}
+        self.focus_selected();Ok(())
     }
     pub fn add_image(&mut self,source:&str,image:&oe_import::ImportedImage)->Result<(),String>{
         if !image_source(source){return Err("Expected image source".into());}
@@ -290,6 +294,7 @@ impl SceneEditor{
                 }
             }
         }
+        if !out.objects.is_empty(){out.selected=Some(out.objects[0].record.id);out.focus_selected();}
         out.selected=None;Ok(out)
     }
     pub fn has_selection(&self)->bool{self.selected.is_some()}
@@ -297,10 +302,7 @@ impl SceneEditor{
         if let Some(o)=self.objects.iter().find(|o|Some(o.record.id)==self.selected){
             let t=o.record.transform();self.camera_center=t.translation;
             if let Some(mesh)=self.meshes.get(&o.record.source).and_then(|id|self.assets.mesh(*id)){
-                let b=mesh.bounds();let center=b.min*0.5+b.max*0.5;
-                if let Some(p)=t.matrix().transform_point(center){self.camera_center=p;}
-                let span=b.max-b.min;let extent=Vec3::new(span.x*t.scale.x,span.y*t.scale.y,span.z*t.scale.z).length();
-                if extent.is_finite(){self.camera_distance=(extent*1.5).clamp(2.,30.);}
+                if let Some((center,distance))=viewport::fit_bounds(mesh.bounds(),t){self.camera_center=center;self.camera_distance=distance;}
             }
             self.dirty=true;
         }
@@ -434,12 +436,14 @@ impl SceneEditor{
         let yaw=Quat::from_axis_angle(Vec3::new(0.,1.,0.),self.camera_yaw).unwrap();
         let pitch=Quat::from_axis_angle(Vec3::new(1.,0.,0.),self.camera_pitch).unwrap();
         let q=yaw.compose(pitch);
-        Camera::perspective(self.camera_center+q.rotate(Vec3::new(0.,0.,self.camera_distance)),q,0.9,16./9.,0.1,100.).unwrap()
+        let near=(self.camera_distance*0.0005).max(0.0000001);
+        let far=(self.camera_distance*1000.).max(100.);
+        Camera::perspective(self.camera_center+q.rotate(Vec3::new(0.,0.,self.camera_distance)),q,0.9,16./9.,near,far).unwrap()
     }
     fn pick(&self,ray:Ray)->Option<u64>{
         self.objects.iter().filter_map(|o|{
             let mesh=self.assets.mesh(*self.meshes.get(&o.record.source)?)?;
-            ray.box_trs(mesh.bounds(),o.record.transform(),100.).map(|d|(d,o.record.id))
+            ray.box_trs(mesh.bounds(),o.record.transform(),(self.camera_distance*1000.).max(100.)).map(|d|(d,o.record.id))
         }).min_by(|a,b|a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))).map(|(_,id)|id)
     }
     fn pose(&self,id:u64)->Option<Pose>{self.objects.iter().find(|o|o.record.id==id).map(|o|o.record.pose())}
@@ -461,7 +465,7 @@ impl SceneEditor{
     }
     fn viewport(&mut self,ui:&mut egui::Ui,lang:Language){
         let Some(t)=&self.texture else{return;};
-        let width=ui.available_width().clamp(1.,640.);
+        let width=ui.available_width().clamp(1.,1920.).min(if self.view_only{(ui.available_height().max(100.))*16./9.}else{1920.});
         let response=ui.add(egui::Image::new((t.id(),Vec2::new(width,width*9./16.))).sense(egui::Sense::click_and_drag()));
         let rect=response.rect;let camera=self.display_camera.unwrap_or_else(||self.camera());
         let painter=ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
@@ -481,7 +485,31 @@ impl SceneEditor{
                 Tool::Orbit=>{}
             }
         }
-        if response.drag_started(){
+        let touch=ui.input(|i|i.multi_touch());
+        if let Some(touch)=touch{
+            if self.pinching||rect.contains(touch.start_pos)||rect.contains(touch.center_pos){
+                if !self.pinching{self.finish_gesture();self.pinching=true;}
+                self.camera_distance=viewport::zoom_distance(self.camera_distance,touch.zoom_delta);
+                self.camera_center=self.camera_center+viewport::pan_delta(camera,touch.translation_delta,self.camera_distance,rect.height());
+                self.dirty=true;ui.ctx().request_repaint();
+                return;
+            }
+        }
+        if self.pinching{
+            if !ui.input(|i|i.pointer.any_down()){self.pinching=false;}
+            return;
+        }
+        if response.hovered(){
+            let scroll=ui.input_mut(|i|{let y=i.smooth_scroll_delta.y;i.smooth_scroll_delta=egui::Vec2::ZERO;y});
+            if scroll!=0.{self.camera_distance=viewport::zoom_distance(self.camera_distance,(scroll*0.005).exp());self.dirty=true;}
+        }
+        if response.dragged_by(egui::PointerButton::Middle)||response.dragged_by(egui::PointerButton::Secondary){
+            self.finish_gesture();
+            let d=ui.input(|i|i.pointer.delta());
+            self.camera_center=self.camera_center+viewport::pan_delta(camera,d,self.camera_distance,rect.height());self.dirty=true;
+            return;
+        }
+        if response.drag_started_by(egui::PointerButton::Primary){
             self.finish_gesture();
             if let Some(now)=response.interact_pointer_pos(){
                 let start=ui.input(|i|i.pointer.press_origin()).unwrap_or(now);
@@ -494,7 +522,7 @@ impl SceneEditor{
                 }.or(Some(Gesture::Orbit{yaw:self.camera_yaw,pitch:self.camera_pitch,start}));
             }
         }
-        if response.dragged(){
+        if response.dragged_by(egui::PointerButton::Primary){
             if let (Some(g),Some(now))=(self.gesture,response.interact_pointer_pos()){
                 match g{
                     Gesture::Orbit{yaw,pitch,start}=>{
@@ -504,7 +532,9 @@ impl SceneEditor{
                     Gesture::Axis{id,pose,handle,start,tool}=>{
                         let mut p=pose;let axis=handle.axis;let d=viewport::axis_delta(handle,now-start);
                         if tool==Tool::Move{p.position[axis]=viewport::snap(p.position[axis]+d,if self.snap{0.5}else{0.}).clamp(-10000.,10000.);}
-                        else{p.scale[axis]=viewport::snap(p.scale[axis]*(1.+d/handle.world_len).max(0.01),if self.snap{0.1}else{0.}).clamp(0.0001,1000.);}
+                        else{let factor=(d/handle.world_len).clamp(-6.,6.).exp();
+                            if self.uniform_scale{for v in &mut p.scale{*v=(*v*factor).clamp(0.0001,1000.);}}
+                            else{p.scale[axis]=viewport::snap(p.scale[axis]*factor,if self.snap{0.1}else{0.}).clamp(0.0001,1000.);}}
                         self.change_pose(id,p);
                     },
                     Gesture::Rotate{id,pose,center,start}=>{
@@ -517,13 +547,14 @@ impl SceneEditor{
             }
         }
         if response.drag_stopped()||(!ui.input(|i|i.pointer.primary_down())&&self.gesture.is_some()){self.finish_gesture();}
-        if response.clicked(){if let Some(pos)=response.interact_pointer_pos(){
+        if response.double_clicked(){self.focus_selected();}
+        else if response.clicked(){if let Some(pos)=response.interact_pointer_pos(){
             let p=pos-rect.min;
             if let Some(ray)=Ray::from_screen(camera,CoreVec2::new(p.x,p.y),CoreVec2::new(rect.width(),rect.height())){
                 self.selected=self.pick(ray);
             }
         }}
-        ui.label(lang.text("Tap to select; drag handles or orbit. Rotation: Y for mesh, Z for sprite."));
+        ui.label(lang.text("Touch: one finger orbit, two fingers zoom/pan. Mouse: wheel zoom, middle/right drag pan."));
     }
     fn present(&mut self,ctx:&egui::Context,img:egui::ColorImage,camera:Camera){
         if let Some(t)=&mut self.texture{t.set(img,TextureOptions::LINEAR);}else{
@@ -624,6 +655,16 @@ impl SceneEditor{
     }
     pub fn show(&mut self,ui:&mut egui::Ui,lang:Language,profile:crate::state::Profile,root:Option<&Path>){
         ui.heading(lang.text("Editable scene"));
+        ui.horizontal_wrapped(|ui|{
+            if ui.add_sized([46.,36.],egui::Button::new("−")).clicked(){self.camera_distance=viewport::zoom_distance(self.camera_distance,0.8);self.dirty=true;}
+            if ui.add_sized([46.,36.],egui::Button::new("+")).clicked(){self.camera_distance=viewport::zoom_distance(self.camera_distance,1.25);self.dirty=true;}
+            if ui.add_sized([110.,36.],egui::Button::new(lang.text("Focus selected"))).clicked(){self.focus_selected();}
+            if ui.add_sized([110.,36.],egui::Button::new(lang.text(if self.view_only{"Editor controls"}else{"Large viewport"}))).clicked(){self.view_only=!self.view_only;}
+        });
+        if self.view_only{
+            if let Err(e)=self.render(ui.ctx(),profile){self.notice=e;}
+            self.viewport(ui,lang);if self.dirty{ui.ctx().request_repaint();}return;
+        }
         ui.label(lang.text("Static objects and image sprites; no physics simulation in this editor yet."));
         ui.horizontal_wrapped(|ui|{
             if ui.button(lang.text("Add cube")).clicked(){self.notice=self.add("cube",None).err().unwrap_or_default();}
@@ -667,7 +708,7 @@ impl SceneEditor{
         });
         if ui.add(egui::Slider::new(&mut self.camera_yaw,-std::f32::consts::PI..=std::f32::consts::PI).text(lang.text("Camera orbit"))).changed(){self.dirty=true;}
         if ui.add(egui::Slider::new(&mut self.camera_pitch,-1.4..=1.4).text(lang.text("Camera elevation"))).changed(){self.dirty=true;}
-        if ui.add(egui::Slider::new(&mut self.camera_distance,2.0..=30.).text(lang.text("Camera distance"))).changed(){self.dirty=true;}
+        if ui.add(egui::Slider::new(&mut self.camera_distance,viewport::MIN_DISTANCE..=viewport::MAX_DISTANCE).logarithmic(true).text(lang.text("Camera distance"))).changed(){self.dirty=true;}
         ui.horizontal_wrapped(|ui|{
             for (tool,label) in [(Tool::Orbit,"Orbit"),(Tool::Move,"Move"),(Tool::Rotate,"Rotate"),(Tool::Scale,"Scale")]{
                 if ui.selectable_value(&mut self.tool,tool,lang.text(label)).changed(){self.finish_gesture();}
@@ -694,6 +735,7 @@ impl SceneEditor{
                 if ui.selectable_label(self.selected==Some(o.record.id),format!("#{} {}",o.record.id,o.record.source)).clicked(){self.selected=Some(o.record.id);}
             }
         });
+        ui.checkbox(&mut self.uniform_scale,lang.text("Uniform scale"));
         if let Some(o)=self.objects.iter_mut().find(|o|Some(o.record.id)==self.selected){
             let mut r=o.record.clone();let mut changed=false;
             ui.label(lang.text("Position"));
@@ -704,6 +746,12 @@ impl SceneEditor{
             });
             changed|=ui.add(egui::Slider::new(&mut r.yaw,-std::f32::consts::TAU..=std::f32::consts::TAU).text(lang.text(if image_source(&r.source){"Rotation Z (rad)"}else{"Yaw"}))).changed();
             ui.label(lang.text("Scale"));
+            ui.horizontal_wrapped(|ui|{
+                for (label,factor) in [("×0.5",0.5),("×0.8",0.8),("×1.25",1.25),("×2",2.)]{
+                    if ui.add_sized([55.,34.],egui::Button::new(label)).clicked(){for v in &mut r.scale{*v=(*v*factor).clamp(0.0001,1000.);}changed=true;}
+                }
+                if ui.button(lang.text("Reset scale")).clicked(){r.scale=[1.;3];changed=true;}
+            });
             ui.horizontal_wrapped(|ui|{
                 for (label,v) in ["X","Y","Z"].into_iter().zip(r.scale.iter_mut()){
                     changed|=ui.add(egui::DragValue::new(v).prefix(format!("{label} ")).speed(0.01).clamp_range(0.0001..=1000.)).changed();
@@ -724,7 +772,7 @@ impl SceneEditor{
             ui.label(format!("{}: {:.1} ms",lang.text("GPU worker frame time"),gpu.last_ms()));
             ui.label(lang.text("Worker render/readback; asset uploads still synchronous. Not display FPS."));
             if gpu.pending(){ui.label(lang.text("GPU frame pending"));}
-        }else{ui.label(lang.text("CPU preview up to 60000 triangles; original geometry unchanged."));}
+        }else{ui.label(lang.text("CPU preview up to 1000000 triangles; original geometry unchanged."));}
         if !self.backend_notice.is_empty(){
             ui.colored_label(Color32::LIGHT_RED,format!("{}: {}",lang.text("CPU fallback"),self.backend_notice));
         }

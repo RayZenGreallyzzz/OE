@@ -3,7 +3,7 @@ require('../app/src/main/assets/engine.js');
 const assert=require('node:assert/strict'),E=PhoenixEngine;
 const d=E.playerSettings();assert.equal(d.canvasPreset,'auto');for(const k of E.ANIM_ACTIONS)assert.equal(E.animationRate(d,k),1);
 const s=E.playerSettings({canvasPreset:'portrait',animationSpeed:{idle:.25,walk:2,run:9,attack:-1,other:NaN}});
-assert.deepEqual(s,{canvasPreset:'portrait',animationSpeed:{idle:.25,walk:2,run:3,attack:.1,other:1}});
+assert.deepEqual(s,{canvasPreset:'portrait',animationSpeed:{idle:.25,walk:2,run:3,attack:.1,jump:1,fall:1,other:1},platformer:E.platformSettings()});
 assert.deepEqual(E.playerSettings(JSON.parse(JSON.stringify(s))),s);
 assert.equal(E.playerSettings({canvasPreset:'invalid',animationSpeed:{walk:'2'}}).animationSpeed.walk,1);
 assert.equal(E.playerSettings({canvasPreset:'invalid'}).canvasPreset,'auto');

@@ -1,0 +1,14 @@
+'use strict';
+require('../app/src/main/assets/engine.js');const assert=require('node:assert/strict'),E=PhoenixEngine;
+const cfg=E.platformSettings({enabled:true}),m=E.makeSparseMap(16,16,'side',1);
+for(let x=0;x<16;x++)m.collision[10*m.width+x]=1;
+for(let y=4;y<10;y++)m.collision[y*m.width+8]=1;
+const prefs=E.playerSettings({platformer:cfg});assert(E.platformActive(m,prefs));assert(!E.platformActive(m,E.playerSettings()));assert(!E.platformActive({...m,projection:'iso'},prefs));assert.deepEqual(E.playerSettings(JSON.parse(JSON.stringify(prefs))),prefs);
+let b=E.platformBody(m,{x:4,y:5});for(let i=0;i<150;i++)E.platformStep(m,b,cfg,{},1/60);assert(b.grounded);assert(Math.abs(b.y-9.82)<.001);assert.equal(b.vy,0);const ground=b.y;
+assert(E.platformStep(m,b,cfg,{jump:true},1/60).jumped);assert(b.vy<0);assert(!E.platformStep(m,b,cfg,{jump:true},1/60).jumped);let min=b.y;for(let i=0;i<150;i++){E.platformStep(m,b,cfg,{},1/60);min=Math.min(min,b.y);assert(E.stand(m,b.x,b.y))}assert(min<ground-1.3&&min>ground-1.8);assert(b.grounded);
+for(let i=0;i<120;i++)E.platformStep(m,b,cfg,{x:1,run:true},1/60);assert(b.x<7.821&&b.x>7.81);assert(b.grounded);
+const double={...cfg,doubleJump:true};assert(E.platformStep(m,b,double,{jump:true},.016).jumped);assert(E.platformStep(m,b,double,{jump:true},.016).jumped);assert(!E.platformStep(m,b,double,{jump:true},.016).jumped);
+const ceil=E.makeMap(16,16,'side',1);for(let x=0;x<16;x++){ceil.collision[8*16+x]=1;ceil.collision[10*16+x]=1}b=E.platformBody(ceil,{x:4,y:9.8});for(let i=0;i<4;i++)E.platformStep(ceil,b,cfg,{},.016);E.platformStep(ceil,b,cfg,{jump:true},.05);for(let i=0;i<60;i++){E.platformStep(ceil,b,cfg,{},.016);assert(b.y>=9.179);assert(E.stand(ceil,b.x,b.y))}assert(b.grounded);
+b=E.platformBody(m,{x:3,y:3});for(let i=0;i<100;i++){E.platformStep(m,b,{...cfg,gravity:60,fallMax:40},{x:-1,run:true},.1);assert(E.stand(m,b.x,b.y))}assert(b.x>=.179&&b.grounded);
+assert.equal(E.kind('Jump_Loop'),'jump');assert.equal(E.kind('Falling'),'fall');assert.equal(E.actorAnimation({actions:[{kind:'jump'},{kind:'idle'}]},'fall').kind,'jump');assert.equal(E.platformSettings({gravity:Infinity,jump:-1}).gravity,20);assert.equal(E.platformSettings({jump:-1}).jump,1);
+console.log('Platform physics tests passed');

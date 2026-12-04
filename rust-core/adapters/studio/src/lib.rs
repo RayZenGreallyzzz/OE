@@ -571,32 +571,32 @@ impl Studio{
                         }
                         let png=self.imports.selected_image().is_some();
                         let glb=self.imports.selected_mesh().is_some();
-                        if ui.add_enabled(png&&self.editor.has_selection(),egui::Button::new(lang.text("Assign PNG as normal map"))).clicked(){
+                        if ui.add_enabled(png&&self.editor.has_selection(),egui::Button::new(lang.text("Assign image as normal map"))).clicked(){
                             let result=match self.imports.selected_image(){
                                 Some((source,image))=>self.editor.set_normal_map(Some(source),Some(image)),
-                                None=>Err("Select a saved PNG".into()),
+                                None=>Err("Select a saved image".into()),
                             };
                             match result{
                                 Ok(())=>{self.project_notice=None;self.editable=true;self.state.pause();self.state.workspace=Workspace::Game;self.mobile_page=MobilePage::Scene;ctx.request_repaint();}
                                 Err(e)=>{self.project_notice=Some((false,e));}
                             }
                         }
-                        if ui.add_enabled(png&&self.editor.has_selection(),egui::Button::new(lang.text("Assign PNG to selected object"))).clicked(){
+                        if ui.add_enabled(png&&self.editor.has_selection(),egui::Button::new(lang.text("Assign image to selected object"))).clicked(){
                             let result=match self.imports.selected_image(){
                                 Some((source,image))=>self.editor.assign_texture(source,image),
-                                None=>Err("Select a saved PNG".into()),
+                                None=>Err("Select a saved image".into()),
                             };
                             match result{
                                 Ok(())=>{self.project_notice=None;self.editable=true;self.state.pause();self.state.workspace=Workspace::Game;self.mobile_page=MobilePage::Scene;ctx.request_repaint();}
                                 Err(e)=>{self.project_notice=Some((false,e));}
                             }
                         }
-                        if ui.add_enabled(png||glb,egui::Button::new(lang.text(if png{"Add PNG sprite to scene"}else{"Add selected model to scene"}))).clicked(){
+                        if ui.add_enabled(png||glb,egui::Button::new(lang.text(if png{"Add image sprite to scene"}else{"Add selected model to scene"}))).clicked(){
                             self.place_selected_resource(ctx);
                         }
                     });
                     if let Some(name)=self.imports.selected_name(){ui.label(format!("{}: {name}",lang.text("Selected resource")));}
-                    else{ui.label(lang.text("Select an imported PNG or GLB below."));}
+                    else{ui.label(lang.text("Select an imported image or model below."));}
                     if let Some((false,msg))=&self.project_notice{ui.colored_label(RED,msg);}
                     if self.imports.show(ui,lang){self.place_selected_resource(ctx);}
                 });

@@ -26,21 +26,22 @@ pub struct MaterialSpec{
 }
 impl MaterialSpec{
     pub fn valid(&self)->bool{
-        [self.texture.as_deref(),self.normal_map.as_deref()].into_iter().flatten().all(|s|valid_source(s)&&s.ends_with(".png"))
+        [self.texture.as_deref(),self.normal_map.as_deref()].into_iter().flatten().all(|s|valid_source(s)&&image_source(s))
     }
     fn color(&self,source:&str)->[u8;4]{
-        self.tint.unwrap_or(if source.ends_with(".png"){[255;4]}else{[230,154,76,255]})
+        self.tint.unwrap_or(if image_source(source){[255;4]}else{[230,154,76,255]})
     }
     fn texture_source<'a>(&'a self,source:&'a str)->Option<&'a str>{
-        self.texture.as_deref().or_else(||source.ends_with(".png").then_some(source))
+        self.texture.as_deref().or_else(||image_source(source).then_some(source))
     }
 }
 #[derive(Debug,Clone,PartialEq)]
 pub struct Record{
     pub id:u64,pub source:String,pub position:[f32;3],pub yaw:f32,pub scale:[f32;3],pub material:MaterialSpec,
 }
+fn image_source(s:&str)->bool{s.rsplit_once('.').is_some_and(|(_,ext)|oe_import::raster::is_image_extension(ext))}
 pub fn valid_source(s:&str)->bool{
-    s=="cube"||(!s.is_empty()&&s.len()<=240&&(s.ends_with(".glb")||s.ends_with(".png"))&&
+    s=="cube"||(!s.is_empty()&&s.len()<=240&&(s.ends_with(".glb")||image_source(s))&&
         s.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'|b'.'))&&
         !s.starts_with('.'))
 }
@@ -55,7 +56,7 @@ impl Record{
     fn set_pose(&mut self,p:Pose){self.position=p.position;self.yaw=p.yaw;self.scale=p.scale;}
     fn transform(&self)->Transform{
         Transform{translation:Vec3::new(self.position[0],self.position[1],self.position[2]),
-            rotation:Quat::from_axis_angle(if self.source.ends_with(".png"){Vec3::new(0.,0.,1.)}else{Vec3::new(0.,1.,0.)},self.yaw).expect("validated yaw"),
+            rotation:Quat::from_axis_angle(if image_source(&self.source){Vec3::new(0.,0.,1.)}else{Vec3::new(0.,1.,0.)},self.yaw).expect("validated yaw"),
             scale:Vec3::new(self.scale[0],self.scale[1],self.scale[2])}
     }
 }
@@ -81,7 +82,7 @@ impl SceneEditor{
         if let Some(&id)=self.meshes.get(source){return Ok(id);}
         let id=MeshId(self.next_mesh);
         let next=self.next_mesh.checked_add(1).ok_or("Mesh ID exhausted")?;
-        if source.ends_with(".png"){
+        if image_source(source){
             let image=image.ok_or("Missing imported image")?;
             let (mut v,i)=quad();
             let longest=image.width().max(image.height()) as f32;
@@ -152,7 +153,7 @@ impl SceneEditor{
         self.insert(record,mesh,None,None)
     }
     pub fn add_image(&mut self,source:&str,image:&oe_import::ImportedImage)->Result<(),String>{
-        if !source.ends_with(".png"){return Err("Expected PNG source".into());}
+        if !image_source(source){return Err("Expected image source".into());}
         let record=Record{id:self.next_id,source:source.to_owned(),position:[0.,1.,0.],yaw:0.,scale:[1.;3],material:MaterialSpec::default()};
         self.insert(Record{scale:[3.;3],..record},None,Some(image),None)
     }
@@ -177,7 +178,7 @@ impl SceneEditor{
             let mut image=None;let mut mesh=None;
             if r.source!="cube"&&!out.meshes.contains_key(&r.source){
                 let path=root.ok_or("Library unavailable")?.join(&r.source);
-                if r.source.ends_with(".png"){image=Some(crate::imports::load_image(&path,&budget)?);}
+                if image_source(&r.source){image=Some(crate::imports::load_image(&path,&budget)?);}
                 else{mesh=Some(crate::imports::load_mesh(&path,&budget)?);}
             }
             let mut extra=None;
@@ -253,7 +254,7 @@ impl SceneEditor{
     }
     pub fn set_normal_map(&mut self,source:Option<&str>,image:Option<&oe_import::ImportedImage>)->Result<(),String>{
         let index=self.objects.iter().position(|o|Some(o.record.id)==self.selected).ok_or("Select an object")?;
-        if source.is_some_and(|s|!valid_source(s)||!s.ends_with(".png")){return Err("Invalid normal map".into());}
+        if source.is_some_and(|s|!valid_source(s)||!image_source(s)){return Err("Invalid normal map".into());}
         let id=MaterialId(self.objects[index].record.id);
         let texture=source.map(|s|self.ensure_texture(s,image)).transpose()?;
         if let Err(e)=self.assets.set_normal_map(id,texture){self.collect_unused();return Err(format!("{e:?}"));}
@@ -288,7 +289,7 @@ impl SceneEditor{
             }
         }
         ui.label(format!("{}: {}",lang.text("Texture"),record.material.texture_source(&record.source).unwrap_or("—")));
-        ui.label(lang.text("Choose a saved PNG in Assets and assign it to the selected object."));
+        ui.label(lang.text("Choose a saved image in Assets and assign it to the selected object."));
         ui.label(format!("{}: {}",lang.text("Normal map"),record.material.normal_map.as_deref().unwrap_or("—")));
         if ui.add_enabled(record.material.normal_map.is_some(),egui::Button::new(lang.text("Remove normal map"))).clicked(){
             self.notice=self.set_normal_map(None,None).err().unwrap_or_default();
@@ -298,7 +299,7 @@ impl SceneEditor{
             let spec=MaterialSpec::default();
             let result=(||{
                 let mut image=None;
-                if record.source.ends_with(".png")&&!self.textures.contains_key(&record.source){
+                if image_source(&record.source)&&!self.textures.contains_key(&record.source){
                     let path=root.ok_or("Library unavailable")?.join(&record.source);
                     image=Some(crate::imports::load_image(&path,&self.budget)?);
                 }
@@ -504,7 +505,7 @@ impl SceneEditor{
     }
     pub fn show(&mut self,ui:&mut egui::Ui,lang:Language,profile:crate::state::Profile,root:Option<&Path>){
         ui.heading(lang.text("Editable scene"));
-        ui.label(lang.text("Static objects and PNG sprites; no physics simulation in this editor yet."));
+        ui.label(lang.text("Static objects and image sprites; no physics simulation in this editor yet."));
         ui.horizontal_wrapped(|ui|{
             if ui.button(lang.text("Add cube")).clicked(){self.notice=self.add("cube",None).err().unwrap_or_default();}
             if ui.add_enabled(self.selected.is_some(),egui::Button::new(lang.text("Duplicate object"))).clicked(){self.notice=self.duplicate().err().unwrap_or_default();}
@@ -581,7 +582,7 @@ impl SceneEditor{
                     changed|=ui.add(egui::DragValue::new(v).prefix(format!("{label} ")).speed(0.05).clamp_range(-10000.0..=10000.)).changed();
                 }
             });
-            changed|=ui.add(egui::Slider::new(&mut r.yaw,-std::f32::consts::TAU..=std::f32::consts::TAU).text(lang.text(if r.source.ends_with(".png"){"Rotation Z (rad)"}else{"Yaw"}))).changed();
+            changed|=ui.add(egui::Slider::new(&mut r.yaw,-std::f32::consts::TAU..=std::f32::consts::TAU).text(lang.text(if image_source(&r.source){"Rotation Z (rad)"}else{"Yaw"}))).changed();
             ui.label(lang.text("Scale"));
             ui.horizontal_wrapped(|ui|{
                 for (label,v) in ["X","Y","Z"].into_iter().zip(r.scale.iter_mut()){

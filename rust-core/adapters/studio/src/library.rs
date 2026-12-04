@@ -4,7 +4,7 @@ static SEQ:AtomicU64=AtomicU64::new(0);
 /// Save exactly the bytes successfully decoded by the worker. No provider
 /// path is reused as a destination. A partial copy is never listed.
 pub fn store(root:&Path,name:&str,extension:&str,bytes:&[u8])->io::Result<PathBuf>{
-    if !matches!(extension,"png"|"glb"){return Err(io::Error::new(io::ErrorKind::InvalidInput,"unsupported library type"));}
+    if extension!="glb"&&!oe_import::raster::is_image_extension(extension){return Err(io::Error::new(io::ErrorKind::InvalidInput,"unsupported library type"));}
     fs::create_dir_all(root)?;
     let clean:String=name.chars().map(|c|if c.is_ascii_alphanumeric()||matches!(c,'-'|'_'|'.'){c}else{'_'}).take(80).collect();
     let time=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
@@ -22,7 +22,7 @@ pub fn scan(root:&Path)->io::Result<Vec<PathBuf>>{
     let mut paths=Vec::new();
     for entry in dir{
         let e=entry?;
-        if e.file_type()?.is_file()&&matches!(e.path().extension().and_then(|s|s.to_str()),Some("png"|"glb")){
+        if e.file_type()?.is_file()&&e.path().extension().and_then(|s|s.to_str()).is_some_and(|s|s=="glb"||oe_import::raster::is_image_extension(s)){
             paths.try_reserve(1).map_err(|e|io::Error::new(io::ErrorKind::Other,e.to_string()))?;
             paths.push(e.path());
         }

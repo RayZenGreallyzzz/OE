@@ -15,7 +15,7 @@ pub(crate) fn load_mesh(path:&Path,budget:&Budget)->Result<ImportedMesh,String>{
     match read_asset(path,budget)?{Asset::Mesh(m)=>Ok(m),_=>Err("Expected GLB mesh".into())}
 }
 pub(crate) fn load_image(path:&Path,budget:&Budget)->Result<ImportedImage,String>{
-    match read_asset(path,budget)?{Asset::Image(i)=>Ok(i),_=>Err("Expected PNG image".into())}
+    match read_asset(path,budget)?{Asset::Image(i)=>Ok(i),_=>Err("Expected raster image".into())}
 }
 fn read_asset_store(path:&Path,budget:&Budget,library:Option<&Path>)->Result<Loaded,String>{
     let meta=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
@@ -29,15 +29,19 @@ fn read_asset_store(path:&Path,budget:&Budget,library:Option<&Path>)->Result<Loa
     let mut extra=[0;1];
     if file.read(&mut extra).map_err(|e|e.to_string())?!=0{return Err("File changed during read".into());}
     let format=registry::detect(&b);
+    let raster=if format==Format::Unknown{oe_import::raster::detect(&b,path.extension().and_then(|s|s.to_str()))}else{None};
     let asset=match format{
         Format::Png=>decode_png(&b,PngLimits{max_input_bytes:size,max_dimension:16384,max_pixels:budget.available()/8,decoder_bytes:16*1024*1024},budget)
             .map(Asset::Image).map_err(|e|format!("{e:?}")),
         Format::Glb=>decode_glb(&b,0,0,GlbLimits{max_input_bytes:size,max_json_bytes:16*1024*1024,max_vertices:budget.available()/std::mem::size_of::<oe_core::assets::Vertex>(),max_indices:budget.available()/4,json_allowance:32*1024*1024},budget)
             .map(Asset::Mesh).map_err(|e|format!("{e:?}")),
-        Format::Unknown=>Err("Unsupported format (PNG / restricted GLB only)".into()),
+        Format::Unknown=>match raster{
+            Some(f)=>oe_import::raster::decode(&b,f,PngLimits{max_input_bytes:size,max_dimension:16384,max_pixels:budget.available()/8,decoder_bytes:32*1024*1024},budget).map(Asset::Image).map_err(|e|format!("{e:?}")),
+            None=>Err("Unsupported asset format".into()),
+        },
     }?;
     let saved=if let Some(root)=library{
-        let extension=match format{Format::Png=>"png",Format::Glb=>"glb",Format::Unknown=>unreachable!()};
+        let extension=match format{Format::Png=>"png",Format::Glb=>"glb",Format::Unknown=>raster.and_then(oe_import::raster::extension).ok_or("Unsupported raster type")?};
         let name=path.file_name().unwrap_or_default().to_string_lossy();
         Some(crate::library::store(root,&name,extension,&b).map_err(|e|format!("Library save failed: {e}"))?)
     }else{None};
@@ -155,7 +159,7 @@ impl Imports{
     pub fn show(&mut self,ui:&mut egui::Ui,lang:Language)->bool{
         let mut add=false;
         ui.heading(lang.text("Batch import"));
-        ui.label(lang.text("PNG and restricted GLB (first mesh primitive only)"));
+        ui.label(lang.text("Raster images and restricted GLB (first mesh primitive only)"));
         #[cfg(target_os="android")]
         if ui.add_enabled(self.idle()&&self.owned_batch.is_none(),egui::Button::new(lang.text("Select multiple files"))).clicked(){
             if let Err(e)=crate::android_picker::open(){self.notice=e;}
@@ -181,7 +185,7 @@ impl Imports{
         if !self.notice.is_empty(){ui.label(&self.notice);}
         let mut selected=None;
         for (i,e) in self.entries.iter().enumerate(){
-            let details=match &e.result{Ok(Asset::Image(img))=>format!("PNG {}×{}",img.width(),img.height()),
+            let details=match &e.result{Ok(Asset::Image(img))=>format!("{} {}×{}",lang.text("Image"),img.width(),img.height()),
                 Ok(Asset::Mesh(m))=>format!("GLB · {} {}",m.indices().len()/3,lang.text("Triangles")),Err(e)=>e.clone()};
             if ui.selectable_label(self.selected==Some(i),format!("{} {} · {}",if e.result.is_ok(){"✓"}else{"×"},e.name,details)).clicked(){selected=Some(i);}
         }
@@ -217,7 +221,7 @@ impl Imports{
             if self.queue.try_reserve(1).is_ok(){self.queue.push_back((p,false,place));ui.ctx().request_repaint();}
             else{self.notice="Queue allocation failed".into();}
         }
-        ui.colored_label(Color32::GRAY,lang.text("Select a PNG or GLB above, then add it to the scene."));
+        ui.colored_label(Color32::GRAY,lang.text("Select an imported image or model, then add it to the scene."));
         add
     }
 }

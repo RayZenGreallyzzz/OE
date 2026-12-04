@@ -1,14 +1,14 @@
 //! Reference CPU triangle rasterizer with homogeneous clipping and depth.
 //! Opaque RGBA8 by default, optional alpha cutout; no lighting, blending, culling, or MSAA.
-use crate::{assets::{AlphaMode,Assets,Texture},budget::{Budget,Reservation},math::{Mat4,Vec2},render::Draw};
+use crate::{assets::{AlphaMode,Assets,Texture},budget::{Budget,Reservation},math::{Mat4,Vec2,Vec3},render::Draw};
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum RasterError{Dimensions,Budget,Allocation,MissingAsset,TriangleLimit}
 pub struct Frame{width:u32,height:u32,rgba:Vec<u8>,depth:Vec<f32>,linear_filter:bool,_reservation:Reservation}
 #[derive(Clone,Copy)]
-struct Clip{p:[f32;4],uv:Vec2}
+struct Clip{p:[f32;4],uv:Vec2,normal:Vec3}
 #[derive(Clone,Copy)]
-struct Screen{x:f32,y:f32,z:f32,inv_w:f32,uv:Vec2}
+struct Screen{x:f32,y:f32,z:f32,inv_w:f32,uv:Vec2,normal:Vec3}
 impl Frame{
     pub fn new(width:u32,height:u32,budget:&Budget)->Result<Self,RasterError>{
         if width==0||height==0{return Err(RasterError::Dimensions);}
@@ -55,7 +55,7 @@ impl Frame{
             for indices in mesh.indices().chunks_exact(3){
                 let input=std::array::from_fn(|i|{
                     let v=mesh.vertices()[indices[i] as usize];
-                    Clip{p:m.transform([v.position.x,v.position.y,v.position.z,1.]),uv:v.uv}
+                    Clip{p:m.transform([v.position.x,v.position.y,v.position.z,1.]),uv:v.uv,normal:v.normal}
                 });
                 let (polygon,count)=clip_triangle(input);
                 let polygon=&polygon[..count];
@@ -63,7 +63,7 @@ impl Frame{
                     let Some(a)=self.screen(polygon[0]) else{continue;};
                     let Some(b)=self.screen(polygon[i]) else{continue;};
                     let Some(c)=self.screen(polygon[i+1]) else{continue;};
-                    self.raster(a,b,c,material.color,texture,cutout,assets.alpha_mode(d.material));
+                    self.raster(a,b,c,material.color,texture,cutout,assets.alpha_mode(d.material),None);
                 }
             }
         }
@@ -83,13 +83,11 @@ impl Frame{
         for tri in indices.chunks_exact(3){
             let a=vertices[tri[0] as usize];let b=vertices[tri[1] as usize];let c=vertices[tri[2] as usize];
             let Some(n)=(b.position-a.position).cross(c.position-a.position).normalized()else{continue;};
-            let gain=0.25+0.75*n.dot(light).abs().clamp(0.,1.);
-            let mut shade=color;for v in &mut shade[..3]{*v=(f32::from(*v)*gain).round() as u8;}
-            let input=[a,b,c].map(|v|Clip{p:m.transform([v.position.x,v.position.y,v.position.z,1.]),uv:v.uv});
+            let input=[a,b,c].map(|v|Clip{p:m.transform([v.position.x,v.position.y,v.position.z,1.]),uv:v.uv,normal:v.normal.normalized().unwrap_or(n)});
             let (polygon,count)=clip_triangle(input);
             for i in 1..count.saturating_sub(1){
                 let (Some(a),Some(b),Some(c))=(self.screen(polygon[0]),self.screen(polygon[i]),self.screen(polygon[i+1]))else{continue;};
-                self.raster(a,b,c,shade,texture,true,alpha);
+                self.raster(a,b,c,color,texture,true,alpha,Some(light));
             }
         }
         Ok(())
@@ -101,9 +99,9 @@ impl Frame{
         let y=(0.5-v.p[1]*inv_w*0.5)*self.height as f32;
         let z=v.p[2]*inv_w;
         if ![x,y,z,inv_w].iter().all(|v|v.is_finite()){return None;}
-        Some(Screen{x,y,z,inv_w,uv:v.uv})
+        Some(Screen{x,y,z,inv_w,uv:v.uv,normal:v.normal})
     }
-    fn raster(&mut self,a:Screen,b:Screen,c:Screen,color:[u8;4],texture:Option<&Texture>,cutout:bool,alpha:AlphaMode){
+    fn raster(&mut self,a:Screen,b:Screen,c:Screen,color:[u8;4],texture:Option<&Texture>,cutout:bool,alpha:AlphaMode,light:Option<Vec3>){
         let area=edge(a,b,c.x,c.y);
         if !area.is_finite()||area.abs()<1e-8{return;}
         let min_x=a.x.min(b.x).min(c.x).floor().max(0.) as u32;
@@ -138,6 +136,19 @@ impl Frame{
                 }else{t.sample(uv)};
                 for j in 0..4{rgba[j]=(u16::from(rgba[j])*u16::from(tex[j])/255) as u8;}
             }
+            if let Some(light)=light{
+                let n=(a.normal*(u*a.inv_w)+b.normal*(v*b.inv_w)+c.normal*(w*c.inv_w)).normalized().unwrap_or(Vec3::ZERO);
+                // Directional key plus hemisphere fill, evaluated per pixel
+                // in linear light. Keep source texture color in sRGB.
+                let gain=(0.50+0.18*n.y+0.48*n.dot(light).max(0.)).clamp(0.,1.2);
+                for value in &mut rgba[..3]{
+                    let x=f32::from(*value)/255.;
+                    let linear=if x<=0.04045{x/12.92}else{((x+0.055)/1.055).powf(2.4)};
+                    let x=(linear*gain).clamp(0.,1.);
+                    let srgb=if x<=0.0031308{x*12.92}else{1.055*x.powf(1./2.4)-0.055};
+                    *value=(srgb*255.).round() as u8;
+                }
+            }
             if cutout{if alpha!=AlphaMode::Opaque&&rgba[3]<128{continue;}rgba[3]=255;}
             self.depth[i]=z;
             self.rgba[i*4..i*4+4].copy_from_slice(&rgba);
@@ -167,7 +178,7 @@ fn clip_triangle(input:[Clip;3])->([Clip;12],usize){
                 let t=pd/(pd-cd);
                 if len>=next.len(){return (polygon,0);}
                 next[len]=Clip{p:std::array::from_fn(|i|prev.p[i]+(curr.p[i]-prev.p[i])*t),
-                    uv:prev.uv+(curr.uv-prev.uv)*t};len+=1;
+                    uv:prev.uv+(curr.uv-prev.uv)*t,normal:prev.normal+(curr.normal-prev.normal)*t};len+=1;
             }
             if cd>=0.{
                 if len>=next.len(){return (polygon,0);}
@@ -186,7 +197,7 @@ mod cutout_tests{
     use crate::{assets::{quad,Material,TextureId},render::{MeshId,MaterialId},math::{Transform,Vec3},ecs::World};
     #[test]
     fn clipped_triangle_uses_bounded_polygon(){
-        let v=|x,y,z|Clip{p:[x,y,z,1.],uv:Vec2::new(0.,0.)};
+        let v=|x,y,z|Clip{p:[x,y,z,1.],uv:Vec2::new(0.,0.),normal:Vec3::ZERO};
         let (poly,n)=clip_triangle([v(-2.,-0.2,0.5),v(0.5,-0.2,0.5),v(0.,0.8,0.5)]);
         assert_eq!(n,4);
         assert!(poly[..n].iter().all(|p|p.p[0]>=-1.00001));

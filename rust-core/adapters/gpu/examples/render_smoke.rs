@@ -365,7 +365,7 @@ fn main() {
     assert_eq!(snapshot.mesh_count(),1);
     assert_eq!(snapshot.material_count(),2);
     assert_eq!(snapshot.texture_count(),1);
-    assert_eq!(snapshot.resident_bytes(),24*20+36*4+24);
+    assert_eq!(snapshot.resident_bytes(),24*32+36*4+24);
     assert_eq!(budget.used(),baseline+snapshot.resident_bytes());
     drop(assets);
     let baseline=budget.used();

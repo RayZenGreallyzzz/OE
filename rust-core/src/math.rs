@@ -78,6 +78,17 @@ impl Mat4 {
         let result=Vec3::new(x/w,y/w,z/w);
         if [result.x,result.y,result.z].iter().all(|v|v.is_finite()) {Some(result)} else {None}
     }
+    /// Transform a normal with the inverse transpose of the linear part.
+    /// Translation does not affect normals. Zero is the missing-normal sentinel.
+    pub fn transform_normal(self,n:Vec3)->Vec3{
+        let a=Vec3::new(self.cols[0][0],self.cols[0][1],self.cols[0][2]);
+        let b=Vec3::new(self.cols[1][0],self.cols[1][1],self.cols[1][2]);
+        let c=Vec3::new(self.cols[2][0],self.cols[2][1],self.cols[2][2]);
+        let x=b.cross(c);let y=c.cross(a);let z=a.cross(b);
+        let det=a.dot(x);
+        if !det.is_finite()||det==0.{return Vec3::ZERO;}
+        ((x*n.x+y*n.y+z*n.z)*det.signum()).normalized().unwrap_or(Vec3::ZERO)
+    }
     /// Right-handed projection, depth range 0..1 (Vulkan/WebGPU convention).
     pub fn perspective(fov_y:f32,aspect:f32,near:f32,far:f32)->Option<Self> {
         if ![fov_y,aspect,near,far].iter().all(|v|v.is_finite()) ||

@@ -103,7 +103,7 @@ fn main() {
     let persistent=gpu.prepare_graphics(&assets,&draws,limits).unwrap();
     let initial_prepare_ns=start.elapsed().as_nanos();
     assert_eq!((persistent.mesh_count(),persistent.material_count(),persistent.texture_count()),(1,1,1));
-    assert_eq!(persistent.resident_bytes(),24*20+36*4+tex_size*tex_size*4);
+    assert_eq!(persistent.resident_bytes(),24*32+36*4+tex_size*tex_size*4);
     let resident_baseline=budget.used();
     assert_eq!(resident_baseline,host_baseline+persistent.resident_bytes());
     eprintln!("adapter={} kind={:?} os={} arch={} release={} warmups=2 texture={}x{} budget_bytes={}",

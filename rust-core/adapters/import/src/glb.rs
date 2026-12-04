@@ -181,7 +181,8 @@ fn decode_primitive(root:&Value,bin:&[u8],mesh:usize,primitive:usize,limits:GlbL
     let uv=match attrs.get("TEXCOORD_0"){
         Some(a)=>Some(accessor(&root,bin,number(a)?,"VEC2",true)?),None=>None,
     };
-    if uv.as_ref().is_some_and(|a|a.count!=pos.count){return Err(GlbError::Invalid);}
+    let normal=attrs.get("NORMAL").map(|a|accessor(root,bin,number(a)?,"VEC3",true)).transpose()?;
+    if uv.as_ref().is_some_and(|a|a.count!=pos.count)||normal.as_ref().is_some_and(|a|a.count!=pos.count){return Err(GlbError::Invalid);}
     let idx=match p.get("indices"){
         Some(a)=>Some(accessor(&root,bin,number(a)?,"SCALAR",false)?),None=>None,
     };
@@ -197,7 +198,8 @@ fn decode_primitive(root:&Value,bin:&[u8],mesh:usize,primitive:usize,limits:GlbL
     for i in 0..pos.count{
         let [x,y,z]=floats::<3>(pos.item(i))?;
         let [u,v]=match &uv{Some(a)=>floats::<2>(a.item(i))?,None=>[0.,0.]};
-        vertices.push(Vertex{position:Vec3::new(x,y,z),uv:Vec2::new(u,v)});
+        let n=match &normal{Some(a)=>{let [x,y,z]=floats::<3>(a.item(i))?;Vec3::new(x,y,z).normalized().ok_or(GlbError::Invalid)?},None=>Vec3::ZERO};
+        vertices.push(Vertex{position:Vec3::new(x,y,z),uv:Vec2::new(u,v),normal:n});
     }
     for i in 0..count{
         let index=match &idx{
@@ -306,7 +308,7 @@ fn decode_scene(bytes:&[u8],limits:GlbLimits,budget:&Budget,load_material:bool)-
     // Avoid a second geometry allocation for the common single-part case.
     if parts.len()==1{
         let (mut p,m)=parts.pop().unwrap();
-        for v in &mut p.vertices{v.position=m.transform_point(v.position).ok_or(GlbError::Invalid)?;}
+        for v in &mut p.vertices{v.position=m.transform_point(v.position).ok_or(GlbError::Invalid)?;v.normal=m.transform_normal(v.normal);}
         if load_material{attach_material(&mut p,&root,bin,shared_material.flatten(),mixed,has_uv,budget);}
         return Ok(p);
     }
@@ -316,7 +318,7 @@ fn decode_scene(bytes:&[u8],limits:GlbLimits,budget:&Budget,load_material:bool)-
     indices.try_reserve_exact(ni).map_err(|_|GlbError::Allocation)?;
     for (p,m) in parts{
         let offset=vertices.len() as u32;
-        for mut v in p.vertices{v.position=m.transform_point(v.position).ok_or(GlbError::Invalid)?;vertices.push(v);}
+        for mut v in p.vertices{v.position=m.transform_point(v.position).ok_or(GlbError::Invalid)?;v.normal=m.transform_normal(v.normal);vertices.push(v);}
         for i in p.indices{indices.push(offset.checked_add(i).ok_or(GlbError::Overflow)?);}
     }
     let mut mesh=ImportedMesh{vertices,indices,_reservation:reservation,material:None,material_warning:None,groups:None,rig:None,rig_warning:None};

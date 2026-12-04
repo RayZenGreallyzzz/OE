@@ -2,7 +2,7 @@
 use crate::{budget::{Budget,Reservation},math::{Vec2,Vec3,Mat4},render::{MeshId,MaterialId}};
 use std::{collections::HashMap,mem::size_of};
 #[derive(Debug,Clone,Copy)]
-pub struct Vertex {pub position:Vec3,pub uv:Vec2}
+pub struct Vertex {pub position:Vec3,pub uv:Vec2,pub normal:Vec3}
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Hash)]
 pub struct TextureId(pub u64);
 #[derive(Debug,Clone,Copy)]
@@ -123,7 +123,7 @@ impl Assets{
         self.capacity()?;
         if vertices.is_empty()||indices.is_empty()||indices.len()%3!=0||
            indices.iter().any(|&i|i as usize>=vertices.len())||
-           vertices.iter().any(|v|![v.position.x,v.position.y,v.position.z,v.uv.x,v.uv.y].iter().all(|x|x.is_finite())){
+           vertices.iter().any(|v|![v.position.x,v.position.y,v.position.z,v.uv.x,v.uv.y,v.normal.x,v.normal.y,v.normal.z].iter().all(|x|x.is_finite())){
             return Err(AssetError::Invalid);
         }
         let bytes=vertices.len().checked_mul(size_of::<Vertex>()).and_then(|n|indices.len().checked_mul(4).and_then(|m|n.checked_add(m))).ok_or(AssetError::Invalid)?;
@@ -141,7 +141,7 @@ impl Assets{
     pub fn update_mesh_vertices(&mut self,id:MeshId,vertices:&[Vertex])->Result<(),AssetError>{
         let mesh=self.meshes.get_mut(&id).ok_or(AssetError::Invalid)?;
         if vertices.len()!=mesh.vertices.len()||vertices.is_empty()||
-            vertices.iter().any(|v|![v.position.x,v.position.y,v.position.z,v.uv.x,v.uv.y].iter().all(|x|x.is_finite())){return Err(AssetError::Invalid);}
+            vertices.iter().any(|v|![v.position.x,v.position.y,v.position.z,v.uv.x,v.uv.y,v.normal.x,v.normal.y,v.normal.z].iter().all(|x|x.is_finite())){return Err(AssetError::Invalid);}
         let mut min=vertices[0].position;let mut max=min;
         for v in vertices{let p=v.position;min=Vec3::new(min.x.min(p.x),min.y.min(p.y),min.z.min(p.z));max=Vec3::new(max.x.max(p.x),max.y.max(p.y),max.z.max(p.z));}
         mesh.vertices.copy_from_slice(vertices);mesh.bounds=Bounds{min,max};Ok(())
@@ -200,7 +200,7 @@ impl Assets{
     }
 }
 pub fn quad()->([Vertex;4],[u32;6]){
-    let v=|x,y,u,v|Vertex{position:Vec3::new(x,y,0.),uv:Vec2::new(u,v)};
+    let v=|x,y,u,v|Vertex{position:Vec3::new(x,y,0.),uv:Vec2::new(u,v),normal:Vec3::ZERO};
     ([v(-0.5,-0.5,0.,1.),v(0.5,-0.5,1.,1.),v(0.5,0.5,1.,0.),v(-0.5,0.5,0.,0.)],[0,1,2,0,2,3])
 }
 
@@ -217,7 +217,7 @@ pub fn cube()->([Vertex;24],[u32;36]){
     let uv=[Vec2::new(0.,1.),Vec2::new(1.,1.),Vec2::new(1.,0.),Vec2::new(0.,0.)];
     let vertices=std::array::from_fn(|i|{
         let [x,y,z]=faces[i/4][i%4];
-        Vertex{position:Vec3::new(x,y,z),uv:uv[i%4]}
+        Vertex{position:Vec3::new(x,y,z),uv:uv[i%4],normal:Vec3::ZERO}
     });
     let indices=std::array::from_fn(|i|((i/6)*4+[0,1,2,0,2,3][i%6]) as u32);
     (vertices,indices)

@@ -18,14 +18,19 @@ struct VertexOut {
     @location(0) uv: vec2<f32>,
     @location(1) world: vec3<f32>,
     @location(2) light_clip: vec4<f32>,
+    @location(3) normal: vec3<f32>,
 }
 @vertex
-fn vs_main(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>) -> VertexOut {
+fn vs_main(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) normal: vec3<f32>) -> VertexOut {
     var result: VertexOut;
     result.position = params.mvp * vec4<f32>(position, 1.0);
     result.uv = uv;
     result.world = (params.model * vec4<f32>(position, 1.0)).xyz;
     result.light_clip = params.light_mvp * vec4<f32>(position,1.0);
+    let a=params.model[0].xyz;let b=params.model[1].xyz;let c=params.model[2].xyz;
+    let x=cross(b,c);let y=cross(c,a);let z=cross(a,b);
+    let det=dot(a,x);
+    result.normal=safe_normal((x*normal.x+y*normal.y+z*normal.z)*sign(det));
     return result;
 }
 fn safe_normal(v: vec3<f32>) -> vec3<f32> {
@@ -116,7 +121,9 @@ fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
     // Derivatives are evaluated unconditionally for uniform control flow.
     let dx=dpdx(fragment.world);
     let dy=dpdy(fragment.world);
-    let n = cross(dy,dx);
+    let geometric = cross(dy,dx);
+    var n=geometric;
+    if dot(fragment.normal,fragment.normal)>1e-12 {n=safe_normal(fragment.normal);if dot(n,geometric)<0.0 {n=-n;}}
     var mapped=safe_normal(n);
     let det=du.x*dv.y-du.y*dv.x;
     if params.eye.w>0.5 && abs(det)>1e-12 && dot(n,n)>1e-30 {

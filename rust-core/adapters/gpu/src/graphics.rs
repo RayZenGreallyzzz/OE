@@ -214,7 +214,7 @@ impl Gpu {
             if triangles > limits.max_triangles { return Err(invalid("triangle limit exceeded")); }
             if mesh_ids.insert(draw.mesh) {
                 u32::try_from(mesh.indices().len()).map_err(|_|TransferError::DeviceLimit)?;
-                let vb=mul(mesh.vertices().len(),20)?;
+                let vb=mul(mesh.vertices().len(),32)?;
                 let ib=mul(mesh.indices().len(),4)?;
                 if vb as u64 > device_limits.max_buffer_size || ib as u64 > device_limits.max_buffer_size {
                     return Err(TransferError::DeviceLimit);
@@ -285,10 +285,11 @@ impl Gpu {
             let make_color=|blend:bool|self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label:Some(if blend{"oe transparent pipeline"}else{"oe flat pipeline"}),layout:Some(&pipeline_layout),
                 vertex:wgpu::VertexState {module:&shader,entry_point:"vs_main",buffers:&[
-                    wgpu::VertexBufferLayout {array_stride:20,step_mode:wgpu::VertexStepMode::Vertex,
+                    wgpu::VertexBufferLayout {array_stride:32,step_mode:wgpu::VertexStepMode::Vertex,
                         attributes:&[
                             wgpu::VertexAttribute {format:wgpu::VertexFormat::Float32x3,offset:0,shader_location:0},
                             wgpu::VertexAttribute {format:wgpu::VertexFormat::Float32x2,offset:12,shader_location:1},
+                            wgpu::VertexAttribute {format:wgpu::VertexFormat::Float32x3,offset:20,shader_location:2},
                         ]}
                 ]},
                 primitive:wgpu::PrimitiveState { cull_mode:None,..Default::default() },
@@ -306,7 +307,7 @@ impl Gpu {
             let shadow_pipeline=self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
                 label:Some("oe directional depth pipeline"),layout:None,
                 vertex:wgpu::VertexState{module:&shader,entry_point:"vs_shadow",buffers:&[
-                    wgpu::VertexBufferLayout{array_stride:20,step_mode:wgpu::VertexStepMode::Vertex,
+                    wgpu::VertexBufferLayout{array_stride:32,step_mode:wgpu::VertexStepMode::Vertex,
                         attributes:&[
                             wgpu::VertexAttribute{format:wgpu::VertexFormat::Float32x3,offset:0,shader_location:0},
                             wgpu::VertexAttribute{format:wgpu::VertexFormat::Float32x2,offset:12,shader_location:1},
@@ -344,9 +345,9 @@ impl Gpu {
             }else{(None,None)};
             for id in mesh_ids {
                 let mesh=assets.mesh(id).expect("preflight mesh");
-                let mut vertices=Vec::<[f32;5]>::new();
+                let mut vertices=Vec::<[f32;8]>::new();
                 vertices.try_reserve_exact(mesh.vertices().len()).map_err(transfer_backend)?;
-                vertices.extend(mesh.vertices().iter().map(|v|[v.position.x,v.position.y,v.position.z,v.uv.x,v.uv.y]));
+                vertices.extend(mesh.vertices().iter().map(|v|[v.position.x,v.position.y,v.position.z,v.uv.x,v.uv.y,v.normal.x,v.normal.y,v.normal.z]));
                 let vertex=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label:Some("oe resident vertices"),contents:bytemuck::cast_slice(&vertices),usage:B::VERTEX,
                 });

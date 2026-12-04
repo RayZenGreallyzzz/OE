@@ -40,7 +40,7 @@ impl Rig{
         if nodes.iter().enumerate().any(|(i,n)|n.parent.is_some_and(|p|p>=i)||!finite(n.rest.translation)||!finite(n.rest.scale)||n.matrix.is_some_and(|m|!matrix_valid(m)))
             ||joints.iter().any(|j|j.node>=nodes.len()||!matrix_valid(j.inverse_bind)){return Err(RigError::Invalid);}
         for v in &mut vertices{
-            if v.node>=nodes.len()||!finite(v.vertex.position)||!v.vertex.uv.x.is_finite()||!v.vertex.uv.y.is_finite()||v.weights.iter().any(|w|!w.is_finite()||*w<0.||*w>1.){return Err(RigError::Invalid);}
+            if v.node>=nodes.len()||!finite(v.vertex.position)||!finite(v.vertex.normal)||!v.vertex.uv.x.is_finite()||!v.vertex.uv.y.is_finite()||v.weights.iter().any(|w|!w.is_finite()||*w<0.||*w>1.){return Err(RigError::Invalid);}
             let sum:f32=v.weights.iter().sum();
             if sum>0.{
                 for i in 0..4{if v.weights[i]>0.&&v.joints[i]>=joints.len(){return Err(RigError::Invalid);}v.weights[i]/=sum;}
@@ -96,9 +96,19 @@ impl Rig{
         let mut out=Vec::new();out.try_reserve_exact(self.vertices.len()).map_err(|_|RigError::Allocation)?;
         for v in &self.vertices{
             let mut vertex=v.vertex;
-            if v.weights.iter().all(|w|*w==0.){vertex.position=global[v.node].transform_point(vertex.position).ok_or(RigError::Invalid)?;}
-            else{let mut p=Vec3::ZERO;for i in 0..4{if v.weights[i]>0.{p=p+palette[v.joints[i]].transform_point(vertex.position).ok_or(RigError::Invalid)?*v.weights[i];}}
-                if !finite(p){return Err(RigError::Invalid);}vertex.position=p;}
+            if v.weights.iter().all(|w|*w==0.){
+                vertex.position=global[v.node].transform_point(vertex.position).ok_or(RigError::Invalid)?;
+                vertex.normal=global[v.node].transform_normal(vertex.normal);
+            }else{
+                let mut p=Vec3::ZERO;let mut linear=Mat4{cols:[[0.;4];4]};
+                for i in 0..4{let w=v.weights[i];if w>0.{
+                    let m=palette[v.joints[i]];
+                    p=p+m.transform_point(vertex.position).ok_or(RigError::Invalid)?*w;
+                    for c in 0..3{for r in 0..3{linear.cols[c][r]+=m.cols[c][r]*w;}}
+                }}
+                if !finite(p){return Err(RigError::Invalid);}
+                vertex.position=p;vertex.normal=linear.transform_normal(vertex.normal);
+            }
             out.push(vertex);
         }
         Ok(PoseMesh{vertices:out,_memory:reservation})
@@ -112,7 +122,7 @@ mod tests{
         let budget=Budget::new(8192);
         let nodes=vec![Node{parent:None,rest:Transform::default(),matrix:None},Node{parent:Some(0),rest:Transform::default(),matrix:None}];
         let joints=vec![Joint{node:0,inverse_bind:Mat4::IDENTITY},Joint{node:1,inverse_bind:Mat4::IDENTITY}];
-        let vertex=Vertex{position:Vec3::ZERO,uv:Vec2::new(0.,0.)};
+        let vertex=Vertex{position:Vec3::ZERO,uv:Vec2::new(0.,0.),normal:Vec3::ZERO};
         let vertices=vec![SkinVertex{vertex,node:0,joints:[0,1,0,0],weights:[0.25,0.75,0.,0.]},SkinVertex{vertex,node:1,joints:[0;4],weights:[0.;4]}];
         let clips=vec![Clip{name:"move".into(),tracks:vec![Track{node:1,path:Path::Translation,mode:Mode::Linear,times:vec![0.,1.],values:vec![[0.;4],[4.,0.,0.,0.]]}]}];
         let rig=Rig::new(nodes,joints,vertices,clips,&budget).unwrap();

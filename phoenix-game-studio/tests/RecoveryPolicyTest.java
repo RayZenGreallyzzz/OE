@@ -18,6 +18,13 @@ public class RecoveryPolicyTest {
         check(!RecoveryPolicy.path("https://example.com/a.png?v=1").equals(RecoveryPolicy.path("https://example.com/a.png?v=2")));
         check(RecoveryPolicy.path("https://example.com/%2e%2e").startsWith("originals/example.com/"));
         check(RecoveryPolicy.hash("abc".getBytes(java.nio.charset.StandardCharsets.UTF_8)).equals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        check(RecoveryPolicy.rangeRemaining("bytes 3-5/6",3,3)==3);
+        check(RecoveryPolicy.rangeRemaining("bytes 3-5/6",3,-1)==3);
+        check(RecoveryPolicy.rangeRemaining("bytes 3-4/6",3,2)==-1);
+        check(RecoveryPolicy.rangeRemaining("bytes 2-5/6",3,4)==-1);
+        check(RecoveryPolicy.rangeRemaining("bytes 3-5/6",3,4)==-1);
+        check(RecoveryPolicy.rangeRemaining("bytes 3-9223372036854775807/9223372036854775807",3,-1)==-1);
+        check(RecoveryPolicy.rangeRemaining(null,3,3)==-1);
         System.out.println("Recovery policy: "+n+" checks passed");
     }
 }

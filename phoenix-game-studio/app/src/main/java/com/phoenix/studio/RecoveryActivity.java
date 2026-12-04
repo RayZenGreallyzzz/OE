@@ -94,7 +94,7 @@ public final class RecoveryActivity extends Activity {
             if(!candidate.isDirectory()&&!candidate.mkdirs())throw new IOException("Не удалось создать папку");
             LinkedHashMap<String,JSONObject> loaded=new LinkedHashMap<>();
             AtomicFile af=new AtomicFile(new File(candidate,"recovery-report.json"));
-            if(af.exists())try(InputStream in=af.openRead()){
+            if(af.getBaseFile().exists()||new File(af.getBaseFile().getPath()+".bak").exists())try(InputStream in=af.openRead()){
                 JSONArray files=new JSONObject(new String(readSmall(in,MAX_REPORT),StandardCharsets.UTF_8)).getJSONArray("files");
                 if(files.length()>MAX_FILES)throw new IOException("Слишком много файлов");
                 for(int i=0;i<files.length();i++){JSONObject r=files.getJSONObject(i);String u=RecoveryPolicy.url(r.getString("url"),null);loaded.put(u,r);}
@@ -107,7 +107,7 @@ public final class RecoveryActivity extends Activity {
     private void addUrl(){
         if(root==null||busy)return;
         try{
-            String u=RecoveryPolicy.url(url.getText().toString(),null);putUrl(u);save();refresh();list.setItemChecked(shown.indexOf(u),true);url.setText("");message("URL добавлен. Выберите файлы и нажмите «Скачать».");
+            String u=RecoveryPolicy.url(url.getText().toString(),null);List<String> old=selection();putUrl(u);save();refresh();old.add(u);for(String x:old)list.setItemChecked(shown.indexOf(x),true);url.setText("");message("URL добавлен. Выберите файлы и нажмите «Скачать».");
         }catch(Exception ex){message("Ошибка: "+ex.getMessage());}
     }
     private void putUrl(String u)throws Exception{
@@ -148,7 +148,7 @@ public final class RecoveryActivity extends Activity {
             catch(Exception ex){if(!"original".equals(r.optString("status"))){r.put("status",stop.get()?"paused":"missing");r.put("error",stop.get()?"Приостановлено":String.valueOf(ex.getMessage()));}else r.put("note","Анализ не завершён");}
             save();done++;
         }
-        post("Готово: "+done+"/"+urls.size()+" · список обновлён. Выберите найденные зависимости или ZIP.");
+        post((stop.get()?"Приостановлено: ":"Обработано: ")+done+"/"+urls.size()+" · список обновлён. Выберите найденные зависимости или ZIP.");
     }
     private Response request(String u,Map<String,String> headers)throws Exception{
         Request.Builder b=new Request.Builder().url(u).get().header("User-Agent","Phoenix-Recovery-Android/0.2").header("Accept-Encoding","identity");
@@ -163,7 +163,7 @@ public final class RecoveryActivity extends Activity {
             String loc=r.header("Location");r.close();
             if(loc==null)throw new IOException("Redirect без Location");
             String next=RecoveryPolicy.url(loc,u);
-            if(!RecoveryPolicy.host(next).equals(RecoveryPolicy.host(seed)))throw new IOException("Внешний redirect: добавьте целевой URL вручную");
+            if(!RecoveryPolicy.host(next).equals(RecoveryPolicy.host(seed))){putUrl(next);throw new IOException("Внешний redirect: новый адрес добавлен в список для подтверждения");}
             u=next;
         }
         throw new IOException("Лимит перенаправлений");
@@ -178,7 +178,9 @@ public final class RecoveryActivity extends Activity {
         boolean resume=offset>0&&strong(tag);Map<String,String> headers=new HashMap<>();
         if(resume){headers.put("Range","bytes="+offset+"-");headers.put("If-Range",tag);}
         Response res=follow(u,headers);
-        if(res.code()==416&&resume){res.close();resume=false;res=follow(u,Collections.emptyMap());}
+        if(resume&&(res.code()==416||res.code()==206&&(!tag.equals(res.header("ETag"))||!previousFinal.equals(res.request().url().toString())||res.body()==null||RecoveryPolicy.rangeRemaining(res.header("Content-Range"),offset,res.body().contentLength())<0))){
+            res.close();resume=false;res=follow(u,Collections.emptyMap());
+        }
         try(Response response=res){
             int code=response.code();String finalUrl=RecoveryPolicy.url(response.request().url().toString(),null),mime=response.header("Content-Type","application/octet-stream").split(";")[0].toLowerCase(Locale.ROOT);
             r.put("http",code).put("mime",mime);
@@ -187,9 +189,9 @@ public final class RecoveryActivity extends Activity {
             ResponseBody body=response.body();if(body==null)throw new IOException("Пустой ответ");
             long expected=body.contentLength();
             if(code==206){
-                Matcher m=Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)").matcher(response.header("Content-Range",""));
-                if(!resume||!m.matches()||Long.parseLong(m.group(1))!=offset||Long.parseLong(m.group(2))+1!=Long.parseLong(m.group(3))||!tag.equals(response.header("ETag"))||!previousFinal.equals(finalUrl))throw new IOException("Некорректный Range/ETag");
-                long rem=Long.parseLong(m.group(3))-offset;if(rem<0||expected>=0&&expected!=rem)throw new IOException("Неверный размер Range");expected=rem;
+                long rem=RecoveryPolicy.rangeRemaining(response.header("Content-Range"),offset,expected);
+                if(!resume||rem<0||!tag.equals(response.header("ETag"))||!previousFinal.equals(finalUrl))throw new IOException("Некорректный Range/ETag");
+                expected=rem;
             }else{if(part.exists()){long old=part.length();if(!part.delete())throw new IOException("Не удалось заменить часть");used=Math.max(0,used-old);}offset=0;}
             r.put("etag",response.header("ETag","")).put("final_url",finalUrl).put("status","downloading").put("path",path);save();
             long received=0,last=0;byte[] b=new byte[BUF];
@@ -244,7 +246,7 @@ public final class RecoveryActivity extends Activity {
             }
             ok=true;post("ZIP сохранён. Оригиналы и отчёт сохранены в проекте.");
         }finally{
-            if(!ok){boolean deleted=false;try{deleted=DocumentsContract.deleteDocument(getContentResolver(),target);}catch(Exception ignored){}if(!deleted)post("ZIP не завершён; удалите частичный файл вручную.");}
+            if(!ok){boolean deleted=false;try{deleted=DocumentsContract.deleteDocument(getContentResolver(),target);}catch(Exception ignored){}if(!deleted)runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"ZIP не завершён; удалите частичный файл вручную.",Toast.LENGTH_LONG).show();});}
         }
     }
 }

@@ -37,6 +37,11 @@ final class RecoveryPolicy {
         // Exclude special-use, documentation, transition and non-global IPv6.
         return !(x==32&&y==1&&(z<2||z==13&&(b[3]&255)==184))&&!(x==32&&y==2)&&!(x==63&&(y&240)==240);
     }
+    static long rangeRemaining(String range,long offset,long length){
+        if(range==null||offset<=0)return -1;
+        Matcher m=Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)").matcher(range);
+        try{if(!m.matches())return -1;long start=Long.parseLong(m.group(1)),end=Long.parseLong(m.group(2)),total=Long.parseLong(m.group(3));if(start!=offset||total<=offset||end!=total-1)return -1;long rem=total-offset;return length<0||length==rem?rem:-1;}catch(NumberFormatException e){return -1;}
+    }
     static String hash(byte[] b)throws Exception{byte[] d=MessageDigest.getInstance("SHA-256").digest(b);return hex(d);}
     static String hex(byte[] d){StringBuilder s=new StringBuilder();for(byte b:d)s.append(Character.forDigit((b>>>4)&15,16)).append(Character.forDigit(b&15,16));return s.toString();}
     static String path(String u)throws Exception{

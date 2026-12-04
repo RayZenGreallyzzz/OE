@@ -21,7 +21,7 @@ fn lerp(a:Vec3,b:Vec3,t:f64)->Vec3{
     Vec3::new(mix(a.x,b.x),mix(a.y,b.y),mix(a.z,b.z))
 }
 /// Shortest-arc spherical interpolation. Near-parallel rotations use nlerp.
-fn rotation(a:Quat,b:Quat,t:f64)->Quat{
+pub(crate) fn rotation(a:Quat,b:Quat,t:f64)->Quat{
     let a=a.xyzw().map(f64::from);
     let mut b=b.xyzw().map(f64::from);
     let mut dot:f64=a.iter().zip(b.iter()).map(|(x,y)|x*y).sum();

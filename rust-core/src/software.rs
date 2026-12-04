@@ -71,6 +71,10 @@ impl Frame{
     /// Does not copy or decimate the mesh. Lighting is face-normal based.
     pub fn draw_mesh_preview(&mut self,vertices:&[crate::assets::Vertex],indices:&[u32],
         m:Mat4,light:crate::math::Vec3,color:[u8;4],max_triangles:usize)->Result<(),RasterError>{
+        self.draw_mesh_preview_material(vertices,indices,m,light,color,None,AlphaMode::Opaque,max_triangles)
+    }
+    pub fn draw_mesh_preview_material(&mut self,vertices:&[crate::assets::Vertex],indices:&[u32],
+        m:Mat4,light:crate::math::Vec3,color:[u8;4],texture:Option<&Texture>,alpha:AlphaMode,max_triangles:usize)->Result<(),RasterError>{
         if indices.len()%3!=0||indices.len()/3>max_triangles{return Err(RasterError::TriangleLimit);}
         if indices.iter().any(|&i|i as usize>=vertices.len()){return Err(RasterError::MissingAsset);}
         let light=light.normalized().ok_or(RasterError::Dimensions)?;
@@ -83,7 +87,7 @@ impl Frame{
             let (polygon,count)=clip_triangle(input);
             for i in 1..count.saturating_sub(1){
                 let (Some(a),Some(b),Some(c))=(self.screen(polygon[0]),self.screen(polygon[i]),self.screen(polygon[i+1]))else{continue;};
-                self.raster(a,b,c,shade,None,false,AlphaMode::Opaque);
+                self.raster(a,b,c,shade,texture,true,alpha);
             }
         }
         Ok(())

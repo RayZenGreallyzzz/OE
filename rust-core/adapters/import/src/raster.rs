@@ -45,11 +45,11 @@ mod tests{
     use super::*;
     #[test]fn common_formats_decode_and_release(){
         for f in [ImageFormat::Jpeg,ImageFormat::Bmp,ImageFormat::Gif,ImageFormat::Tiff,ImageFormat::Tga,ImageFormat::Ico,ImageFormat::Pnm]{
-            let im=image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(3,2,image::Rgb([220,70,40])));
+            let im=if matches!(f,ImageFormat::Gif|ImageFormat::Ico){image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(3,2,image::Rgba([220,70,40,255])))}else{image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(3,2,image::Rgb([220,70,40])))};
             let mut bytes=Cursor::new(Vec::new());im.write_to(&mut bytes,f).unwrap();
             let bytes=bytes.into_inner();assert_eq!(detect(&bytes,extension(f)),Some(f));
             let b=Budget::new(32*1024*1024);
-            let decoded=decode(&bytes,f,PngLimits::default(),&b).unwrap();
+            let decoded=decode(&bytes,f,PngLimits::default(),&b).unwrap_or_else(|e|panic!("{f:?} decode: {e:?}"));
             assert_eq!((decoded.width(),decoded.height()),(3,2));assert_eq!(decoded.rgba().len(),24);
             drop(decoded);assert_eq!(b.used(),0);
             assert!(decode(&bytes,f,PngLimits{max_dimension:1,..PngLimits::default()},&b).is_err());

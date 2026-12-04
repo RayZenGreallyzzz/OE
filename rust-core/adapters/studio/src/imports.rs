@@ -186,7 +186,7 @@ impl Imports{
         let mut selected=None;
         for (i,e) in self.entries.iter().enumerate(){
             let details=match &e.result{Ok(Asset::Image(img))=>format!("{} {}×{}",lang.text("Image"),img.width(),img.height()),
-                Ok(Asset::Mesh(m))=>format!("GLB · {} {}",m.indices().len()/3,lang.text("Triangles")),Err(e)=>e.clone()};
+                Ok(Asset::Mesh(m))=>format!("GLB · {} {}{}",m.indices().len()/3,lang.text("Triangles"),if m.material_warning().is_some(){" ⚠"}else{""}),Err(e)=>e.clone()};
             if ui.selectable_label(self.selected==Some(i),format!("{} {} · {}",if e.result.is_ok(){"✓"}else{"×"},e.name,details)).clicked(){selected=Some(i);}
         }
         if let Some(i)=selected{self.select(i,ui.ctx());}

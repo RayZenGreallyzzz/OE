@@ -13,7 +13,7 @@ use crate::vfx;
 enum Gesture{Orbit{yaw:f32,pitch:f32,start:egui::Pos2},Axis{ id:u64,pose:Pose,handle:Handle,start:egui::Pos2,tool:Tool},Rotate{id:u64,pose:Pose,center:egui::Pos2,start:egui::Pos2}}
 
 pub const MAX_OBJECTS:usize=4096; // runtime ECS slot capacity, not import count
-const PREVIEW_TRIANGLES:usize=60_000;
+const PREVIEW_TRIANGLES:usize=1_000_000;
 #[derive(Debug,Clone,Default,PartialEq,Eq)]
 pub struct MaterialSpec{
     // None restores the source-dependent default.
@@ -25,6 +25,9 @@ pub struct MaterialSpec{
     pub emission:u8,
 }
 impl MaterialSpec{
+    fn from_imported(m:&oe_import::glb::ImportedMaterial)->Self{
+        Self{tint:Some(m.color),surface:PbrSurface{metallic:m.metallic,roughness:m.roughness},alpha:m.alpha,..Self::default()}
+    }
     pub fn valid(&self)->bool{
         [self.texture.as_deref(),self.normal_map.as_deref()].into_iter().flatten().all(|s|valid_source(s)&&image_source(s))
     }
@@ -63,7 +66,7 @@ impl Record{
 struct Object{record:Record,entity:Entity}
 pub struct SceneEditor{
     world:World,assets:Assets,budget:Budget,objects:Vec<Object>,meshes:BTreeMap<String,MeshId>,textures:BTreeMap<String,TextureId>,
-    next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
+    embedded:BTreeMap<String,MaterialSpec>,next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
     draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,camera_center:Vec3,
     tool:Tool,grid:bool,snap:bool,history:History,gesture:Option<Gesture>,
     vfx:vfx::Preview,
@@ -73,7 +76,7 @@ impl SceneEditor{
     pub fn new(budget:Budget)->Self{
         let assets=Assets::new(budget.clone(),MAX_OBJECTS*4+vfx::PALETTE+3);
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
-            next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,camera_center:Vec3::new(0.,1.,0.),
+            embedded:BTreeMap::new(),next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,camera_center:Vec3::new(0.,1.,0.),
             tool:Tool::default(),grid:true,snap:false,history:History::default(),gesture:None,vfx:vfx::Preview::new(),
             gpu:None,display_camera:None,submitted_camera:None,lit:true,pbr:true,shadows:false,hdr:false,sky:true,hdr_settings:HdrSettings::default(),background:[15,20,31,255],ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
     }
@@ -97,6 +100,12 @@ impl SceneEditor{
                 else{let m=mesh.ok_or("Missing imported geometry")?;(m.vertices(),m.indices())};
             self.assets.add_mesh(id,vertices,indices).map_err(|e|format!("{e:?}"))?;
         }
+        if let Some(m)=mesh.and_then(ImportedMesh::material){
+            if let Some(image)=&m.image{
+                if let Err(e)=self.ensure_texture(source,Some(image)){self.assets.remove_mesh(id);return Err(e);}
+            }
+            self.embedded.insert(source.to_owned(),MaterialSpec::from_imported(m));
+        }
         self.next_mesh=next;self.meshes.insert(source.to_owned(),id);
         if let Some(gpu)=&mut self.gpu{gpu.invalidate_assets();}Ok(id)
     }
@@ -113,7 +122,15 @@ impl SceneEditor{
             if self.objects.iter().any(|o|&o.record.source==source){true}
             else{self.assets.remove_mesh(*id);false}
         });
-        self.textures.retain(|_,id|matches!(self.assets.remove_texture(*id),Err(oe_core::assets::AssetError::InUse)));
+        self.embedded.retain(|source,_|self.meshes.contains_key(source));
+        self.textures.retain(|source,id|self.embedded.contains_key(source)||matches!(self.assets.remove_texture(*id),Err(oe_core::assets::AssetError::InUse)));
+    }
+    fn imported_default(&self,source:&str)->MaterialSpec{self.embedded.get(source).cloned().unwrap_or_default()}
+    fn embedded_texture(&self,source:&str)->Option<TextureId>{
+        self.embedded.contains_key(source).then(||self.textures.get(source).copied()).flatten()
+    }
+    fn material_color(&self,spec:&MaterialSpec,source:&str)->[u8;4]{
+        spec.tint.or_else(||self.embedded.get(source).and_then(|m|m.tint)).unwrap_or_else(||spec.color(source))
     }
     fn invalidate_assets(&mut self){
         if let Some(gpu)=&mut self.gpu{gpu.invalidate_assets();}
@@ -128,11 +145,12 @@ impl SceneEditor{
             let mesh_id=self.ensure_mesh(&record.source,mesh,image)?;
             let texture=match record.material.texture_source(&record.source){
                 Some(source)=>Some(self.ensure_texture(source,if source==record.source{image}else{override_image})?),
-                None=>None,
+                None=>self.embedded_texture(&record.source),
             };
+            let color=self.material_color(&record.material,&record.source);
             let normal=record.material.normal_map.as_deref().map(|name|self.textures.get(name).copied().ok_or("Missing normal map")).transpose()?;
             let material=MaterialId(record.id);
-            self.assets.add_material(material,Material{color:record.material.color(&record.source),texture})
+            self.assets.add_material(material,Material{color,texture})
                 .map_err(|e|format!("{e:?}"))?;
             if let Err(e)=self.assets.set_normal_map(material,normal){self.assets.remove_material(material);return Err(format!("{e:?}"));}
             if let Err(e)=self.assets.set_alpha_mode(material,record.material.alpha){self.assets.remove_material(material);return Err(format!("{e:?}"));}
@@ -149,7 +167,8 @@ impl SceneEditor{
         self.objects.push(Object{record,entity});self.invalidate_assets();Ok(())
     }
     pub fn add(&mut self,source:&str,mesh:Option<&ImportedMesh>)->Result<(),String>{
-        let record=Record{id:self.next_id,source:source.to_owned(),position:[0.,1.,0.],yaw:0.,scale:[1.;3],material:MaterialSpec::default()};
+        let material=mesh.and_then(ImportedMesh::material).map(MaterialSpec::from_imported).unwrap_or_else(||self.imported_default(source));
+        let record=Record{id:self.next_id,source:source.to_owned(),position:[0.,1.,0.],yaw:0.,scale:[1.;3],material};
         self.insert(record,mesh,None,None)
     }
     pub fn add_image(&mut self,source:&str,image:&oe_import::ImportedImage)->Result<(),String>{
@@ -225,12 +244,12 @@ impl SceneEditor{
         let source=self.objects[index].record.source.clone();
         let texture=match spec.texture_source(&source){
             Some(name)=>Some(self.ensure_texture(name,image)?),
-            None=>None,
+            None=>self.embedded_texture(&source),
         };
         let old_normal=self.assets.normal_map(MaterialId(id));
         let old_alpha=self.assets.alpha_mode(MaterialId(id));
         let normal=spec.normal_map.as_deref().map(|name|self.textures.get(name).copied().ok_or("Missing normal map")).transpose()?;
-        let material=Material{color:spec.color(&source),texture};
+        let material=Material{color:self.material_color(&spec,&source),texture};
         let old=match self.assets.replace_material(MaterialId(id),material){
             Ok(old)=>old,Err(e)=>{self.collect_unused();return Err(format!("{e:?}"));}
         };
@@ -267,7 +286,7 @@ impl SceneEditor{
             ui.label(lang.text("Select an object"));return;
         };
         ui.label(format!("#{} {}",record.id,record.source));
-        let mut color=record.material.color(&record.source);
+        let mut color=self.material_color(&record.material,&record.source);
         ui.horizontal_wrapped(|ui|{
             ui.label(lang.text("Base color / alpha"));
             if ui.color_edit_button_srgba_unmultiplied(&mut color).changed(){
@@ -288,7 +307,7 @@ impl SceneEditor{
                 spec.alpha=alpha;self.notice=self.apply_material(spec,None).err().unwrap_or_default();
             }
         }
-        ui.label(format!("{}: {}",lang.text("Texture"),record.material.texture_source(&record.source).unwrap_or("—")));
+        ui.label(format!("{}: {}",lang.text("Texture"),record.material.texture_source(&record.source).unwrap_or(if self.embedded_texture(&record.source).is_some(){lang.text("Embedded GLB texture")}else{"—"})));
         ui.label(lang.text("Choose a saved image in Assets and assign it to the selected object."));
         ui.label(format!("{}: {}",lang.text("Normal map"),record.material.normal_map.as_deref().unwrap_or("—")));
         if ui.add_enabled(record.material.normal_map.is_some(),egui::Button::new(lang.text("Remove normal map"))).clicked(){
@@ -296,7 +315,7 @@ impl SceneEditor{
         }
         ui.label(lang.text("Normal maps use linear RGB, tangent +X and UV +Y. GPU PBR only."));
         if ui.button(lang.text("Reset material")).clicked(){
-            let spec=MaterialSpec::default();
+            let spec=self.imported_default(&record.source);
             let result=(||{
                 let mut image=None;
                 if image_source(&record.source)&&!self.textures.contains_key(&record.source){

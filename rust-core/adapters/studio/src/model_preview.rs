@@ -1,6 +1,6 @@
 //! Full decoded geometry, solid depth-tested preview; no sparse wire sampling.
 use oe_import::glb::ImportedMesh;
-use oe_core::{budget::Budget,camera::Camera,math::{Mat4,Quat,Vec3},software::Frame};
+use oe_core::{assets::{Assets,AlphaMode,TextureId},budget::Budget,camera::Camera,math::{Mat4,Quat,Vec3},software::Frame};
 use eframe::egui::{self,Vec2,TextureHandle,TextureOptions};
 const MAX_TRIANGLES:usize=1_000_000;
 pub struct ModelPreview{normalization:Mat4,total:usize,yaw:f32,pitch:f32,zoom:f32,dirty:bool,texture:Option<TextureHandle>,notice:String}
@@ -21,8 +21,15 @@ impl ModelPreview{
         let camera=Camera::perspective(q.rotate(Vec3::new(0.,0.,2.8/self.zoom)),q,0.9,16./9.,0.1,100.).unwrap();
         let mut frame=Frame::new(384,216,budget).map_err(|e|format!("{e:?}"))?;
         frame.clear([15,20,31,255]);
-        frame.draw_mesh_preview(mesh.vertices(),mesh.indices(),camera.view_projection()*self.normalization,
-            q.rotate(Vec3::new(0.4,0.7,1.)),[220,200,165,255],MAX_TRIANGLES)
+        let mut texture_assets=Assets::new(budget.clone(),1);
+        let material=mesh.material();
+        if let Some(image)=material.and_then(|m|m.image.as_ref()){
+            texture_assets.add_texture(TextureId(1),image.width(),image.height(),image.rgba()).map_err(|e|format!("{e:?}"))?;
+        }
+        let color=material.map_or([220,200,165,255],|m|m.color);
+        let alpha=material.map_or(AlphaMode::Opaque,|m|m.alpha);
+        frame.draw_mesh_preview_material(mesh.vertices(),mesh.indices(),camera.view_projection()*self.normalization,
+            q.rotate(Vec3::new(0.4,0.7,1.)),color,texture_assets.texture(TextureId(1)),alpha,MAX_TRIANGLES)
             .map_err(|e|format!("Solid preview: {e:?}"))?;
         Ok(frame)
     }
@@ -33,7 +40,8 @@ impl ModelPreview{
     }
     pub fn show(&mut self,ui:&mut egui::Ui,lang:crate::locale::Language,mesh:&ImportedMesh,budget:&Budget){
         ui.label(format!("{}: {}",lang.text("Solid preview triangles"),self.total));
-        ui.label(lang.text("Decoded geometry; original GLB materials and animation not imported yet."));
+        ui.label(lang.text("Static geometry; common embedded material when supported. No skin animation."));
+        if let Some(warning)=mesh.material_warning(){ui.colored_label(egui::Color32::YELLOW,lang.text(warning));}
         ui.horizontal_wrapped(|ui|{
             self.dirty|=ui.add(egui::Slider::new(&mut self.yaw,-std::f32::consts::PI..=std::f32::consts::PI).text(lang.text("Yaw"))).changed();
             self.dirty|=ui.add(egui::Slider::new(&mut self.pitch,-1.57..=1.57).text(lang.text("Pitch"))).changed();

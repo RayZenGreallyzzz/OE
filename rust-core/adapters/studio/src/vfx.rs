@@ -36,7 +36,7 @@ impl Preset{
 }
 pub struct Preview{
     pub effect:Effect,preset:Preset,pool:Option<ParticlePool>,emitter:Emitter,entity:Entity,
-    installed:bool,playing:bool,last:Option<f64>,accumulator:f64,notice:String,
+    installed:bool,playing:bool,last:Option<f64>,accumulator:f64,notice:String,changed:bool,
 }
 impl Preview{
     pub fn new()->Self{
@@ -44,7 +44,7 @@ impl Preview{
         // Draw identity is metadata; the renderer does not query this world.
         let entity=world.spawn().expect("one preview entity");
         Self{effect:Preset::Fire.effect(),preset:Preset::Fire,pool:None,emitter:Emitter::new(42),entity,
-            installed:false,playing:false,last:None,accumulator:0.,notice:String::new()}
+            installed:false,playing:false,last:None,accumulator:0.,notice:String::new(),changed:false}
     }
     pub fn active(&self)->bool{self.installed}
     fn limit(profile:Profile)->usize{match profile{Profile::Eco=>64,Profile::Balanced=>128,Profile::High=>256,Profile::Ultra=>MAX_PREVIEW}}
@@ -79,7 +79,7 @@ impl Preview{
     }
     fn restart(&mut self){
         if let Some(p)=&mut self.pool{p.clear();}
-        self.emitter=Emitter::new(42);self.last=None;self.accumulator=0.;
+        self.emitter=Emitter::new(42);self.last=None;self.accumulator=0.;self.changed=true;
     }
     /// Returns whether asset snapshot must be rebuilt.
     pub fn controls(&mut self,ui:&mut egui::Ui,lang:Language,assets:&mut Assets,budget:&Budget,profile:Profile,selected:Option<Vec3>)->bool{
@@ -105,7 +105,7 @@ impl Preview{
                 if ui.button(lang.text("Restart effect")).clicked(){self.restart();}
                 if ui.button(lang.text("Burst")).clicked(){
                     if let Some(p)=&mut self.pool{let _=self.emitter.burst(p,self.effect,64);}
-                    ui.ctx().request_repaint();
+                    self.changed=true;ui.ctx().request_repaint();
                 }
                 if ui.add_enabled(selected.is_some(),egui::Button::new(lang.text("Emitter at selected object"))).clicked(){
                     if let Some(p)=selected{self.effect.origin=p;}
@@ -140,16 +140,19 @@ impl Preview{
     }
     pub fn tick(&mut self,now:f64,profile:Profile,budget:&Budget)->bool{
         if !self.installed{return false;}
+        let mut changed=std::mem::take(&mut self.changed);
         let limit=Self::limit(profile);
         // Reallocate only on quality change; preserves bounded memory on ECO.
         if self.pool.as_ref().map(ParticlePool::limit)!=Some(limit){
+            changed=true;
             match ParticlePool::new(budget,limit){
                 Ok(p)=>{self.pool=Some(p);self.emitter=Emitter::new(42);}
                 Err(_)=>{if let Some(p)=&mut self.pool{p.set_limit(limit);}}
             }
         }
         let Some(pool)=&mut self.pool else{return false;};
-        if !self.playing{self.last=None;return true;}
+        if !self.playing{self.last=None;return changed;}
+        if self.last.is_some_and(|t|now-t<profile.period().as_secs_f64()){return changed;}
         let dt=self.last.replace(now).map_or(0.,|t|(now-t).clamp(0.,0.1));
         self.accumulator+=dt;
         const STEP:f64=1./60.;
@@ -159,7 +162,7 @@ impl Preview{
             let _=pool.advance(STEP as f32);
             let _=self.emitter.emit(pool,self.effect,STEP as f32);
         }
-        true
+        changed||steps>0
     }
     pub fn playing(&self)->bool{self.installed&&self.playing}
     pub fn emission(&self)->u8{match self.preset{Preset::Fire|Preset::Sparks=>160,Preset::Magic=>100,_=>0}}

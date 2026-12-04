@@ -886,3 +886,38 @@ pool lifecycle/determinism/budget, CPU occlusion, shared palette and
 GPU preloading. V24 CI pending. Next: GPU optimization and device QA;
 persistent multiple scene emitters, collision, GPU instancing and VFX
 node integration remain future work. APK distribution still deferred.
+
+
+## V25 — retained GPU attachments and frame worker
+
+V24 CI 47301930945 was still queued/running at inspection; V25 does not
+claim V24 or V25 tests passed. V22/V23 full CI remains confirmed.
+Studio enables optional FrameTarget attachment caching: shadow depth
+(including dummy), linear HDR texture and aligned readback staging are
+retained and charged to the shared logical budget. Shadow size changes
+replace the old attachment; disabling HDR releases its texture on the
+next render; disabling the cache or dropping the target releases all
+cached resources. Existing GPU APIs default to transient attachments,
+preserving legacy exact-budget tests. New regression checks repeat
+HDR/shadow/readback with identical byte accounting and release.
+
+A dedicated native worker owns the prepared GPU state during frame
+rendering and synchronous readback; the UI submits at most one job and
+polls a bounded result channel. Snapshot upload, device initialization,
+CPU fallback and texture upload to egui remain synchronous. Old displayed
+frame stays visible while pending. Camera overlay uses the camera of the
+last displayed frame; object changes may be temporarily ahead of it.
+Asset changes and tint edits during a pending job discard its stale
+image; pending updates are applied when the state returns. A worker
+error falls back to CPU. Dropping preview disconnects the channels; a
+running frame can finish before its resources are released. No unbounded
+frame queue, no cancellation of already submitted GPU work. Separate
+GPU device and CPU readback remain; this is not shared-device zero-copy
+presentation. Worker wall time (render plus readback, not display FPS)
+is exposed in UI. Particle updates now follow the configured profile
+cadence; paused effects avoid unnecessary renders. Per-draw uniform
+and bind-group allocation remains, GPU instancing remains future work.
+No physical performance improvement measured. Added software Vulkan
+worker and cache tests; V25 build pending. VersionCode 25 source only,
+no signed APK distributed. Next: verify CI and fix regressions, measure
+actual device responsiveness, complete release-signing/device QA.

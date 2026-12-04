@@ -235,6 +235,20 @@ fn main() {
             PbrView{eye:Vec3::ZERO,light,surfaces:&surfaces,shadow:None},
             HdrView{settings,emission:&emission,sky:None}).is_err());
         assert!(target.has_frame());drop(hold);
+        // Cached attachment path retains logical memory and gives the same pixels.
+        let mut cached=gpu.create_frame_target(128,96).unwrap();
+        let base=cached.resident_bytes();cached.cache_attachments(true);
+        let shadow=Some(ShadowView{center:Vec3::new(0.,0.,-2.),radius:3.,resolution:128});
+        for _ in 0..2{
+            gpu.render_to_target_hdr(&snapshot,&mut cached,&[d],vp,black,limits,
+                PbrView{eye:Vec3::ZERO,light,surfaces:&surfaces,shadow},
+                HdrView{settings,emission:&emission,sky:None}).unwrap();
+            let result=gpu.read_target_cached(&mut cached).unwrap();
+            assert!(pixel(&result,64,48)[0]>225);drop(result);
+            assert_eq!(cached.resident_bytes(),base+128*128*4+128*96*8+128*96*4);
+        }
+        cached.cache_attachments(false);assert_eq!(cached.resident_bytes(),base);
+        drop(cached);
         drop(snapshot);drop(scene);assert_eq!(budget.used(),baseline);
         println!("HDR exposure, environment, procedural sky, emission and bloom: {halo} halo pixels");
     }

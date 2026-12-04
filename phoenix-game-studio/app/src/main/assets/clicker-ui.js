@@ -16,11 +16,11 @@ function mount(root,c,{persist=false}={}){
  function save(){if(persist){try{localStorage.setItem(k,JSON.stringify(state))}catch{note.textContent='Локальное сохранение недоступно в этом браузере'}}}
  function render(){const v=C.stats(c,state);total.textContent=fmt(state.balance)+' '+c.currency;bar.style.width=100*state.energy/v.energy+'%';info.textContent='Энергия '+fmt(state.energy)+' / '+fmt(v.energy)+' · +'+fmt(v.tap)+' за тап · +'+fmt(v.income)+'/с';tap.disabled=state.energy<1||state.balance>=C.MAX;for(const kind of C.kinds){const b=buttons[kind],price=C.cost(c,state,kind);b.textContent=c.upgrades[kind].name+' · ур. '+state.levels[kind]+' · '+(price===null?'Максимум':fmt(price)+' '+c.currency);b.disabled=price===null||state.balance<price}}
  root.append(title,total,tap,energy,info,up,note);render();let lastSave=now();
- function step(){if(disposed)return;C.advance(c,state,now(),document.hidden);render();if(now()-lastSave>=1000){save();lastSave=now()}}
- const timer=setInterval(step,200);const onVisibility=()=>{if(!document.hidden){C.advance(c,state,now(),true);render();save()}else save()};
+ function step(){if(disposed||document.hidden)return;C.advance(c,state,now(),false);render();if(now()-lastSave>=1000){save();lastSave=now()}}
+ const timer=setInterval(step,200);const onVisibility=()=>{if(!document.hidden){C.advance(c,state,now(),true);render();save()}else{C.advance(c,state,now(),false);save()}};
  const onHide=()=>{C.advance(c,state,now(),true);save()};
- if(persist){document.addEventListener('visibilitychange',onVisibility);window.addEventListener('pagehide',onHide)}
- return ()=>{disposed=true;clearInterval(timer);if(persist){document.removeEventListener('visibilitychange',onVisibility);window.removeEventListener('pagehide',onHide);save()}root.replaceChildren()}
+ document.addEventListener('visibilitychange',onVisibility);if(persist)window.addEventListener('pagehide',onHide)
+ return ()=>{disposed=true;clearInterval(timer);document.removeEventListener('visibilitychange',onVisibility);if(persist){window.removeEventListener('pagehide',onHide);save()}root.replaceChildren()}
 }
 if(globalThis.PHOENIX_CLICKER_CONFIG){mount(document.getElementById('clickerGame'),C.config(globalThis.PHOENIX_CLICKER_CONFIG),{persist:true});return}
 const open=document.getElementById('clickerOpen'),dialog=document.getElementById('clickerDialog');if(!open||!dialog)return;if(typeof standalone!=='undefined'&&standalone){open.hidden=true;return}

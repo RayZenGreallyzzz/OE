@@ -967,3 +967,29 @@ binary triangles, no STL color attributes. Original bytes preserved,
 scene placement and project reload share existing library flow.
 No FBX, glTF external resources, rig/animation or complete multi-material
 implementation yet. No new APK distributed. CI pending.
+
+
+### V26 — GLB skin/clip preview
+
+The preceding multi-material revision 4d3153c passed the full CI
+(47333725668). New reference skinning evaluates the node hierarchy,
+inverse bind matrices and up to four joint weights per vertex. GLB
+animation supports LINEAR/STEP independent translation, quaternion
+rotation and scale channels; normalized u8/u16 and float weights.
+Skinning uses world-space joint matrices on original local vertices.
+Rigid animated mesh nodes are also supported. Original triangle
+topology, UVs and material groups are retained. Unsupported rig features
+produce a visible warning and keep static geometry usable.
+
+Resources preview exposes named clips, time, play/pause/stop, speed
+and loop. Editable Game scene exposes Character animation on a selected
+source; expand this panel to advance its clip. CPU preview only during
+deformation; copies of the same source share the pose, not independent
+players. Bounds update with geometry, and per-source playback is
+session-only. Bind pose resets to the original joint rest transforms.
+No GPU skinning, clip blending/state machine, morph or cubic spline
+tracks, >4 influences, rig retargeting or editing. This is a reference
+implementation, not a measured tablet performance result.
+Tests cover weighted pose interpolation, inverse bind, two material
+parts, static fallback, scene deformation and bounds/release. Latest
+source requires CI and device testing before signed APK distribution.

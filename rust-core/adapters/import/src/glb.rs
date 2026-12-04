@@ -579,6 +579,45 @@ mod tests{
     fn limits()->GlbLimits{GlbLimits{json_allowance:1024*1024,..GlbLimits::default()}}
     fn budget()->Budget{Budget::new(2*1024*1024)}
     #[test]
+    fn glb_skinned_two_material_animation(){
+        let (mut j,mut bin)=fixture();let b=budget();
+        while bin.len()%4!=0{bin.push(0);}
+        fn append(j:&mut Value,bin:&mut Vec<u8>,data:&[u8],component:u32,kind:&str,count:usize,normalized:bool)->usize{
+            let views=j["bufferViews"].as_array_mut().unwrap();
+            let v=views.len();views.push(json!({"buffer":0,"byteOffset":bin.len(),"byteLength":data.len()}));
+            bin.extend_from_slice(data);while bin.len()%4!=0{bin.push(0);}
+            let acc=j["accessors"].as_array_mut().unwrap();let a=acc.len();
+            acc.push(json!({"bufferView":v,"componentType":component,"type":kind,"count":count,"normalized":normalized}));a
+        }
+        let joints=append(&mut j,&mut bin,&[0;12],5121,"VEC4",3,false);
+        let weights=append(&mut j,&mut bin,&[255,0,0,0,255,0,0,0,255,0,0,0],5121,"VEC4",3,true);
+        let float_bytes=|a:&[f32]|a.iter().flat_map(|x|x.to_le_bytes()).collect::<Vec<_>>();
+        let inv=append(&mut j,&mut bin,&float_bytes(&[1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.,0.,-1.,0.,0.,1.]),5126,"MAT4",1,false);
+        let times=append(&mut j,&mut bin,&float_bytes(&[0.,1.]),5126,"SCALAR",2,false);
+        let pos=append(&mut j,&mut bin,&float_bytes(&[1.,0.,0.,3.,0.,0.]),5126,"VEC3",2,false);
+        let p=json!({"attributes":{"POSITION":0,"TEXCOORD_0":1,"JOINTS_0":joints,"WEIGHTS_0":weights},"indices":2,"material":0});
+        let mut p2=p.clone();p2["material"]=json!(1);
+        j["meshes"][0]["primitives"]=json!([p,p2]);
+        j["materials"]=json!([{"pbrMetallicRoughness":{"baseColorFactor":[1,0,0,1]}},{"pbrMetallicRoughness":{"baseColorFactor":[0,1,0,1]}}]);
+        j["nodes"]=json!([{"mesh":0,"skin":0},{"translation":[1,0,0]}]);
+        j["skins"]=json!([{"joints":[1],"inverseBindMatrices":inv}]);
+        j["scenes"]=json!([{"nodes":[0,1]}]);j["scene"]=json!(0);
+        j["animations"]=json!([{"name":"Walk","samplers":[{"input":times,"output":pos,"interpolation":"LINEAR"}],"channels":[{"sampler":0,"target":{"node":1,"path":"translation"}}]}]);
+        j["buffers"][0]["byteLength"]=json!(bin.len());
+        let mesh=decode_glb_asset(&pack(&j,&bin),limits(),&b).unwrap();
+        assert!(mesh.rig_warning().is_none());
+        let r=mesh.rig().unwrap();assert_eq!(r.joint_count(),1);assert_eq!(r.clips()[0].name,"Walk");
+        assert_eq!(r.vertex_count(),6);assert_eq!(mesh.material_groups().unwrap().materials.len(),2);
+        let rest=r.sample(None,0.,&b).unwrap();let posed=r.sample(Some(0),0.5,&b).unwrap();
+        assert_eq!(rest.vertices[0].position,Vec3::new(-0.5,-0.5,0.));
+        assert_eq!(posed.vertices[0].position,Vec3::new(0.5,-0.5,0.));
+        assert_eq!(posed.vertices[3].position,posed.vertices[0].position);
+        drop(rest);drop(posed);drop(mesh);assert_eq!(b.used(),0);
+        j["animations"][0]["samplers"][0]["interpolation"]=json!("CUBICSPLINE");
+        let fallback=decode_glb_asset(&pack(&j,&bin),limits(),&b).unwrap();
+        assert!(fallback.rig().is_none()&&fallback.rig_warning().is_some());
+    }
+    #[test]
     fn complete_static_scene_with_transformed_meshes(){
         let (mut j,bin)=fixture();let b=budget();
         let part=j["meshes"][0]["primitives"][0].clone();

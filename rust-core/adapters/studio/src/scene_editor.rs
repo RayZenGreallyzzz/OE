@@ -733,6 +733,29 @@ impl SceneEditor{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn animation_updates_scene_geometry_and_bounds(){
+        let budget=Budget::new(64*1024*1024);
+        let mut scene=SceneEditor::new(budget.clone());
+        scene.add("cube",None).unwrap();
+        let id=scene.meshes["cube"];
+        use oe_core::skeletal::{Rig,Node,Joint,SkinVertex,Clip,Track,Path,Mode};
+        let verts=scene.assets.mesh(id).unwrap().vertices().iter().copied().map(|vertex|SkinVertex{
+            vertex,node:0,joints:[0;4],weights:[1.,0.,0.,0.]
+        }).collect();
+        let nodes=vec![Node{parent:None,rest:Transform::default(),matrix:None}];
+        let joints=vec![Joint{node:0,inverse_bind:oe_core::math::Mat4::IDENTITY}];
+        let clips=vec![Clip{name:"move".into(),tracks:vec![Track{node:0,path:Path::Translation,mode:Mode::Linear,times:vec![0.,1.],values:vec![[0.;4],[2.,0.,0.,0.]]}]}];
+        let rig=Rig::new(nodes,joints,verts,clips,&budget).unwrap();
+        scene.rigs.insert("cube".into(),std::sync::Arc::new(rig));
+        let before=scene.assets.mesh(id).unwrap().bounds();
+        let used=budget.used();scene.apply_rig_pose("cube",Some(0),0.5).unwrap();
+        let after=scene.assets.mesh(id).unwrap().bounds();
+        assert_eq!(after.min.x,before.min.x+1.);assert_eq!(after.max.x,before.max.x+1.);
+        assert_eq!(budget.used(),used);
+        scene.apply_rig_pose("cube",None,0.).unwrap();
+        assert_eq!(scene.assets.mesh(id).unwrap().bounds().min,before.min);
+        scene.remove().unwrap();assert_eq!(budget.used(),0);
+    }
     #[test]fn create_duplicate_delete_restore(){
         let budget=Budget::new(1024*1024);
         let mut scene=SceneEditor::new(budget.clone());

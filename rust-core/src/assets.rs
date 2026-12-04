@@ -81,6 +81,15 @@ impl Assets{
         let mesh=Mesh{vertices:copied(vertices)?,indices:copied(indices)?,bounds:Bounds{min,max},_reservation:reservation};
         self.meshes.insert(id,mesh);Ok(())
     }
+    /// Deform an existing mesh without allocating or changing its topology.
+    pub fn update_mesh_vertices(&mut self,id:MeshId,vertices:&[Vertex])->Result<(),AssetError>{
+        let mesh=self.meshes.get_mut(&id).ok_or(AssetError::Invalid)?;
+        if vertices.len()!=mesh.vertices.len()||vertices.is_empty()||
+            vertices.iter().any(|v|![v.position.x,v.position.y,v.position.z,v.uv.x,v.uv.y].iter().all(|x|x.is_finite())){return Err(AssetError::Invalid);}
+        let mut min=vertices[0].position;let mut max=min;
+        for v in vertices{let p=v.position;min=Vec3::new(min.x.min(p.x),min.y.min(p.y),min.z.min(p.z));max=Vec3::new(max.x.max(p.x),max.y.max(p.y),max.z.max(p.z));}
+        mesh.vertices.copy_from_slice(vertices);mesh.bounds=Bounds{min,max};Ok(())
+    }
     pub fn add_texture(&mut self,id:TextureId,width:u32,height:u32,rgba:&[u8])->Result<(),AssetError>{
         if self.textures.contains_key(&id){return Err(AssetError::Duplicate);}
         self.capacity()?;

@@ -124,6 +124,7 @@ impl Language{
             "Particles"=>"Частицы","Dropped particles"=>"Пропущенные частицы","Session preview; GPU blend, CPU mask. No collisions."=>"Предпросмотр сеанса; смешивание GPU, маска CPU. Без столкновений.",
             "GPU worker frame time"=>"Время кадра GPU-потока","GPU frame pending"=>"GPU-кадр обрабатывается",
             "Worker render/readback; asset uploads still synchronous. Not display FPS."=>"Рендер и чтение в отдельном потоке; загрузка ресурсов синхронная. Это не FPS экрана.",
+            "Geometry with embedded materials"=>"Геометрия со встроенными материалами","Joints"=>"Кости","Animation clips"=>"Клипы анимации","Character animation"=>"Анимация персонажа","Play clip"=>"Воспроизвести клип","Pause clip"=>"Пауза клипа","Stop clip"=>"Остановить клип","Loop clip"=>"Зациклить клип","Clip time"=>"Время клипа","Clip speed"=>"Скорость клипа","Bind pose"=>"Исходная поза","Skeleton has no animation clips"=>"В скелете нет клипов","CPU skinning preview; copies share the same source pose."=>"CPU-деформация; копии используют общую позу модели.","GLB animation or skin unsupported; static fallback"=>"Анимация или скелет GLB не поддерживается; статический предпросмотр",
             "Procedural sky"=>"Процедурное небо","Emission (HDR)"=>"Эмиссия (HDR)","Background color"=>"Цвет фона",
             "Light azimuth"=>"Азимут света","Light elevation"=>"Высота света",
             "Alpha mode"=>"Режим прозрачности","Opaque"=>"Непрозрачный","Mask"=>"Маска","Blend"=>"Смешивание",

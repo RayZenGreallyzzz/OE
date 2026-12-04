@@ -64,11 +64,12 @@ impl Record{
     }
 }
 struct Object{record:Record,entity:Entity}
-struct GroupPart{mesh:MeshId,material:MaterialId,surface:PbrSurface,texture:Option<TextureId>}
+struct GroupPart{mesh:MeshId,material:MaterialId,surface:PbrSurface,texture:Option<TextureId>,vertices:std::ops::Range<usize>}
 struct GroupSource{parts:Vec<GroupPart>}
 pub struct SceneEditor{
     world:World,assets:Assets,budget:Budget,objects:Vec<Object>,meshes:BTreeMap<String,MeshId>,textures:BTreeMap<String,TextureId>,
     groups:BTreeMap<String,GroupSource>,next_group_material:u64,
+    rigs:BTreeMap<String,std::sync::Arc<oe_core::skeletal::Rig>>,rig_players:BTreeMap<String,crate::rig_player::Playback>,
     embedded:BTreeMap<String,MaterialSpec>,next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
     draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,camera_center:Vec3,
     tool:Tool,grid:bool,snap:bool,history:History,gesture:Option<Gesture>,
@@ -79,7 +80,7 @@ impl SceneEditor{
     pub fn new(budget:Budget)->Self{
         let assets=Assets::new(budget.clone(),MAX_OBJECTS*4+vfx::PALETTE+3);
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
-            groups:BTreeMap::new(),next_group_material:u64::MAX-1024,
+            groups:BTreeMap::new(),next_group_material:u64::MAX-1024,rigs:BTreeMap::new(),rig_players:BTreeMap::new(),
             embedded:BTreeMap::new(),next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,camera_center:Vec3::new(0.,1.,0.),
             tool:Tool::default(),grid:true,snap:false,history:History::default(),gesture:None,vfx:vfx::Preview::new(),
             gpu:None,display_camera:None,submitted_camera:None,lit:true,pbr:true,shadows:false,hdr:false,sky:true,hdr_settings:HdrSettings::default(),background:[15,20,31,255],ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
@@ -114,6 +115,7 @@ impl SceneEditor{
         if let Some(g)=mesh.and_then(ImportedMesh::material_groups){
             if let Err(e)=self.install_groups(source,mesh.unwrap(),g){self.assets.remove_mesh(id);return Err(e);}
         }
+        if let Some(r)=mesh.and_then(ImportedMesh::rig){self.rigs.insert(source.to_owned(),r.clone());}
         self.meshes.insert(source.to_owned(),id);
         if let Some(gpu)=&mut self.gpu{gpu.invalidate_assets();}Ok(id)
     }
@@ -145,7 +147,7 @@ impl SceneEditor{
                 meshes.push(id);
                 let material=materials[part.material];let m=&g.materials[part.material];
                 parts.push(GroupPart{mesh:id,material,surface:PbrSurface{metallic:m.metallic,roughness:m.roughness},
-                    texture:self.assets.material(material).and_then(|m|m.texture)});
+                    texture:self.assets.material(material).and_then(|m|m.texture),vertices:part.vertices.clone()});
             }
             Ok::<(),String>(())
         })();
@@ -187,6 +189,7 @@ impl SceneEditor{
             for p in &g.parts{if let Some(t)=p.texture{let _=self.assets.remove_texture(t);}}
             false
         });
+        self.rigs.retain(|source,_|self.meshes.contains_key(source));self.rig_players.retain(|source,_|self.meshes.contains_key(source));
         self.embedded.retain(|source,_|self.meshes.contains_key(source));
         self.textures.retain(|source,id|self.embedded.contains_key(source)||matches!(self.assets.remove_texture(*id),Err(oe_core::assets::AssetError::InUse)));
     }
@@ -590,6 +593,35 @@ impl SceneEditor{
         self.present(ctx,img,camera);
         Ok(())
     }
+    fn apply_rig_pose(&mut self,source:&str,clip:Option<usize>,time:f32)->Result<(),String>{
+        let rig=self.rigs.get(source).ok_or("Missing rig")?;
+        let pose=rig.sample(clip,time,&self.budget).map_err(|e|format!("Animation: {e:?}"))?;
+        let id=*self.meshes.get(source).ok_or("Missing animated mesh")?;
+        self.assets.update_mesh_vertices(id,&pose.vertices).map_err(|e|format!("{e:?}"))?;
+        if let Some(g)=self.groups.get(source){for p in &g.parts{
+            self.assets.update_mesh_vertices(p.mesh,&pose.vertices[p.vertices.clone()]).map_err(|e|format!("{e:?}"))?;
+        }}
+        self.invalidate_assets();Ok(())
+    }
+    fn animation_controls(&mut self,ui:&mut egui::Ui,lang:Language,profile:crate::state::Profile){
+        let Some(source)=self.objects.iter().find(|o|Some(o.record.id)==self.selected).map(|o|o.record.source.clone())else{return;};
+        let Some(rig)=self.rigs.get(&source).cloned()else{return;};
+        ui.collapsing(lang.text("Character animation"),|ui|{
+            ui.label(format!("{}: {} | {}: {}",lang.text("Joints"),rig.joint_count(),lang.text("Animation clips"),rig.clips().len()));
+            ui.label(lang.text("CPU skinning preview; copies share the same source pose."));
+            let player=self.rig_players.entry(source.clone()).or_default();
+            let changed=player.controls(ui,lang,&rig,profile.period().max(std::time::Duration::from_millis(66)));
+            let (clip,time)=(player.clip,player.time);
+            let rest=ui.button(lang.text("Bind pose")).clicked();
+            if changed||rest{
+                // CPU-only first implementation: avoid re-uploading all
+                // GPU assets every animation tick. Static GPU mode remains.
+                self.gpu=None;
+                if rest{self.rig_players.remove(&source);}
+                self.notice=self.apply_rig_pose(&source,if rest{None}else{Some(clip)},time).err().unwrap_or_default();
+            }
+        });
+    }
     pub fn show(&mut self,ui:&mut egui::Ui,lang:Language,profile:crate::state::Profile,root:Option<&Path>){
         ui.heading(lang.text("Editable scene"));
         ui.label(lang.text("Static objects and image sprites; no physics simulation in this editor yet."));
@@ -649,6 +681,7 @@ impl SceneEditor{
             }
             if ui.button(lang.text("Reset camera")).clicked(){self.camera_center=Vec3::new(0.,1.,0.);self.camera_yaw=0.;self.camera_pitch=-0.25;self.camera_distance=8.;self.dirty=true;}
         });
+        self.animation_controls(ui,lang,profile);
         let selected=self.objects.iter().find(|o|Some(o.record.id)==self.selected).map(|o|o.record.transform().translation);
         if self.vfx.controls(ui,lang,&mut self.assets,&self.budget,profile,selected){self.invalidate_assets();}
         if self.vfx.tick(ui.input(|i|i.time),profile,&self.budget){self.dirty=true;}

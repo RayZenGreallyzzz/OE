@@ -2,8 +2,9 @@
 use oe_import::glb::ImportedMesh;
 use oe_core::{assets::{Assets,AlphaMode,TextureId},budget::Budget,camera::Camera,math::{Mat4,Quat,Vec3},software::Frame};
 use eframe::egui::{self,Vec2,TextureHandle,TextureOptions};
+use crate::rig_player::Playback;
 const MAX_TRIANGLES:usize=1_000_000;
-pub struct ModelPreview{normalization:Mat4,total:usize,yaw:f32,pitch:f32,zoom:f32,dirty:bool,texture:Option<TextureHandle>,notice:String}
+pub struct ModelPreview{normalization:Mat4,total:usize,yaw:f32,pitch:f32,zoom:f32,dirty:bool,texture:Option<TextureHandle>,notice:String,playback:Playback}
 impl ModelPreview{
     pub fn new(mesh:&ImportedMesh)->Self{
         let mut lo=[f64::INFINITY;3];let mut hi=[f64::NEG_INFINITY;3];
@@ -13,12 +14,14 @@ impl ModelPreview{
         let s=(1./extent) as f32;
         let normalization=Mat4{cols:[[s,0.,0.,0.],[0.,s,0.,0.],[0.,0.,s,0.],
             [(-center[0]/extent) as f32,(-center[1]/extent) as f32,(-center[2]/extent) as f32,1.]]};
-        Self{normalization,total:mesh.indices().len()/3,yaw:0.45,pitch:0.25,zoom:1.,dirty:true,texture:None,notice:String::new()}
+        Self{normalization,total:mesh.indices().len()/3,yaw:0.45,pitch:0.25,zoom:1.,dirty:true,texture:None,notice:String::new(),playback:Playback::default()}
     }
     fn frame(&self,mesh:&ImportedMesh,budget:&Budget)->Result<Frame,String>{
         let q=Quat::from_axis_angle(Vec3::new(0.,1.,0.),self.yaw).unwrap()
             .compose(Quat::from_axis_angle(Vec3::new(1.,0.,0.),self.pitch).unwrap());
         let camera=Camera::perspective(q.rotate(Vec3::new(0.,0.,2.8/self.zoom)),q,0.9,16./9.,0.1,100.).unwrap();
+        let posed=mesh.rig().map(|r|r.sample((!r.clips().is_empty()).then_some(self.playback.clip),self.playback.time,budget)).transpose().map_err(|e|format!("Animation: {e:?}"))?;
+        let vertices=posed.as_ref().map_or(mesh.vertices(),|p|p.vertices.as_slice());
         let mut frame=Frame::new(384,216,budget).map_err(|e|format!("{e:?}"))?;
         frame.clear([15,20,31,255]);
         if let Some(groups)=mesh.material_groups(){
@@ -28,7 +31,7 @@ impl ModelPreview{
             }
             for part in &groups.parts{
                 let m=&groups.materials[part.material];
-                frame.draw_mesh_preview_material(mesh.vertices(),&mesh.indices()[part.indices.clone()],
+                frame.draw_mesh_preview_material(vertices,&mesh.indices()[part.indices.clone()],
                     camera.view_projection()*self.normalization,q.rotate(Vec3::new(0.4,0.7,1.)),
                     m.color,textures.texture(TextureId(part.material as u64+1)),m.alpha,MAX_TRIANGLES)
                     .map_err(|e|format!("Solid preview: {e:?}"))?;
@@ -42,7 +45,7 @@ impl ModelPreview{
         }
         let color=material.map_or([220,200,165,255],|m|m.color);
         let alpha=material.map_or(AlphaMode::Opaque,|m|m.alpha);
-        frame.draw_mesh_preview_material(mesh.vertices(),mesh.indices(),camera.view_projection()*self.normalization,
+        frame.draw_mesh_preview_material(vertices,mesh.indices(),camera.view_projection()*self.normalization,
             q.rotate(Vec3::new(0.4,0.7,1.)),color,texture_assets.texture(TextureId(1)),alpha,MAX_TRIANGLES)
             .map_err(|e|format!("Solid preview: {e:?}"))?;
         Ok(frame)
@@ -54,7 +57,12 @@ impl ModelPreview{
     }
     pub fn show(&mut self,ui:&mut egui::Ui,lang:crate::locale::Language,mesh:&ImportedMesh,budget:&Budget){
         ui.label(format!("{}: {}",lang.text("Solid preview triangles"),self.total));
-        ui.label(lang.text("Static geometry with embedded materials. No skin animation."));
+        ui.label(lang.text("Geometry with embedded materials"));
+        if let Some(r)=mesh.rig(){
+            ui.label(format!("{}: {} | {}: {}",lang.text("Joints"),r.joint_count(),lang.text("Animation clips"),r.clips().len()));
+            self.dirty|=self.playback.controls(ui,lang,r,std::time::Duration::from_millis(66));
+        }
+        if let Some(w)=mesh.rig_warning(){ui.colored_label(egui::Color32::YELLOW,lang.text(w));}
         if let Some(g)=mesh.material_groups(){ui.label(format!("{}: {}",lang.text("Material slots"),g.materials.len()));}
         if let Some(warning)=mesh.material_warning(){ui.colored_label(egui::Color32::YELLOW,lang.text(warning));}
         ui.horizontal_wrapped(|ui|{

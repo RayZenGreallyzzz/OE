@@ -69,6 +69,20 @@ pub fn fit_bounds(bounds:oe_core::assets::Bounds,t:oe_core::math::Transform)->Op
     let d=(radius/0.45f32.sin()*1.25).max((center.length()*f32::EPSILON*16.).max(MIN_DISTANCE));
     Some((center,d.clamp(MIN_DISTANCE,MAX_DISTANCE)))
 }
+/// Shared orbit convention in scene and library. Drag right/down
+/// increases yaw/pitch; zoom and pan use independent controls.
+pub fn orbit_angles(yaw:f32,pitch:f32,delta:Vec2)->(f32,f32){
+    ((yaw+delta.x*0.008+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI,
+     (pitch+delta.y*0.008).clamp(-1.4,1.4))
+}
+/// World-space bottom of transformed local bounds.
+pub fn bounds_floor(bounds:oe_core::assets::Bounds,t:oe_core::math::Transform)->Option<f32>{
+    let matrix=t.matrix();let mut floor=f32::INFINITY;
+    for x in [bounds.min.x,bounds.max.x]{for y in [bounds.min.y,bounds.max.y]{for z in [bounds.min.z,bounds.max.z]{
+        floor=floor.min(matrix.transform_point(Vec3::new(x,y,z))?.y);
+    }}}
+    floor.is_finite().then_some(floor)
+}
 pub fn pan_delta(camera:Camera,delta:Vec2,distance:f32,height:f32)->Vec3{
     let units=2.*distance*0.45f32.tan()/height.max(1.);
     camera.rotation.rotate(Vec3::new(-delta.x*units,delta.y*units,0.))
@@ -113,18 +127,53 @@ fn clipped_line(camera:Camera,rect:Rect,a:Vec3,b:Vec3)->Option<[Pos2;2]>{
     let points=[screen(lo),screen(hi)];
     points.iter().all(|p|p.x.is_finite()&&p.y.is_finite()).then_some(points)
 }
-pub fn grid(p:&egui::Painter,camera:Camera,rect:Rect,center:Vec3){
+/// Horizontal construction plane near the focused object. Retain
+/// clipped lines even when the camera is looking far from world Y=0.
+fn grid_segments(camera:Camera,rect:Rect,center:Vec3,floor:f32)->Vec<([Pos2;2],bool)>{
     let step=grid_step((center-camera.position).length());
     let cx=(center.x/step).round()*step;let cz=(center.z/step).round()*step;
-    for i in -20..=20{
-        let n=i as f32*step;let span=20.*step;
-        for (a,b) in [(Vec3::new(cx+n,0.,cz-span),Vec3::new(cx+n,0.,cz+span)),
-            (Vec3::new(cx-span,0.,cz+n),Vec3::new(cx+span,0.,cz+n))]{
+    let count=(20.*(rect.width()/rect.height().max(1.)).max(1.)).ceil().min(200.) as i32;
+    let span=count as f32*step;
+    let mut lines=Vec::new();
+    for i in -count..=count{
+        let n=i as f32*step;
+        for (a,b) in [(Vec3::new(cx+n,floor,cz-span),Vec3::new(cx+n,floor,cz+span)),
+            (Vec3::new(cx-span,floor,cz+n),Vec3::new(cx+span,floor,cz+n))]{
             if let Some(points)=clipped_line(camera,rect,a,b){
-                p.line_segment(points,Stroke::new(1.,Color32::from_white_alpha(if i==0{85}else{35})));
+                if (points[1]-points[0]).length()>1.{lines.push((points,i==0));}
             }
         }
     }
+    lines
+}
+/// Returns true when the horizontal grid is outside the camera and
+/// a view-aligned construction grid is shown instead.
+pub fn grid(p:&egui::Painter,camera:Camera,rect:Rect,center:Vec3,floor:f32)->bool{
+    let lines=grid_segments(camera,rect,center,floor);
+    // At exactly edge-on angles a plane can project to a single line.
+    let mut low=f32::INFINITY;let mut high=f32::NEG_INFINITY;
+    for (points,_) in &lines{for pt in points{low=low.min(pt.y);high=high.max(pt.y);}}
+    if lines.len()>=4&&high-low>rect.height()*0.04{
+        for (points,major) in lines{
+            p.line_segment(points,Stroke::new(1.,Color32::from_white_alpha(if major{140}else{65})));
+        }
+        return false;
+    }
+    let step=grid_step((center-camera.position).length());
+    let right=camera.rotation.rotate(Vec3::new(1.,0.,0.));
+    let up=camera.rotation.rotate(Vec3::new(0.,1.,0.));
+    let count=(20.*(rect.width()/rect.height().max(1.)).max(1.)).ceil().min(200.) as i32;
+    let span=count as f32*step;
+    for i in -count..=count{
+        let offset=i as f32*step;
+        for (a,b) in [(center+right*offset-up*span,center+right*offset+up*span),
+            (center+up*offset-right*span,center+up*offset+right*span)]{
+            if let Some(points)=clipped_line(camera,rect,a,b){
+                p.line_segment(points,Stroke::new(1.,Color32::from_white_alpha(if i==0{110}else{42})));
+            }
+        }
+    }
+    true
 }
 pub fn snap(v:f32,step:f32)->f32{if step>0.{(v/step).round()*step}else{v}}
 pub fn axis_delta(h:Handle,delta:Vec2)->f32{
@@ -138,6 +187,25 @@ pub fn angle_delta(center:Pos2,start:Pos2,now:Pos2)->f32{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn orbit_direction_and_zoom_are_independent(){
+        let (yaw,pitch)=orbit_angles(0.,0.,Vec2::new(50.,25.));
+        assert!((yaw-0.4).abs()<1e-6);assert!((pitch-0.2).abs()<1e-6);
+        let (y,p)=orbit_angles(yaw,pitch,Vec2::new(-50.,-25.));
+        assert!(y.abs()<1e-6&&p.abs()<1e-6);
+        assert_eq!(zoom_distance(4.,2.),2.);
+    }
+    #[test]fn grid_follows_elevated_model_floor(){
+        use oe_core::{assets::Bounds,math::{Transform,Quat}};
+        let b=Bounds{min:Vec3::new(-1.,0.,-1.),max:Vec3::new(1.,2.,1.)};
+        let t=Transform{translation:Vec3::new(0.,100.,0.),..Transform::default()};
+        let floor=bounds_floor(b,t).unwrap();assert_eq!(floor,100.);
+        let (center,d)=fit_bounds(b,t).unwrap();
+        let q=Quat::from_axis_angle(Vec3::new(1.,0.,0.),-0.4).unwrap();
+        let c=Camera::perspective(center+q.rotate(Vec3::new(0.,0.,d)),q,0.9,3.,0.001,1000.).unwrap();
+        let rect=Rect::from_min_size(Pos2::ZERO,Vec2::new(1200.,400.));
+        assert!(grid_segments(c,rect,center,0.).is_empty());
+        assert!(grid_segments(c,rect,center,floor).len()>4);
+    }
     #[test]fn native_preview_preserves_pixel_size_and_aspect(){
         assert_eq!(native_pixels(Vec2::new(1200.,400.),1.5),(1800,600));
         assert_eq!(preview_pixels(Vec2::new(1200.,400.),1.5,None),(1800,600));

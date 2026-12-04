@@ -72,7 +72,7 @@ pub struct SceneEditor{
     groups:BTreeMap<String,GroupSource>,next_group_material:u64,
     rigs:BTreeMap<String,std::sync::Arc<oe_core::skeletal::Rig>>,rig_players:BTreeMap<String,crate::rig_player::Playback>,
     embedded:BTreeMap<String,MaterialSpec>,next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
-    draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,camera_center:Vec3,
+    draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,camera_center:Vec3,grid_floor:f32,
     tool:Tool,grid:bool,snap:bool,history:History,gesture:Option<Gesture>,pinching:bool,uniform_scale:bool,view_only:bool,viewport_quality:Option<crate::state::Profile>,viewport_pixels:(u32,u32),
     vfx:vfx::Preview,
     gpu:Option<AsyncPreview>,display_camera:Option<Camera>,submitted_camera:Option<Camera>,lit:bool,pbr:bool,shadows:bool,hdr:bool,sky:bool,hdr_settings:HdrSettings,background:[u8;4],ambient:f32,light_yaw:f32,light_elevation:f32,backend_notice:String,
@@ -82,7 +82,7 @@ impl SceneEditor{
         let assets=Assets::new(budget.clone(),MAX_OBJECTS*4+vfx::PALETTE+3);
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
             groups:BTreeMap::new(),next_group_material:u64::MAX-1024,rigs:BTreeMap::new(),rig_players:BTreeMap::new(),
-            embedded:BTreeMap::new(),next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,camera_center:Vec3::new(0.,1.,0.),
+            embedded:BTreeMap::new(),next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,camera_center:Vec3::new(0.,1.,0.),grid_floor:0.,
             tool:Tool::default(),grid:true,snap:false,history:History::default(),gesture:None,pinching:false,uniform_scale:true,view_only:false,viewport_quality:None,viewport_pixels:(384,216),vfx:vfx::Preview::new(),
             gpu:None,display_camera:None,submitted_camera:None,lit:true,pbr:true,shadows:false,hdr:false,sky:true,hdr_settings:HdrSettings::default(),background:[15,20,31,255],ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
     }
@@ -301,6 +301,7 @@ impl SceneEditor{
             let t=o.record.transform();self.camera_center=t.translation;
             if let Some(mesh)=self.meshes.get(&o.record.source).and_then(|id|self.assets.mesh(*id)){
                 if let Some((center,distance))=viewport::fit_bounds(mesh.bounds(),t){self.camera_center=center;self.camera_distance=distance;}
+                if let Some(floor)=viewport::bounds_floor(mesh.bounds(),t){self.grid_floor=floor;}
             }
             self.dirty=true;
         }
@@ -466,7 +467,13 @@ impl SceneEditor{
         let response=ui.add(egui::Image::new((t.id(),size)).fit_to_exact_size(size).sense(egui::Sense::click_and_drag()));
         let rect=response.rect;let camera=self.display_camera.unwrap_or_else(||self.camera());
         let painter=ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        if self.grid{viewport::grid(&painter,camera,rect,self.camera_center);}
+        if self.grid{
+            let floor=self.objects.iter().find(|o|Some(o.record.id)==self.selected).and_then(|o|self.meshes.get(&o.record.source).and_then(|id|self.assets.mesh(*id)).and_then(|m|viewport::bounds_floor(m.bounds(),o.record.transform())));
+            if let Some(floor)=floor{self.grid_floor=floor;}
+            if viewport::grid(&painter,camera,rect,self.camera_center,self.grid_floor){
+                painter.text(rect.left_top()+Vec2::new(8.,8.),egui::Align2::LEFT_TOP,lang.text("View construction grid"),egui::FontId::proportional(12.),Color32::LIGHT_GRAY);
+            }
+        }
         let selected=self.objects.iter().find(|o|Some(o.record.id)==self.selected).map(|o|(o.record.id,o.record.pose(),o.record.transform()));
         let handles=selected.map(|(_,_,t)|{
             let mut axes=viewport::axes();
@@ -523,8 +530,7 @@ impl SceneEditor{
             if let (Some(g),Some(now))=(self.gesture,response.interact_pointer_pos()){
                 match g{
                     Gesture::Orbit{yaw,pitch,start}=>{
-                        let d=now-start;self.camera_yaw=(yaw-d.x*0.008+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;
-                        self.camera_pitch=(pitch-d.y*0.008).clamp(-1.4,1.4);self.dirty=true;
+                        (self.camera_yaw,self.camera_pitch)=viewport::orbit_angles(yaw,pitch,now-start);self.dirty=true;
                     },
                     Gesture::Axis{id,pose,handle,start,tool}=>{
                         let mut p=pose;let axis=handle.axis;let d=viewport::axis_delta(handle,now-start);
@@ -745,7 +751,7 @@ impl SceneEditor{
             if ui.add_enabled(self.selected.is_some(),egui::Button::new(lang.text("Focus selected"))).clicked(){
                 self.focus_selected();
             }
-            if ui.button(lang.text("Reset camera")).clicked(){self.camera_center=Vec3::new(0.,1.,0.);self.camera_yaw=0.;self.camera_pitch=-0.25;self.camera_distance=8.;self.dirty=true;}
+            if ui.button(lang.text("Reset camera")).clicked(){self.camera_center=Vec3::new(0.,1.,0.);self.grid_floor=0.;self.camera_yaw=0.;self.camera_pitch=-0.25;self.camera_distance=8.;self.dirty=true;}
         });
         });
         self.animation_controls(ui,lang,profile);

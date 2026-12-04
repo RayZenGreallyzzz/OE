@@ -114,8 +114,7 @@ impl ModelPreview{
             }
             if response.dragged(){
                 let d=ui.input(|i|i.pointer.delta());
-                self.yaw=(self.yaw+d.x*0.01+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;
-                self.pitch=(self.pitch+d.y*0.01).clamp(-1.57,1.57);self.dirty=true;ui.ctx().request_repaint();
+                (self.yaw,self.pitch)=crate::viewport::orbit_angles(self.yaw,self.pitch,d);self.dirty=true;ui.ctx().request_repaint();
             }
         }
         if !self.notice.is_empty(){ui.colored_label(egui::Color32::LIGHT_RED,&self.notice);}

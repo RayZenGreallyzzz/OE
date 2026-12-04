@@ -70,6 +70,7 @@ jobs:
           node network/sprite.test.js
           node --check app/src/main/assets/clicker-ui.js
           node tests/clicker.test.js
+          python3 -m unittest discover -s recovery -p 'test_*.py'
       - name: Prepare shared branding
         run: |
           python3 -m venv /tmp/phoenix-studio-brand

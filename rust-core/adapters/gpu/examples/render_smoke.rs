@@ -52,6 +52,19 @@ fn main() {
     assert!(gpu.render_offscreen(&assets,&draws,vp,129,97,clear,limits).is_err());
     drop(hold);
     assert_eq!(budget.used(),baseline);
+    // Four-sample coverage must resolve fractional edge colors at native size.
+    {
+        let baseline=budget.used();
+        let snapshot=gpu.prepare_graphics_msaa(&assets,&draws,limits).unwrap();
+        let mut aa=gpu.create_frame_target_msaa(129,97).unwrap();
+        assert_eq!(aa.resident_bytes(),129*97*36);
+        let mut draw=draws[0];draw.mesh=MeshId(1);draw.material=MaterialId(1);
+        draw.model=Transform{translation:Vec3::new(0.,0.,-2.),rotation:Quat::from_axis_angle(Vec3::new(0.,0.,1.),0.37).unwrap(),..Transform::default()}.matrix();
+        gpu.render_to_target(&snapshot,&mut aa,&[draw],vp,clear,limits).unwrap();
+        let image=gpu.read_target(&aa).unwrap();
+        assert!(image.rgba().chunks_exact(4).any(|p|p[0]>clear[0]&&p[0]<red[0]));
+        drop(image);drop(aa);drop(snapshot);assert_eq!(budget.used(),baseline);
+    }
     // Known +Z-facing quad: viewer-facing geometric normal and exact
     // ambient-only color when the light is behind the plane.
     let resources=gpu.prepare_graphics(&assets,&draws,limits).unwrap();

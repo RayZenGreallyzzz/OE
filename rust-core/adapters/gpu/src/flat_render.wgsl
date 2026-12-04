@@ -104,9 +104,26 @@ fn filtered_texel(t:texture_2d<f32>,uv:vec2<f32>,du:vec2<f32>,dv:vec2<f32>)->vec
         return textureLoad(t,xy,0);
     }
     let scale=vec2<f32>(dims);
-    let lod=clamp(log2(max(1.0,max(length(du*scale),length(dv*scale)))),0.0,f32(levels-1u));
+    let dx=du*scale;let dy=dv*scale;
+    // Principal axes of the screen-to-texture Jacobian.
+    let xx=dot(dx,dx);let yy=dot(dy,dy);let xy=dot(dx,dy);
+    let d=sqrt(max(0.0,(xx-yy)*(xx-yy)+4.0*xy*xy));
+    let major=sqrt(max(0.0,0.5*(xx+yy+d)));
+    let minor=sqrt(max(0.0,0.5*(xx+yy-d)));
+    var axis=vec2<f32>(1.0,0.0);
+    if abs(xy)>1e-10 {axis=normalize(vec2<f32>(xy,0.5*(yy-xx+d)));}
+    else if yy>xx {axis=vec2<f32>(0.0,1.0);}
+    let span=du*axis.x+dv*axis.y;
+    let footprint=max(1.0,max(minor,major/8.0));
+    let taps=u32(clamp(ceil(major/footprint),1.0,8.0));
+    let lod=clamp(log2(footprint),0.0,f32(levels-1u));
     let a=u32(floor(lod));let b=min(a+1u,levels-1u);
-    return mix(bilinear_level(t,uv,a),bilinear_level(t,uv,b),fract(lod));
+    var sum=vec4<f32>(0.0);
+    for(var i=0u;i<taps;i=i+1u){
+        let p=uv+span*((f32(i)+0.5)/f32(taps)-0.5);
+        sum+=mix(bilinear_level(t,p,a),bilinear_level(t,p,b),fract(lod));
+    }
+    return sum/f32(taps);
 }
 @fragment
 fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {

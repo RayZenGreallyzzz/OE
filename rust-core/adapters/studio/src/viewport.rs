@@ -37,7 +37,18 @@ pub const COLORS:[Color32;3]=[Color32::from_rgb(240,80,80),Color32::from_rgb(85,
 pub struct Handle{pub axis:usize,pub start:Pos2,pub end:Pos2,pub world_len:f32}
 /// Leave a dedicated inspector region below the fixed viewport.
 pub fn viewport_height(available:f32,large:bool)->f32{
-    if large{(available-26.).max(24.)}else{(available*0.63).max(24.).min((available-70.).max(24.))}
+    if large{(available-26.).max(24.)}else{(available-90.).max(24.)}
+}
+/// Exact physical pixel dimensions, independent of the device profile.
+pub fn native_pixels(size:Vec2,pixels_per_point:f32)->(u32,u32){
+    ((size.x*pixels_per_point).round().max(1.) as u32,(size.y*pixels_per_point).round().max(1.) as u32)
+}
+pub fn preview_pixels(size:Vec2,ppp:f32,quality:Option<crate::state::Profile>)->(u32,u32){
+    let native=native_pixels(size,ppp);
+    let Some(q)=quality else{return native;};
+    let (_,height)=q.dimensions();
+    let h=height.min(native.1).max(1);
+    (((h as f64*native.0 as f64/native.1 as f64).round() as u32).max(1),h)
 }
 pub const MIN_DISTANCE:f32=0.00001;
 pub const MAX_DISTANCE:f32=1_000_000.;
@@ -127,6 +138,12 @@ pub fn angle_delta(center:Pos2,start:Pos2,now:Pos2)->f32{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn native_preview_preserves_pixel_size_and_aspect(){
+        assert_eq!(native_pixels(Vec2::new(1200.,400.),1.5),(1800,600));
+        assert_eq!(preview_pixels(Vec2::new(1200.,400.),1.5,None),(1800,600));
+        assert_eq!(preview_pixels(Vec2::new(1200.,400.),1.5,Some(crate::state::Profile::High)),(1080,360));
+        assert_eq!(native_pixels(Vec2::new(400.,800.),2.),(800,1600));
+    }
     #[test]fn viewport_keeps_room_for_inspector(){
         for h in [180.,300.,560.,1000.]{
             let normal=viewport_height(h,false);let large=viewport_height(h,true);

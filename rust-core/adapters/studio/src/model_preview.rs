@@ -3,7 +3,7 @@ use oe_import::glb::ImportedMesh;
 use oe_core::{assets::{Assets,AlphaMode,TextureId},budget::Budget,camera::Camera,math::{Mat4,Quat,Vec3},software::Frame};
 use eframe::egui::{self,Vec2,TextureHandle,TextureOptions};
 use crate::rig_player::Playback;
-const MAX_TRIANGLES:usize=1_000_000;
+const MAX_TRIANGLES:usize=usize::MAX;
 pub struct ModelPreview{normalization:Mat4,total:usize,yaw:f32,pitch:f32,zoom:f32,dirty:bool,texture:Option<TextureHandle>,notice:String,playback:Playback,pinching:bool}
 impl ModelPreview{
     pub fn new(mesh:&ImportedMesh)->Self{
@@ -16,13 +16,14 @@ impl ModelPreview{
             [(-center[0]/extent) as f32,(-center[1]/extent) as f32,(-center[2]/extent) as f32,1.]]};
         Self{normalization,total:mesh.indices().len()/3,yaw:0.45,pitch:0.25,zoom:1.,dirty:true,texture:None,notice:String::new(),playback:Playback::default(),pinching:false}
     }
-    fn frame(&self,mesh:&ImportedMesh,budget:&Budget)->Result<Frame,String>{
+    fn frame(&self,mesh:&ImportedMesh,budget:&Budget,pixels:(u32,u32))->Result<Frame,String>{
         let q=Quat::from_axis_angle(Vec3::new(0.,1.,0.),self.yaw).unwrap()
             .compose(Quat::from_axis_angle(Vec3::new(1.,0.,0.),self.pitch).unwrap());
-        let camera=Camera::perspective(q.rotate(Vec3::new(0.,0.,2.8/self.zoom)),q,0.9,16./9.,0.1,100.).unwrap();
+        let camera=Camera::perspective(q.rotate(Vec3::new(0.,0.,2.8/self.zoom)),q,0.9,pixels.0 as f32/pixels.1 as f32,0.001,100.).unwrap();
         let posed=mesh.rig().map(|r|r.sample((!r.clips().is_empty()).then_some(self.playback.clip),self.playback.time,budget)).transpose().map_err(|e|format!("Animation: {e:?}"))?;
         let vertices=posed.as_ref().map_or(mesh.vertices(),|p|p.vertices.as_slice());
-        let mut frame=Frame::new(384,216,budget).map_err(|e|format!("{e:?}"))?;
+        let mut frame=Frame::new(pixels.0,pixels.1,budget).map_err(|e|format!("{e:?}"))?;
+        frame.set_linear_filter(true);
         frame.clear([15,20,31,255]);
         if let Some(groups)=mesh.material_groups(){
             let mut textures=Assets::new(budget.clone(),groups.materials.len());
@@ -52,7 +53,7 @@ impl ModelPreview{
     }
     #[cfg(test)]
     pub fn check_preview(&self,mesh:&ImportedMesh)->bool{
-        self.total==mesh.indices().len()/3&&self.frame(mesh,&Budget::new(4*1024*1024)).is_ok_and(|f|
+        self.total==mesh.indices().len()/3&&self.frame(mesh,&Budget::new(4*1024*1024),(384,216)).is_ok_and(|f|
             f.rgba().chunks_exact(4).any(|p|p!=[15,20,31,255]))
     }
     pub fn show(&mut self,ui:&mut egui::Ui,lang:crate::locale::Language,mesh:&ImportedMesh,budget:&Budget){
@@ -70,11 +71,17 @@ impl ModelPreview{
             self.dirty|=ui.add(egui::Slider::new(&mut self.pitch,-1.57..=1.57).text(lang.text("Pitch"))).changed();
             self.dirty|=ui.add(egui::Slider::new(&mut self.zoom,0.3..=8.).logarithmic(true).text(lang.text("Zoom"))).changed();
         });
+        let width=ui.available_width().max(1.);
+        let height=(ui.ctx().screen_rect().height()*0.60).max(100.);
+        let size=Vec2::new(width,height);
+        let pixels=crate::viewport::native_pixels(size,ui.ctx().pixels_per_point());
+        if self.texture.as_ref().map(|t|t.size())!=Some([pixels.0 as usize,pixels.1 as usize]){self.dirty=true;}
+        ui.label(format!("{} × {}",pixels.0,pixels.1));
         if self.dirty{
             self.dirty=false;
-            match self.frame(mesh,budget){
+            match self.frame(mesh,budget,pixels){
                 Ok(frame)=>{
-                    let image=egui::ColorImage::from_rgba_unmultiplied([384,216],frame.rgba());
+                    let image=egui::ColorImage::from_rgba_unmultiplied([pixels.0 as usize,pixels.1 as usize],frame.rgba());
                     if let Some(t)=&mut self.texture{t.set(image,TextureOptions::LINEAR);}
                     else{self.texture=Some(ui.ctx().load_texture("oe-solid-model",image,TextureOptions::LINEAR));}
                     self.notice.clear();
@@ -82,9 +89,8 @@ impl ModelPreview{
                 Err(e)=>{self.texture=None;self.notice=e;}
             }
         }
-        let width=ui.available_width().clamp(1.,1280.);
         if let Some(t)=&self.texture{
-            let response=ui.add(egui::Image::new((t.id(),Vec2::new(width,width*9./16.))).sense(egui::Sense::drag()));
+            let response=ui.add(egui::Image::new((t.id(),size)).fit_to_exact_size(size).sense(egui::Sense::drag()));
             if let Some(touch)=ui.input(|i|i.multi_touch()){
                 if self.pinching||response.rect.contains(touch.start_pos){
                     self.pinching=true;

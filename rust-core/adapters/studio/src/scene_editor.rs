@@ -13,7 +13,8 @@ use crate::vfx;
 enum Gesture{Orbit{yaw:f32,pitch:f32,start:egui::Pos2},Axis{ id:u64,pose:Pose,handle:Handle,start:egui::Pos2,tool:Tool},Rotate{id:u64,pose:Pose,center:egui::Pos2,start:egui::Pos2}}
 
 pub const MAX_OBJECTS:usize=4096; // runtime ECS slot capacity, not import count
-const PREVIEW_TRIANGLES:usize=1_000_000;
+#[cfg(test)]
+const PREVIEW_TRIANGLES:usize=usize::MAX;
 #[derive(Debug,Clone,Default,PartialEq,Eq)]
 pub struct MaterialSpec{
     // None restores the source-dependent default.
@@ -72,7 +73,7 @@ pub struct SceneEditor{
     rigs:BTreeMap<String,std::sync::Arc<oe_core::skeletal::Rig>>,rig_players:BTreeMap<String,crate::rig_player::Playback>,
     embedded:BTreeMap<String,MaterialSpec>,next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
     draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,camera_center:Vec3,
-    tool:Tool,grid:bool,snap:bool,history:History,gesture:Option<Gesture>,pinching:bool,uniform_scale:bool,view_only:bool,viewport_quality:Option<crate::state::Profile>,
+    tool:Tool,grid:bool,snap:bool,history:History,gesture:Option<Gesture>,pinching:bool,uniform_scale:bool,view_only:bool,viewport_quality:Option<crate::state::Profile>,viewport_pixels:(u32,u32),
     vfx:vfx::Preview,
     gpu:Option<AsyncPreview>,display_camera:Option<Camera>,submitted_camera:Option<Camera>,lit:bool,pbr:bool,shadows:bool,hdr:bool,sky:bool,hdr_settings:HdrSettings,background:[u8;4],ambient:f32,light_yaw:f32,light_elevation:f32,backend_notice:String,
 }
@@ -82,7 +83,7 @@ impl SceneEditor{
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
             groups:BTreeMap::new(),next_group_material:u64::MAX-1024,rigs:BTreeMap::new(),rig_players:BTreeMap::new(),
             embedded:BTreeMap::new(),next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,camera_center:Vec3::new(0.,1.,0.),
-            tool:Tool::default(),grid:true,snap:false,history:History::default(),gesture:None,pinching:false,uniform_scale:true,view_only:false,viewport_quality:None,vfx:vfx::Preview::new(),
+            tool:Tool::default(),grid:true,snap:false,history:History::default(),gesture:None,pinching:false,uniform_scale:true,view_only:false,viewport_quality:None,viewport_pixels:(384,216),vfx:vfx::Preview::new(),
             gpu:None,display_camera:None,submitted_camera:None,lit:true,pbr:true,shadows:false,hdr:false,sky:true,hdr_settings:HdrSettings::default(),background:[15,20,31,255],ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
     }
     pub fn records(&self)->Vec<Record>{self.objects.iter().map(|o|o.record.clone()).collect()}
@@ -435,7 +436,7 @@ impl SceneEditor{
         let q=yaw.compose(pitch);
         let near=(self.camera_distance*0.0005).max(0.0000001);
         let far=(self.camera_distance*1000.).max(100.);
-        Camera::perspective(self.camera_center+q.rotate(Vec3::new(0.,0.,self.camera_distance)),q,0.9,16./9.,near,far).unwrap()
+        Camera::perspective(self.camera_center+q.rotate(Vec3::new(0.,0.,self.camera_distance)),q,0.9,self.viewport_pixels.0 as f32/self.viewport_pixels.1 as f32,near,far).unwrap()
     }
     fn pick(&self,ray:Ray)->Option<u64>{
         self.objects.iter().filter_map(|o|{
@@ -460,10 +461,9 @@ impl SceneEditor{
         let edit=if redo{self.history.redo()}else{self.history.undo()};
         if let Some(e)=edit{if self.change_pose(e.id,if redo{e.after}else{e.before}){self.selected=Some(e.id);}}
     }
-    fn viewport(&mut self,ui:&mut egui::Ui,lang:Language){
+    fn viewport(&mut self,ui:&mut egui::Ui,lang:Language,size:Vec2){
         let Some(t)=&self.texture else{return;};
-        let width=ui.available_width().clamp(1.,1920.).min(viewport::viewport_height(ui.available_height(),self.view_only)*16./9.);
-        let response=ui.add(egui::Image::new((t.id(),Vec2::new(width,width*9./16.))).sense(egui::Sense::click_and_drag()));
+        let response=ui.add(egui::Image::new((t.id(),size)).fit_to_exact_size(size).sense(egui::Sense::click_and_drag()));
         let rect=response.rect;let camera=self.display_camera.unwrap_or_else(||self.camera());
         let painter=ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         if self.grid{viewport::grid(&painter,camera,rect,self.camera_center);}
@@ -560,7 +560,7 @@ impl SceneEditor{
         self.display_camera=Some(camera);
     }
     pub(crate) fn render(&mut self,ctx:&egui::Context,profile:crate::state::Profile)->Result<(),String>{
-        let (w,h)=profile.dimensions();
+        let (w,h)=self.viewport_pixels;
         if let Some(gpu)=&mut self.gpu{
             match gpu.poll(){
                 Ok(Some(image))=>{
@@ -584,7 +584,7 @@ impl SceneEditor{
         let camera=self.camera();let q=camera.rotation;
         let vp=camera.view_projection();
         self.vfx.append(&mut self.draws,camera);
-        let limits=RenderLimits{max_draws:MAX_OBJECTS*4+vfx::MAX_PREVIEW+vfx::PALETTE,max_triangles:PREVIEW_TRIANGLES+2*(vfx::MAX_PREVIEW+vfx::PALETTE)};
+        let limits=RenderLimits{max_draws:usize::MAX,max_triangles:usize::MAX};
         let direction=Vec3::new(self.light_yaw.sin()*self.light_elevation.cos(),self.light_elevation.sin(),self.light_yaw.cos()*self.light_elevation.cos());
         if let Some(gpu)=&mut self.gpu{
             let surfaces:HashMap<MaterialId,PbrSurface>=if self.pbr&&self.lit{
@@ -600,7 +600,7 @@ impl SceneEditor{
                 self.objects.iter().filter(|o|o.record.material.emission!=0).map(|o|(MaterialId(o.record.id),o.record.material.emission)).collect()
             }else{HashMap::new()};
             let sky=self.sky.then_some(SkyView{forward:q.rotate(Vec3::new(0.,0.,-1.)),
-                right:q.rotate(Vec3::new((0.45f32).tan()*16./9.,0.,0.)),
+                right:q.rotate(Vec3::new((0.45f32).tan()*w as f32/h as f32,0.,0.)),
                 up:q.rotate(Vec3::new(0.,(0.45f32).tan(),0.))});
             let mut emission=emission;
             if self.vfx.active(){for i in 0..vfx::PALETTE{emission.insert(vfx::material(i),self.vfx.emission());}}
@@ -614,7 +614,7 @@ impl SceneEditor{
         let size=[w as usize,h as usize];
         let img={
             let mut frame=Frame::new(w,h,&self.budget).map_err(|e|format!("{e:?}"))?;
-            frame.set_linear_filter(matches!(profile,crate::state::Profile::High|crate::state::Profile::Ultra));
+            frame.set_linear_filter(true);
             frame.clear(self.background);
             frame.draw_cutout(&self.assets,&self.draws,vp,limits.max_triangles).map_err(|e|format!("Scene preview: {e:?}"))?;
             egui::ColorImage::from_rgba_unmultiplied(size,frame.rgba())
@@ -662,13 +662,12 @@ impl SceneEditor{
         use crate::state::Profile;
         ui.horizontal_wrapped(|ui|{
             ui.label(lang.text("Preview quality"));
-            for (quality,label) in [(None,"Auto"),(Some(Profile::Eco),"ECO"),(Some(Profile::Balanced),"Balanced"),(Some(Profile::High),"High"),(Some(Profile::Ultra),"Ultra")]{
+            for (quality,label) in [(None,"Native"),(Some(Profile::Eco),"ECO"),(Some(Profile::Balanced),"Balanced"),(Some(Profile::High),"High"),(Some(Profile::Ultra),"Ultra")]{
                 if ui.selectable_label(self.viewport_quality==quality,lang.text(label)).clicked(){self.viewport_quality=quality;self.dirty=true;}
             }
         });
         let profile=self.viewport_quality.unwrap_or(profile);
-        let (w,h)=profile.dimensions();
-        ui.label(format!("{} × {}",w,h));
+        ui.label(lang.text("Full source geometry and textures"));
         ui.horizontal_wrapped(|ui|{
             for (tool,label) in [(Tool::Orbit,"Orbit"),(Tool::Move,"Move"),(Tool::Rotate,"Rotate"),(Tool::Scale,"Scale")]{
                 if ui.selectable_value(&mut self.tool,tool,lang.text(label)).changed(){self.finish_gesture();}
@@ -676,12 +675,15 @@ impl SceneEditor{
             ui.checkbox(&mut self.grid,lang.text("Grid"));
             ui.checkbox(&mut self.snap,lang.text("Snap"));
         });
+        let size=Vec2::new(ui.available_width().max(1.),viewport::viewport_height(ui.available_height()-22.,self.view_only));
+        let pixels=viewport::preview_pixels(size,ui.ctx().pixels_per_point(),self.viewport_quality);
+        if pixels!=self.viewport_pixels{self.viewport_pixels=pixels;self.dirty=true;}
         if self.vfx.tick(ui.input(|i|i.time),profile,&self.budget){self.dirty=true;}
         if self.vfx.playing(){ui.ctx().request_repaint_after(profile.period());}
         if let Err(e)=self.render(ui.ctx(),profile){self.texture=None;self.notice=e;}
         // Viewport sits outside the inspector scroll area, so touch
         // gestures and mouse wheel never compete with panel scrolling.
-        self.viewport(ui,lang);
+        self.viewport(ui,lang,size);
         if !self.backend_notice.is_empty(){ui.colored_label(Color32::LIGHT_RED,&self.backend_notice);}
         if !self.notice.is_empty(){ui.colored_label(Color32::LIGHT_RED,&self.notice);}
         if self.view_only{if self.dirty{ui.ctx().request_repaint();}return;}
@@ -791,7 +793,7 @@ impl SceneEditor{
             ui.label(format!("{}: {:.1} ms",lang.text("GPU worker frame time"),gpu.last_ms()));
             ui.label(lang.text("Worker render/readback; asset uploads still synchronous. Not display FPS."));
             if gpu.pending(){ui.label(lang.text("GPU frame pending"));}
-        }else{ui.label(lang.text("CPU preview up to 1000000 triangles; original geometry unchanged."));}
+        }else{ui.label(lang.text("CPU preview: full source geometry, no triangle reduction."));}
         if !self.backend_notice.is_empty(){
             ui.colored_label(Color32::LIGHT_RED,format!("{}: {}",lang.text("CPU fallback"),self.backend_notice));
         }

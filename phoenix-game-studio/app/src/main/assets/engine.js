@@ -117,5 +117,31 @@ function actorAnimation(h,action){if(!h?.actions?.length)return null;return h.ac
 function closest(ds,yaw){return ds.reduce((b,d)=>!b||Math.abs(((d.yaw-yaw+540)%360)-180)<Math.abs(((b.yaw-yaw+540)%360)-180)?d:b,null)}
 function kind(n){n=String(n).toLowerCase();return /attack|атак|удар/.test(n)?'attack':/run|бег/.test(n)?'run':/walk|ходьб/.test(n)?'walk':/idle|ожидан|rest/.test(n)?'idle':'other'}
 function frameAt(d,t,loop=true){if(!d?.frames?.length)return null;const i=Math.floor(Math.max(0,t)/Math.max(.001,d.frameDuration||.1));return d.frames[loop?i%d.frames.length:Math.min(i,d.frames.length-1)]}
-g.PhoenixEngine={clamp,terrains,colors,objects,makeMap,validate,cell,blocked,stand,move,spawn,project,inverse,screen,world,zoomAt,paint,flood,apply,vertex,coarseHeight,heightAt,DETAIL_STEP,DETAIL_LIMIT,detailN,detailPatch,detailVertex,detailRange,detailDab,validateDetails,slope,walkable,sculpt,surface,surfaceScreen,pickSurface,BLEND_RES,blendStride,blendIndex,baseWeights,validateBlend,blendWeights,combineWeights,blendDab,blendSample,tileWeights,affectedBlendTiles,CHUNK_SIZE,MAX_WORLD,makeSparseMap,sparsify,isSparse,sparseStats,configureDisk,disposeMap,layerEntries,blendEntries,chunkLayout,chunkId,chunkBounds,chunkRect,visibleChunks,affectedHeightChunks,expandMap,packChunks,unpackChunks,joystickVector,playerSettings,animationRate,ANIM_ACTIONS,CANVAS_PRESETS,actorAnimation,closest,kind,frameAt};
+
+// HUD geometry is independent from game-world coordinates and screen density.
+const HUD_ELEMENTS={
+ pad:{name:'Джойстик',w:132,h:132,required:true},
+ attack:{name:'Атака',w:76,h:76,required:true},
+ run:{name:'Бег',w:82,h:40},
+ vitals:{name:'HP / MP',w:210,h:108,rpg:true},
+ bag:{name:'Сумка',w:76,h:42,rpg:true},
+ hp:{name:'Зелье HP',w:76,h:42,rpg:true},
+ mp:{name:'Зелье MP',w:76,h:42,rpg:true},
+ scroll:{name:'Свиток',w:76,h:42,rpg:true},
+ skill1:{name:'Навык 1',w:66,h:50,rpg:true},skill2:{name:'Навык 2',w:66,h:50,rpg:true},
+ skill3:{name:'Навык 3',w:66,h:50,rpg:true},skill4:{name:'Навык 4',w:66,h:50,rpg:true},
+ minimap:{name:'Мини-карта',w:108,h:108}
+};
+const HUD_MODES=['portrait','landscape'],HUD_REF={portrait:[360,640],landscape:[640,360]};
+const HUD_POS={
+ portrait:{pad:[8,500],attack:[276,556],run:[8,452],vitals:[8,58],bag:[8,174],hp:[96,174],mp:[184,174],scroll:[272,174],skill1:[210,438],skill2:[284,438],skill3:[210,494],skill4:[284,494],minimap:[244,58]},
+ landscape:{pad:[8,220],attack:[556,276],run:[150,306],vitals:[8,58],bag:[224,58],hp:[302,58],mp:[380,58],scroll:[458,58],skill1:[410,218],skill2:[484,218],skill3:[410,274],skill4:[484,274],minimap:[524,104]}
+};
+function hudMode(w,h){return w>h?'landscape':'portrait'}
+function hudDefault(mode,key){const d=HUD_ELEMENTS[key],[w,h]=HUD_REF[mode],[x,y]=HUD_POS[mode][key];return {x:clamp((x-6)/Math.max(1,w-12-d.w),0,1),y:clamp((y-54)/Math.max(1,h-60-d.h),0,1),scale:1,opacity:1,visible:true}}
+function hudSettings(raw){const out={};for(const mode of HUD_MODES){out[mode]={};for(const key of Object.keys(HUD_ELEMENTS)){const d=hudDefault(mode,key),v=raw?.[mode]?.[key],num=(k,a,b)=>typeof v?.[k]==='number'&&Number.isFinite(v[k])?clamp(v[k],a,b):d[k];out[mode][key]={x:num('x',0,1),y:num('y',0,1),scale:num('scale',.65,1.5),opacity:num('opacity',.25,1),visible:HUD_ELEMENTS[key].required||v?.visible!==false}}}return out}
+function hudRect(mode,key,v,w,h){if(!HUD_MODES.includes(mode)||!Object.prototype.hasOwnProperty.call(HUD_ELEMENTS,key))throw Error('Unknown HUD element');w=Math.max(1,w);h=Math.max(1,h);const d=HUD_ELEMENTS[key],[rw,rh]=HUD_REF[mode],f=Math.min(w/rw,h/rh,1.5),edge=6*f,top=54*f,bottom=6*f,aw=Math.max(0,w-edge*2),ah=Math.max(0,h-top-bottom),scale=Math.min(v.scale*f,aw/d.w,ah/d.h),width=d.w*scale,height=d.h*scale,travelX=Math.max(0,aw-width),travelY=Math.max(0,ah-height);return {x:edge+v.x*travelX,y:top+v.y*travelY,w:width,h:height,scale,edge,top,travelX,travelY}}
+function hudMove(mode,key,v,w,h,x,y){const r=hudRect(mode,key,v,w,h);return {...v,x:r.travelX?clamp((x-r.edge)/r.travelX,0,1):v.x,y:r.travelY?clamp((y-r.top)/r.travelY,0,1):v.y}}
+
+g.PhoenixEngine={HUD_ELEMENTS,HUD_MODES,HUD_REF,hudSettings,hudMode,hudRect,hudMove,clamp,terrains,colors,objects,makeMap,validate,cell,blocked,stand,move,spawn,project,inverse,screen,world,zoomAt,paint,flood,apply,vertex,coarseHeight,heightAt,DETAIL_STEP,DETAIL_LIMIT,detailN,detailPatch,detailVertex,detailRange,detailDab,validateDetails,slope,walkable,sculpt,surface,surfaceScreen,pickSurface,BLEND_RES,blendStride,blendIndex,baseWeights,validateBlend,blendWeights,combineWeights,blendDab,blendSample,tileWeights,affectedBlendTiles,CHUNK_SIZE,MAX_WORLD,makeSparseMap,sparsify,isSparse,sparseStats,configureDisk,disposeMap,layerEntries,blendEntries,chunkLayout,chunkId,chunkBounds,chunkRect,visibleChunks,affectedHeightChunks,expandMap,packChunks,unpackChunks,joystickVector,playerSettings,animationRate,ANIM_ACTIONS,CANVAS_PRESETS,actorAnimation,closest,kind,frameAt};
 })(globalThis);

@@ -1,0 +1,7 @@
+'use strict';
+require('../app/src/main/assets/engine.js');
+const assert=require('node:assert/strict'),E=PhoenixEngine;
+const cfg=E.hudSettings();assert.equal(Object.keys(cfg.portrait).length,13);assert.equal(E.hudMode(640,360),'landscape');assert.equal(E.hudMode(360,640),'portrait');
+for(const mode of E.HUD_MODES)for(const [w,h] of [[360,640],[640,360],[240,320],[320,200],[1000,2000]])for(const key of Object.keys(E.HUD_ELEMENTS)){const v=cfg[mode][key],r=E.hudRect(mode,key,v,w,h);assert(r.x>=0&&r.y>=0&&r.x+r.w<=w+1e-7&&r.y+r.h<=h+1e-7);const moved=E.hudMove(mode,key,v,w,h,1e6,-1e6);assert.equal(moved.x,1);assert.equal(moved.y,0);const rr=E.hudRect(mode,key,moved,w,h);assert(rr.x+rr.w<=w+1e-7&&rr.y>=0)}
+const n=E.hudSettings({portrait:{pad:{x:-2,y:8,scale:99,opacity:0,visible:false},minimap:{visible:false},hp:{x:Infinity,scale:'2'},unknown:{x:0}}});assert.equal(n.portrait.pad.x,0);assert.equal(n.portrait.pad.y,1);assert.equal(n.portrait.pad.scale,1.5);assert.equal(n.portrait.pad.opacity,.25);assert.equal(n.portrait.pad.visible,true);assert.equal(n.portrait.minimap.visible,false);assert.equal(n.portrait.hp.x,cfg.portrait.hp.x);assert.equal(n.portrait.hp.scale,1);assert(!('unknown' in n.portrait));assert.deepEqual(E.hudSettings(JSON.parse(JSON.stringify(n))),n);assert.deepEqual(n.landscape,cfg.landscape);
+console.log('HUD layout tests passed');

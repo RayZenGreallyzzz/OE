@@ -67,7 +67,7 @@ public class MainActivity extends Activity {
                 if ("https".equals(scheme) && "appassets.androidplatform.net".equals(uri.getHost())
                     && path!=null && path.startsWith("/assets/") && !path.contains("..")) {
                     String asset=path.substring("/assets/".length());
-                    if (!asset.equals("index.html") && !asset.equals("engine.js") && !asset.equals("studio.js") && !asset.equals("storage.js") && !asset.equals("arena.js") && !asset.equals("arena-gear.webp") && !asset.equals("branding/splash.jpg") && !asset.startsWith("vendor/"))
+                    if (!asset.equals("index.html") && !asset.equals("engine.js") && !asset.equals("studio.js") && !asset.equals("clicker-core.js") && !asset.equals("clicker-ui.js") && !asset.equals("storage.js") && !asset.equals("arena.js") && !asset.equals("arena-gear.webp") && !asset.equals("branding/splash.jpg") && !asset.startsWith("vendor/"))
                         return blocked();
                     String mime=asset.endsWith(".js")||asset.endsWith(".mjs")?"application/javascript":
                         asset.endsWith(".wasm")?"application/wasm":

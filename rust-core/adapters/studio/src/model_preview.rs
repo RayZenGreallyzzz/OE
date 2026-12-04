@@ -4,7 +4,7 @@ use oe_core::{assets::{Assets,AlphaMode,TextureId},budget::Budget,camera::Camera
 use eframe::egui::{self,Vec2,TextureHandle,TextureOptions};
 use crate::rig_player::Playback;
 const MAX_TRIANGLES:usize=usize::MAX;
-pub struct ModelPreview{normalization:Mat4,total:usize,yaw:f32,pitch:f32,zoom:f32,dirty:bool,texture:Option<TextureHandle>,notice:String,playback:Playback,pinching:bool,textures:std::cell::RefCell<Option<Assets>>}
+pub struct ModelPreview{normalization:Mat4,total:usize,yaw:f32,pitch:f32,zoom:f32,dirty:bool,texture:Option<TextureHandle>,notice:String,playback:Playback,pinching:bool,grid:bool,grid_floor:f32,display_camera:Option<Camera>,textures:std::cell::RefCell<Option<Assets>>}
 impl ModelPreview{
     pub fn new(mesh:&ImportedMesh)->Self{
         let mut lo=[f64::INFINITY;3];let mut hi=[f64::NEG_INFINITY;3];
@@ -14,12 +14,15 @@ impl ModelPreview{
         let s=(1./extent) as f32;
         let normalization=Mat4{cols:[[s,0.,0.,0.],[0.,s,0.,0.],[0.,0.,s,0.],
             [(-center[0]/extent) as f32,(-center[1]/extent) as f32,(-center[2]/extent) as f32,1.]]};
-        Self{normalization,total:mesh.indices().len()/3,yaw:0.45,pitch:0.25,zoom:1.,dirty:true,texture:None,notice:String::new(),playback:Playback::default(),pinching:false,textures:std::cell::RefCell::new(None)}
+        Self{normalization,total:mesh.indices().len()/3,yaw:0.45,pitch:-0.25,zoom:1.,dirty:true,texture:None,notice:String::new(),playback:Playback::default(),pinching:false,grid:true,grid_floor:((lo[1]-center[1])/extent) as f32,display_camera:None,textures:std::cell::RefCell::new(None)}
     }
-    fn frame(&self,mesh:&ImportedMesh,budget:&Budget,pixels:(u32,u32))->Result<Frame,String>{
+    fn camera(&self,pixels:(u32,u32))->Camera{
         let q=Quat::from_axis_angle(Vec3::new(0.,1.,0.),self.yaw).unwrap()
             .compose(Quat::from_axis_angle(Vec3::new(1.,0.,0.),self.pitch).unwrap());
-        let camera=Camera::perspective(q.rotate(Vec3::new(0.,0.,2.8/self.zoom)),q,0.9,pixels.0 as f32/pixels.1 as f32,0.001,100.).unwrap();
+        Camera::perspective(q.rotate(Vec3::new(0.,0.,2.8/self.zoom)),q,0.9,pixels.0 as f32/pixels.1 as f32,0.001,100.).unwrap()
+    }
+    fn frame(&self,mesh:&ImportedMesh,budget:&Budget,pixels:(u32,u32))->Result<Frame,String>{
+        let camera=self.camera(pixels);let q=camera.rotation;
         let posed=mesh.rig().map(|r|r.sample((!r.clips().is_empty()).then_some(self.playback.clip),self.playback.time,budget)).transpose().map_err(|e|format!("Animation: {e:?}"))?;
         let vertices=posed.as_ref().map_or(mesh.vertices(),|p|p.vertices.as_slice());
         let mut frame=Frame::new(pixels.0,pixels.1,budget).map_err(|e|format!("{e:?}"))?;
@@ -72,6 +75,7 @@ impl ModelPreview{
         if let Some(g)=mesh.material_groups(){ui.label(format!("{}: {}",lang.text("Material slots"),g.materials.len()));}
         if let Some(warning)=mesh.material_warning(){ui.colored_label(egui::Color32::YELLOW,lang.text(warning));}
         ui.horizontal_wrapped(|ui|{
+            ui.checkbox(&mut self.grid,lang.text("Grid"));
             self.dirty|=ui.add(egui::Slider::new(&mut self.yaw,-std::f32::consts::PI..=std::f32::consts::PI).text(lang.text("Yaw"))).changed();
             self.dirty|=ui.add(egui::Slider::new(&mut self.pitch,-1.57..=1.57).text(lang.text("Pitch"))).changed();
             self.dirty|=ui.add(egui::Slider::new(&mut self.zoom,0.3..=8.).logarithmic(true).text(lang.text("Zoom"))).changed();
@@ -93,13 +97,20 @@ impl ModelPreview{
                     let image=egui::ColorImage::from_rgba_unmultiplied([pixels.0 as usize,pixels.1 as usize],frame.rgba());
                     if let Some(t)=&mut self.texture{t.set(image,TextureOptions::LINEAR);}
                     else{self.texture=Some(ui.ctx().load_texture("oe-solid-model",image,TextureOptions::LINEAR));}
-                    self.notice.clear();
+                    self.display_camera=Some(self.camera(pixels));self.notice.clear();
                 },
                 Err(e)=>{self.texture=None;self.notice=e;}
             }
         }
         if let Some(t)=&self.texture{
             let response=ui.add(egui::Image::new((t.id(),size)).fit_to_exact_size(size).sense(egui::Sense::drag()));
+            if self.grid{
+                let camera=self.display_camera.unwrap_or_else(||self.camera(pixels));
+                let painter=ui.painter().with_clip_rect(response.rect.intersect(ui.clip_rect()));
+                if crate::viewport::grid(&painter,camera,response.rect,Vec3::ZERO,self.grid_floor){
+                    painter.text(response.rect.left_top()+Vec2::new(8.,8.),egui::Align2::LEFT_TOP,lang.text("View construction grid"),egui::FontId::proportional(12.),egui::Color32::LIGHT_GRAY);
+                }
+            }
             if let Some(touch)=ui.input(|i|i.multi_touch()){
                 if self.pinching||response.rect.contains(touch.start_pos){
                     self.pinching=true;

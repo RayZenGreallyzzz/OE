@@ -69,11 +69,11 @@ pub fn fit_bounds(bounds:oe_core::assets::Bounds,t:oe_core::math::Transform)->Op
     let d=(radius/0.45f32.sin()*1.25).max((center.length()*f32::EPSILON*16.).max(MIN_DISTANCE));
     Some((center,d.clamp(MIN_DISTANCE,MAX_DISTANCE)))
 }
-/// Shared orbit convention in scene and library. Drag right/down
-/// increases yaw/pitch; zoom and pan use independent controls.
+/// Direct manipulation: the visible front of the model follows the
+/// pointer. Camera yaw/pitch move in the opposite direction.
 pub fn orbit_angles(yaw:f32,pitch:f32,delta:Vec2)->(f32,f32){
-    ((yaw+delta.x*0.008+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI,
-     (pitch+delta.y*0.008).clamp(-1.4,1.4))
+    ((yaw-delta.x*0.008+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI,
+     (pitch-delta.y*0.008).clamp(-1.4,1.4))
 }
 /// World-space bottom of transformed local bounds.
 pub fn bounds_floor(bounds:oe_core::assets::Bounds,t:oe_core::math::Transform)->Option<f32>{
@@ -189,7 +189,18 @@ mod tests{
     use super::*;
     #[test]fn orbit_direction_and_zoom_are_independent(){
         let (yaw,pitch)=orbit_angles(0.,0.,Vec2::new(50.,25.));
-        assert!((yaw-0.4).abs()<1e-6);assert!((pitch-0.2).abs()<1e-6);
+        assert!((yaw+0.4).abs()<1e-6);assert!((pitch+0.2).abs()<1e-6);
+        use oe_core::math::Quat;
+        let camera=|yaw,pitch|{
+            let q=Quat::from_axis_angle(Vec3::new(0.,1.,0.),yaw).unwrap()
+                .compose(Quat::from_axis_angle(Vec3::new(1.,0.,0.),pitch).unwrap());
+            Camera::perspective(q.rotate(Vec3::new(0.,0.,4.)),q,0.9,1.6,0.01,100.).unwrap()
+        };
+        let rect=Rect::from_min_size(Pos2::ZERO,Vec2::new(800.,500.));
+        let front=Vec3::new(0.,0.,1.);
+        let before=project(camera(0.,0.),rect,front).unwrap();
+        let after=project(camera(yaw,pitch),rect,front).unwrap();
+        assert!(after.x>before.x&&after.y>before.y,"model must follow pointer");
         let (y,p)=orbit_angles(yaw,pitch,Vec2::new(-50.,-25.));
         assert!(y.abs()<1e-6&&p.abs()<1e-6);
         assert_eq!(zoom_distance(4.,2.),2.);

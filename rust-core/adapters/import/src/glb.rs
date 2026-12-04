@@ -21,12 +21,17 @@ pub enum GlbError {
     Invalid, Unsupported, Limit, Overflow, Allocation, Json(serde_json::Error),
     Budget(BudgetExceeded), Asset(AssetError),
 }
+/// Base material shared by every imported primitive in a static scene.
+pub struct ImportedMaterial{pub color:[u8;4],pub metallic:u8,pub roughness:u8,pub alpha:oe_core::assets::AlphaMode,pub image:Option<crate::ImportedImage>}
 pub struct ImportedMesh {
     vertices:Vec<Vertex>,indices:Vec<u32>,_reservation:Reservation,
+    material:Option<ImportedMaterial>,material_warning:Option<&'static str>,
 }
 impl ImportedMesh {
     pub fn vertices(&self)->&[Vertex]{&self.vertices}
     pub fn indices(&self)->&[u32]{&self.indices}
+    pub fn material(&self)->Option<&ImportedMaterial>{self.material.as_ref()}
+    pub fn material_warning(&self)->Option<&'static str>{self.material_warning}
 }
 fn add(a:usize,b:usize)->Result<usize,GlbError>{a.checked_add(b).ok_or(GlbError::Overflow)}
 fn mul(a:usize,b:usize)->Result<usize,GlbError>{a.checked_mul(b).ok_or(GlbError::Overflow)}
@@ -189,12 +194,20 @@ fn decode_primitive(root:&Value,bin:&[u8],mesh:usize,primitive:usize,limits:GlbL
         }) {return Err(GlbError::Invalid);}
         indices.push(index);
     }
-    Ok(ImportedMesh{vertices,indices,_reservation:reservation})
+    Ok(ImportedMesh{vertices,indices,_reservation:reservation,material:None,material_warning:None})
 }
 /// Flatten the selected static GLB scene into a single mesh, preserving
 /// node transforms and every triangle primitive. Materials, skinning and
 /// animation are not evaluated; the original file remains unchanged.
 pub fn decode_glb_scene_geometry(bytes:&[u8],limits:GlbLimits,budget:&Budget)->Result<ImportedMesh,GlbError>{
+    decode_scene(bytes,limits,budget,false)
+}
+/// Geometry plus a common embedded base-color material when supported.
+/// Mixed materials remain geometry-only with an explicit warning.
+pub fn decode_glb_asset(bytes:&[u8],limits:GlbLimits,budget:&Budget)->Result<ImportedMesh,GlbError>{
+    decode_scene(bytes,limits,budget,true)
+}
+fn decode_scene(bytes:&[u8],limits:GlbLimits,budget:&Budget,load_material:bool)->Result<ImportedMesh,GlbError>{
     use oe_core::math::Mat4;
     let (json,bin)=envelope(bytes,limits)?;
     let _json=budget.reserve(limits.json_allowance).map_err(GlbError::Budget)?;
@@ -229,10 +242,18 @@ pub fn decode_glb_scene_geometry(bytes:&[u8],limits:GlbLimits,budget:&Budget)->R
         for i in 0..meshes.len(){instances.push((i,Mat4::IDENTITY));}
     }
     let mut parts=Vec::new();let mut nv=0usize;let mut ni=0usize;
+    let mut shared_material:Option<Option<usize>>=None;let mut mixed=false;let mut has_uv=true;
     for (mesh,model) in instances{
         let primitives=entry(&root,"meshes",mesh)?.get("primitives").and_then(Value::as_array).ok_or(GlbError::Invalid)?;
         if add(parts.len(),primitives.len())?>MAX_PARTS{return Err(GlbError::Limit);}
         for primitive in 0..primitives.len(){
+            if load_material{
+                let p=&primitives[primitive];
+                let id=p.get("material").map(number).transpose()?;
+                if shared_material.is_some_and(|m|m!=id){mixed=true;}
+                shared_material=Some(id);
+                has_uv&=p.get("attributes").and_then(|a|a.get("TEXCOORD_0")).is_some();
+            }
             let mut remaining=limits;remaining.max_vertices=limits.max_vertices.saturating_sub(nv);
             remaining.max_indices=limits.max_indices.saturating_sub(ni);
             let part=decode_primitive(&root,bin,mesh,primitive,remaining,budget)?;
@@ -245,6 +266,7 @@ pub fn decode_glb_scene_geometry(bytes:&[u8],limits:GlbLimits,budget:&Budget)->R
     if parts.len()==1{
         let (mut p,m)=parts.pop().unwrap();
         for v in &mut p.vertices{v.position=m.transform_point(v.position).ok_or(GlbError::Invalid)?;}
+        if load_material{attach_material(&mut p,&root,bin,shared_material.flatten(),mixed,has_uv,budget);}
         return Ok(p);
     }
     let reservation=budget.reserve(add(mul(nv,std::mem::size_of::<Vertex>())?,mul(ni,4)?)?).map_err(GlbError::Budget)?;
@@ -256,7 +278,63 @@ pub fn decode_glb_scene_geometry(bytes:&[u8],limits:GlbLimits,budget:&Budget)->R
         for mut v in p.vertices{v.position=m.transform_point(v.position).ok_or(GlbError::Invalid)?;vertices.push(v);}
         for i in p.indices{indices.push(offset.checked_add(i).ok_or(GlbError::Overflow)?);}
     }
-    Ok(ImportedMesh{vertices,indices,_reservation:reservation})
+    let mut mesh=ImportedMesh{vertices,indices,_reservation:reservation,material:None,material_warning:None};
+    if load_material{attach_material(&mut mesh,&root,bin,shared_material.flatten(),mixed,has_uv,budget);}
+    Ok(mesh)
+}
+fn attach_material(mesh:&mut ImportedMesh,root:&Value,bin:&[u8],id:Option<usize>,mixed:bool,uv:bool,budget:&Budget){
+    if mixed{mesh.material_warning=Some("Multiple GLB materials: geometry only");return;}
+    match read_scene_material(root,bin,id,uv,budget){
+        Ok((material,partial))=>{
+            mesh.material=Some(material);
+            if partial{mesh.material_warning=Some("Additional GLB material channels not imported");}
+        }
+        Err(_)=>mesh.material_warning=Some("Embedded GLB material unavailable: geometry only"),
+    }
+}
+fn read_scene_material(root:&Value,bin:&[u8],id:Option<usize>,uv:bool,budget:&Budget)->Result<(ImportedMaterial,bool),GlbError>{
+    use oe_core::assets::AlphaMode;
+    let mut out=ImportedMaterial{color:[255;4],metallic:255,roughness:255,alpha:AlphaMode::Opaque,image:None};
+    let Some(id)=id else{return Ok((out,false));};
+    let m=entry(root,"materials",id)?;
+    let mut partial=m.get("extensions").is_some()||["normalTexture","occlusionTexture","emissiveTexture","emissiveFactor"].iter().any(|k|m.get(*k).is_some());
+    out.alpha=match m.get("alphaMode").and_then(Value::as_str).unwrap_or("OPAQUE"){
+        "OPAQUE"=>AlphaMode::Opaque,"MASK"=>AlphaMode::Mask,"BLEND"=>AlphaMode::Blend,_=>return Err(GlbError::Unsupported),
+    };
+    if out.alpha==AlphaMode::Mask&&m.get("alphaCutoff").and_then(Value::as_f64).is_some_and(|x|(x-0.5).abs()>1e-6){partial=true;}
+    let Some(p)=m.get("pbrMetallicRoughness")else{return Ok((out,partial));};
+    if !p.is_object(){return Err(GlbError::Invalid);}
+    fn unit(v:&Value)->Result<f64,GlbError>{v.as_f64().filter(|x|(0.0..=1.0).contains(x)).ok_or(GlbError::Invalid)}
+    if let Some(f)=p.get("baseColorFactor"){
+        let a=f.as_array().filter(|a|a.len()==4).ok_or(GlbError::Invalid)?;
+        for (i,v) in a.iter().enumerate(){
+            let x=unit(v)?;
+            let value=if i==3{x}else if x<=0.0031308{x*12.92}else{1.055*x.powf(1./2.4)-0.055};
+            out.color[i]=(value*255.).round() as u8;
+        }
+    }
+    if let Some(v)=p.get("metallicFactor"){out.metallic=(unit(v)?*255.).round() as u8;}
+    if let Some(v)=p.get("roughnessFactor"){out.roughness=(unit(v)?*255.).round() as u8;}
+    partial|=p.get("metallicRoughnessTexture").is_some()||p.get("extensions").is_some();
+    if let Some(info)=p.get("baseColorTexture"){
+        if !uv||optional(info,"texCoord",0)?!=0||info.get("extensions").is_some(){return Err(GlbError::Unsupported);}
+        let tex=entry(root,"textures",field(info,"index")?)?;
+        partial|=tex.get("sampler").is_some();
+        let img=entry(root,"images",field(tex,"source")?)?;
+        if img.get("uri").is_some(){return Err(GlbError::Unsupported);}
+        let view=entry(root,"bufferViews",field(img,"bufferView")?)?;
+        if field(view,"buffer")?!=0||view.get("byteStride").is_some(){return Err(GlbError::Unsupported);}
+        let start=optional(view,"byteOffset",0)?;let end=add(start,field(view,"byteLength")?)?;
+        let data=bin.get(start..end).ok_or(GlbError::Invalid)?;
+        let limits=crate::PngLimits{max_input_bytes:data.len(),max_dimension:16384,max_pixels:budget.available()/8,decoder_bytes:32*1024*1024};
+        let decoded=match img.get("mimeType").and_then(Value::as_str){
+            Some("image/png")=>crate::decode_png(data,limits,budget),
+            Some("image/jpeg")=>crate::raster::decode(data,image::ImageFormat::Jpeg,limits,budget),
+            _=>return Err(GlbError::Unsupported),
+        }.map_err(|_|GlbError::Unsupported)?;
+        out.image=Some(decoded);
+    }
+    Ok((out,partial))
 }
 fn node_matrix(node:&Value)->Result<oe_core::math::Mat4,GlbError>{
     use oe_core::math::{Mat4,Quat,Transform};

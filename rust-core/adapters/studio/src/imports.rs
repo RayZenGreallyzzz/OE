@@ -1,7 +1,7 @@
 //! One bounded worker at a time. Imported geometry/pixels remain resident.
 use std::{collections::VecDeque,fs,io::{Read},path::{Path,PathBuf},sync::mpsc,thread,time::Duration};
 use oe_core::budget::Budget;
-use oe_import::{ImportedImage,PngLimits,decode_png,glb::{ImportedMesh,GlbLimits,decode_glb_scene_geometry},registry::{self,Format}};
+use oe_import::{ImportedImage,PngLimits,decode_png,glb::{ImportedMesh,GlbLimits,decode_glb_asset},registry::{self,Format}};
 use eframe::egui::{self,Color32,TextureHandle,TextureOptions};
 use crate::locale::Language;
 // Test profile: no arbitrary file-count or 4 MiB input cap.
@@ -33,7 +33,7 @@ fn read_asset_store(path:&Path,budget:&Budget,library:Option<&Path>)->Result<Loa
     let asset=match format{
         Format::Png=>decode_png(&b,PngLimits{max_input_bytes:size,max_dimension:16384,max_pixels:budget.available()/8,decoder_bytes:16*1024*1024},budget)
             .map(Asset::Image).map_err(|e|format!("{e:?}")),
-        Format::Glb=>decode_glb_scene_geometry(&b,GlbLimits{max_input_bytes:size,max_json_bytes:16*1024*1024,max_vertices:budget.available()/std::mem::size_of::<oe_core::assets::Vertex>(),max_indices:budget.available()/4,json_allowance:32*1024*1024},budget)
+        Format::Glb=>decode_glb_asset(&b,GlbLimits{max_input_bytes:size,max_json_bytes:16*1024*1024,max_vertices:budget.available()/std::mem::size_of::<oe_core::assets::Vertex>(),max_indices:budget.available()/4,json_allowance:32*1024*1024},budget)
             .map(Asset::Mesh).map_err(|e|format!("{e:?}")),
         Format::Unknown=>match raster{
             Some(f)=>oe_import::raster::decode(&b,f,PngLimits{max_input_bytes:size,max_dimension:16384,max_pixels:budget.available()/8,decoder_bytes:32*1024*1024},budget).map(Asset::Image).map_err(|e|format!("{e:?}")),

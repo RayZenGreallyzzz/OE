@@ -124,6 +124,31 @@ fn main() {
         assert_eq!(pixel(&lit,100,48),pixel(&shaded,100,48));
         println!("PBR/shadow checks: metallic and roughness pixels {images:?}, {darkened} darkened receiver pixels");
     }
+    // Smooth normals must change pixels inside a planar triangle, not
+    // merely change the overall face brightness. The geometric normal is
+    // identical everywhere; only the imported vertex normals vary.
+    {
+        let baseline=budget.used();
+        let mut scene=Assets::new(budget.clone(),2);
+        let (mut vertices,indices)=quad();
+        for v in &mut vertices{
+            v.normal=if v.position.x<0.{Vec3::new(1.,0.,0.)}else{Vec3::new(0.,0.,1.)};
+        }
+        scene.add_mesh(MeshId(1),&vertices,&indices).unwrap();
+        scene.add_material(MaterialId(1),Material{color:[200,200,200,255],texture:None}).unwrap();
+        let mut draw=draws[0];draw.mesh=MeshId(1);draw.material=MaterialId(1);
+        draw.model=Transform{translation:Vec3::new(0.,0.,-2.),..Transform::default()}.matrix();
+        let view=Camera::orthographic(Vec3::ZERO,Quat::IDENTITY,2.,1.5,0.1,10.).unwrap().view_projection();
+        let snapshot=gpu.prepare_graphics(&scene,&[draw],limits).unwrap();
+        let light=DirectionalLight::new(Vec3::new(0.,0.,1.),0.25).unwrap();
+        gpu.render_to_target_lit(&snapshot,&mut target,&[draw],view,clear,limits,Some(light)).unwrap();
+        let image=gpu.read_target(&target).unwrap();
+        let left=pixel(&image,40,50)[0];let middle=pixel(&image,64,50)[0];let right=pixel(&image,88,50)[0];
+        assert!(left>=50&&middle>left+20&&right>middle+10,"smooth GPU gradient {left} {middle} {right}");
+        assert_eq!(pixel(&image,0,0),clear);
+        drop(image);drop(snapshot);drop(scene);assert_eq!(budget.used(),baseline);
+        println!("Smooth vertex normal interpolation passed: {left} -> {middle} -> {right}");
+    }
     // Opposite tangent-space normals must produce visibly different lighting.
     {
         let baseline=budget.used();

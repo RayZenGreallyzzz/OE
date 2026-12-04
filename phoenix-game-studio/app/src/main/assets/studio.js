@@ -11,6 +11,7 @@ if(window.PhoenixChunkDisk)E.configureDisk({put:(k,v)=>PhoenixChunkDisk.put(k,v)
 let map=E.makeSparseMap(),cam={x:0,y:0,zoom:1},tool='paint',value=0,undo=[],redo=[],stroke=[],playing=false,actor=null,hero=null,heroBlob=null,attackTime=0,elapsed=0,running=false,last=performance.now(),dirty=true,busy=false;
 const keys=new Set(),touches=new Map(),held=new Map();let gesture=false,reliefMode='raise',brushPoint=null,sculpted=new Map(),sculptBase=null,blendGesture=new Map(),blendHistory=new Map(),blendLast=null,detailGesture=new Map(),detailHistory=new Map(),detailLast=null;
 const status=s=>$('status').textContent=s;
+if(window.PhoenixRecovery&&!standalone){$('recoveryOpen').hidden=false;$('recoveryOpen').onclick=()=>{if(!busy&&!playing)PhoenixRecovery.open()}}
 let chunks=E.chunkLayout(map),chunkBounds=new Map(),chunkDirty=new Set(chunks.map(c=>c.id));
 function resetChunks(){chunks=E.chunkLayout(map);chunkBounds.clear();chunkDirty=new Set(chunks.map(c=>c.id));updateWorldStats()}
 function refreshChunks(){for(const c of chunks)if(chunkDirty.has(c.id)){chunkBounds.set(c.id,E.chunkBounds(map,c));chunkDirty.delete(c.id)}}

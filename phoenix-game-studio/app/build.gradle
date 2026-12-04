@@ -6,8 +6,8 @@ android {
         applicationId 'com.phoenix.studio'
         minSdk 26
         targetSdk 34
-        versionCode 29
-        versionName '0.5.24'
+        versionCode 30
+        versionName '0.5.25'
         manifestPlaceholders = [phoenixIcon: file('src/main/res/mipmap-anydpi-v26/ic_phoenix_launcher.xml').exists() ? '@mipmap/ic_phoenix_launcher' : '@drawable/ic_phoenix']
     }
     compileOptions {
@@ -15,3 +15,5 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 }
+
+dependencies { implementation 'com.squareup.okhttp3:okhttp:4.12.0' }

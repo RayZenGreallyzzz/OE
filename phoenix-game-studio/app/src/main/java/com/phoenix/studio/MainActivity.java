@@ -52,6 +52,7 @@ public class MainActivity extends Activity {
         chunkDisk.init();
         web.addJavascriptInterface(chunkDisk, "PhoenixChunkDisk");
         web.addJavascriptInterface(exporter, "PhoenixAndroid");
+        web.addJavascriptInterface(new RecoveryBridge(), "PhoenixRecovery");
         web.setWebViewClient(new WebViewClient() {
             @Override public void onPageFinished(WebView v, String url) {
                 if (HOME.equals(url)) v.postVisualStateCallback(1L, new WebView.VisualStateCallback() {
@@ -138,6 +139,9 @@ public class MainActivity extends Activity {
                 finally{file.delete();}
             }).start();
         }
+    }
+    public class RecoveryBridge {
+        @JavascriptInterface public void open(){runOnUiThread(()->startActivity(new Intent(MainActivity.this,RecoveryActivity.class)));}
     }
     public class ChunkDisk {
         private File dir;

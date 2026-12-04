@@ -205,6 +205,18 @@ impl SceneEditor{
         out.selected=None;Ok(out)
     }
     pub fn has_selection(&self)->bool{self.selected.is_some()}
+    pub fn focus_selected(&mut self){
+        if let Some(o)=self.objects.iter().find(|o|Some(o.record.id)==self.selected){
+            let t=o.record.transform();self.camera_center=t.translation;
+            if let Some(mesh)=self.meshes.get(&o.record.source).and_then(|id|self.assets.mesh(*id)){
+                let b=mesh.bounds();let center=b.min*0.5+b.max*0.5;
+                if let Some(p)=t.matrix().transform_point(center){self.camera_center=p;}
+                let span=b.max-b.min;let extent=Vec3::new(span.x*t.scale.x,span.y*t.scale.y,span.z*t.scale.z).length();
+                if extent.is_finite(){self.camera_distance=(extent*1.5).clamp(2.,30.);}
+            }
+            self.dirty=true;
+        }
+    }
     fn apply_material(&mut self,spec:MaterialSpec,image:Option<&oe_import::ImportedImage>)->Result<(),String>{
         if !spec.valid(){return Err("Invalid material".into());}
         let index=self.objects.iter().position(|o|Some(o.record.id)==self.selected).ok_or("Select an object")?;
@@ -545,7 +557,7 @@ impl SceneEditor{
             if ui.add_enabled(self.history.can_undo(),egui::Button::new(lang.text("Undo transform"))).clicked(){self.undo_transform(false);}
             if ui.add_enabled(self.history.can_redo(),egui::Button::new(lang.text("Redo transform"))).clicked(){self.undo_transform(true);}
             if ui.add_enabled(self.selected.is_some(),egui::Button::new(lang.text("Focus selected"))).clicked(){
-                if let Some(o)=self.objects.iter().find(|o|Some(o.record.id)==self.selected){self.camera_center=o.record.transform().translation;self.dirty=true;}
+                self.focus_selected();
             }
             if ui.button(lang.text("Reset camera")).clicked(){self.camera_center=Vec3::new(0.,1.,0.);self.camera_yaw=0.;self.camera_pitch=-0.25;self.camera_distance=8.;self.dirty=true;}
         });

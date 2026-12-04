@@ -1,55 +1,65 @@
-//! Lightweight orthographic wireframe preview of actual imported geometry.
-//! Sampling affects only preview; the decoded mesh is retained unchanged.
+//! Full decoded geometry, solid depth-tested preview; no sparse wire sampling.
 use oe_import::glb::ImportedMesh;
-use eframe::egui::{self,Color32,Vec2,Stroke};
-const PREVIEW_TRIANGLES:usize=3000;
-pub struct ModelPreview{triangles:Vec<[[f32;3];3]>,total:usize,yaw:f32,pitch:f32,zoom:f32}
+use oe_core::{budget::Budget,camera::Camera,math::{Mat4,Quat,Vec3},software::Frame};
+use eframe::egui::{self,Vec2,TextureHandle,TextureOptions};
+const MAX_TRIANGLES:usize=1_000_000;
+pub struct ModelPreview{normalization:Mat4,total:usize,yaw:f32,pitch:f32,zoom:f32,dirty:bool,texture:Option<TextureHandle>,notice:String}
 impl ModelPreview{
     pub fn new(mesh:&ImportedMesh)->Self{
-        let total=mesh.indices().len()/3;
-        let step=total.div_ceil(PREVIEW_TRIANGLES).max(1);
-        let mut triangles=Vec::with_capacity(total.div_ceil(step));
         let mut lo=[f64::INFINITY;3];let mut hi=[f64::NEG_INFINITY;3];
-        for tri in mesh.indices().chunks_exact(3).step_by(step){
-            let points:[ [f32;3];3 ]=std::array::from_fn(|i|{
-                let v=mesh.vertices()[tri[i] as usize].position;
-                [v.x,v.y,v.z]
-            });
-            for p in points{for i in 0..3{lo[i]=lo[i].min(f64::from(p[i]));hi[i]=hi[i].max(f64::from(p[i]));}}
-            triangles.push(points);
-        }
-        let extent=(0..3).map(|i|hi[i]-lo[i]).fold(0.0_f64,f64::max).max(1e-30);
+        for v in mesh.vertices(){for (i,p) in [v.position.x,v.position.y,v.position.z].into_iter().enumerate(){lo[i]=lo[i].min(f64::from(p));hi[i]=hi[i].max(f64::from(p));}}
+        let extent=(0..3).map(|i|hi[i]-lo[i]).fold(0.0_f64,f64::max).max(1e-20);
         let center:[f64;3]=std::array::from_fn(|i|(lo[i]+hi[i])*0.5);
-        for tri in &mut triangles{for p in tri{for i in 0..3{p[i]=((f64::from(p[i])-center[i])/extent) as f32;}}}
-        Self{triangles,total,yaw:0.45,pitch:0.25,zoom:1.}
+        let s=(1./extent) as f32;
+        let normalization=Mat4{cols:[[s,0.,0.,0.],[0.,s,0.,0.],[0.,0.,s,0.],
+            [(-center[0]/extent) as f32,(-center[1]/extent) as f32,(-center[2]/extent) as f32,1.]]};
+        Self{normalization,total:mesh.indices().len()/3,yaw:0.45,pitch:0.25,zoom:1.,dirty:true,texture:None,notice:String::new()}
+    }
+    fn frame(&self,mesh:&ImportedMesh,budget:&Budget)->Result<Frame,String>{
+        let q=Quat::from_axis_angle(Vec3::new(0.,1.,0.),self.yaw).unwrap()
+            .compose(Quat::from_axis_angle(Vec3::new(1.,0.,0.),self.pitch).unwrap());
+        let camera=Camera::perspective(q.rotate(Vec3::new(0.,0.,2.8/self.zoom)),q,0.9,16./9.,0.1,100.).unwrap();
+        let mut frame=Frame::new(384,216,budget).map_err(|e|format!("{e:?}"))?;
+        frame.clear([15,20,31,255]);
+        frame.draw_mesh_preview(mesh.vertices(),mesh.indices(),camera.view_projection()*self.normalization,
+            q.rotate(Vec3::new(0.4,0.7,1.)),[220,200,165,255],MAX_TRIANGLES)
+            .map_err(|e|format!("Solid preview: {e:?}"))?;
+        Ok(frame)
     }
     #[cfg(test)]
-    pub fn check_preview(&self)->bool{
-        !self.triangles.is_empty()&&self.triangles.len()<=PREVIEW_TRIANGLES&&
-        self.triangles.iter().flatten().all(|&p|self.project(p).iter().all(|x|x.is_finite()))
+    pub fn check_preview(&self,mesh:&ImportedMesh)->bool{
+        self.total==mesh.indices().len()/3&&self.frame(mesh,&Budget::new(4*1024*1024)).is_ok_and(|f|
+            f.rgba().chunks_exact(4).any(|p|p!=[15,20,31,255]))
     }
-    fn project(&self,p:[f32;3])->[f32;2]{
-        let (sy,cy)=self.yaw.sin_cos();let (sp,cp)=self.pitch.sin_cos();
-        let x=cy*p[0]+sy*p[2];let z=-sy*p[0]+cy*p[2];
-        [x,cp*p[1]-sp*z]
-    }
-    pub fn show(&mut self,ui:&mut egui::Ui,lang:crate::locale::Language){
-        ui.label(format!("{}: {} / {}",lang.text("Wireframe preview triangles"),self.triangles.len(),self.total));
+    pub fn show(&mut self,ui:&mut egui::Ui,lang:crate::locale::Language,mesh:&ImportedMesh,budget:&Budget){
+        ui.label(format!("{}: {}",lang.text("Solid preview triangles"),self.total));
+        ui.label(lang.text("Decoded geometry; original GLB materials and animation not imported yet."));
         ui.horizontal_wrapped(|ui|{
-            ui.add(egui::Slider::new(&mut self.yaw,-std::f32::consts::PI..=std::f32::consts::PI).text(lang.text("Yaw")));
-            ui.add(egui::Slider::new(&mut self.pitch,-1.57..=1.57).text(lang.text("Pitch")));
-            ui.add(egui::Slider::new(&mut self.zoom,0.3..=2.).text(lang.text("Zoom")));
+            self.dirty|=ui.add(egui::Slider::new(&mut self.yaw,-std::f32::consts::PI..=std::f32::consts::PI).text(lang.text("Yaw"))).changed();
+            self.dirty|=ui.add(egui::Slider::new(&mut self.pitch,-1.57..=1.57).text(lang.text("Pitch"))).changed();
+            self.dirty|=ui.add(egui::Slider::new(&mut self.zoom,0.3..=2.).text(lang.text("Zoom"))).changed();
         });
-        let width=ui.available_width().clamp(1.,600.);
-        let (r,response)=ui.allocate_exact_size(Vec2::new(width,240.),egui::Sense::drag());
-        if response.dragged(){let d=ui.input(|i|i.pointer.delta());self.yaw=(self.yaw+d.x*0.01+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;self.pitch=(self.pitch+d.y*0.01).clamp(-1.57,1.57);}
-        let painter=ui.painter().with_clip_rect(r);
-        painter.rect_filled(r,2.,Color32::from_rgb(15,20,31));
-        let scale=r.width().min(r.height())*0.75*self.zoom;
-        let stroke=Stroke::new(0.7,Color32::from_rgb(240,150,65));
-        for tri in &self.triangles{
-            let points=tri.map(|p|{let [x,y]=self.project(p);r.center()+Vec2::new(x*scale,-y*scale)});
-            for (a,b) in [(0,1),(1,2),(2,0)]{painter.line_segment([points[a],points[b]],stroke);}
+        if self.dirty{
+            self.dirty=false;
+            match self.frame(mesh,budget){
+                Ok(frame)=>{
+                    let image=egui::ColorImage::from_rgba_unmultiplied([384,216],frame.rgba());
+                    if let Some(t)=&mut self.texture{t.set(image,TextureOptions::LINEAR);}
+                    else{self.texture=Some(ui.ctx().load_texture("oe-solid-model",image,TextureOptions::LINEAR));}
+                    self.notice.clear();
+                },
+                Err(e)=>{self.texture=None;self.notice=e;}
+            }
         }
+        let width=ui.available_width().clamp(1.,640.);
+        if let Some(t)=&self.texture{
+            let response=ui.add(egui::Image::new((t.id(),Vec2::new(width,width*9./16.))).sense(egui::Sense::drag()));
+            if response.dragged(){
+                let d=ui.input(|i|i.pointer.delta());
+                self.yaw=(self.yaw+d.x*0.01+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;
+                self.pitch=(self.pitch+d.y*0.01).clamp(-1.57,1.57);self.dirty=true;ui.ctx().request_repaint();
+            }
+        }
+        if !self.notice.is_empty(){ui.colored_label(egui::Color32::LIGHT_RED,&self.notice);}
     }
 }

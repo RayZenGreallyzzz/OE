@@ -519,6 +519,15 @@ impl Studio{
             });
         });
     }
+    fn place_selected_resource(&mut self,ctx:&egui::Context){
+        let result=if let Some((source,image))=self.imports.selected_image(){self.editor.add_image(source,image)}
+            else if let Some((source,mesh))=self.imports.selected_mesh(){self.editor.add(source,Some(mesh))}
+            else{Err("Select a saved asset".into())};
+        match result{
+            Ok(())=>{self.editor.focus_selected();self.project_notice=None;self.editable=true;self.state.pause();self.state.workspace=Workspace::Game;self.mobile_page=MobilePage::Scene;ctx.request_repaint();}
+            Err(e)=>{self.project_notice=Some((false,e));}
+        }
+    }
     fn center(&mut self,ctx:&egui::Context){
         let lang=self.language;
         egui::CentralPanel::default().frame(theme::frame()).show(ctx,|ui|{
@@ -583,19 +592,13 @@ impl Studio{
                             }
                         }
                         if ui.add_enabled(png||glb,egui::Button::new(lang.text(if png{"Add PNG sprite to scene"}else{"Add selected model to scene"}))).clicked(){
-                            let result=if let Some((source,image))=self.imports.selected_image(){self.editor.add_image(source,image)}
-                                else if let Some((source,mesh))=self.imports.selected_mesh(){self.editor.add(source,Some(mesh))}
-                                else{Err("Select a saved asset".into())};
-                            match result{
-                                Ok(())=>{self.project_notice=None;self.editable=true;self.state.pause();self.state.workspace=Workspace::Game;self.mobile_page=MobilePage::Scene;ctx.request_repaint();}
-                                Err(e)=>{self.project_notice=Some((false,e));}
-                            }
+                            self.place_selected_resource(ctx);
                         }
                     });
                     if let Some(name)=self.imports.selected_name(){ui.label(format!("{}: {name}",lang.text("Selected resource")));}
                     else{ui.label(lang.text("Select an imported PNG or GLB below."));}
                     if let Some((false,msg))=&self.project_notice{ui.colored_label(RED,msg);}
-                    self.imports.show(ui,lang);
+                    if self.imports.show(ui,lang){self.place_selected_resource(ctx);}
                 });
             }else if self.state.workspace==Workspace::Materials{
                 egui::ScrollArea::vertical().id_source("material_workspace").show(ui,|ui|{
@@ -658,6 +661,7 @@ impl eframe::App for Studio{
             if !dropped.is_empty(){self.imports.enqueue(dropped);}
         }
         self.imports.poll(ctx,assets_visible);
+        if self.imports.take_placement(){self.place_selected_resource(ctx);}
         let screen=ctx.screen_rect();
         let layout=layout_for(screen.width(),screen.height());
         let compact=layout==Layout::Compact;

@@ -67,6 +67,27 @@ impl Frame{
         }
         Ok(())
     }
+    /// Solid, depth-tested reference preview of validated imported geometry.
+    /// Does not copy or decimate the mesh. Lighting is face-normal based.
+    pub fn draw_mesh_preview(&mut self,vertices:&[crate::assets::Vertex],indices:&[u32],
+        m:Mat4,light:crate::math::Vec3,color:[u8;4],max_triangles:usize)->Result<(),RasterError>{
+        if indices.len()%3!=0||indices.len()/3>max_triangles{return Err(RasterError::TriangleLimit);}
+        if indices.iter().any(|&i|i as usize>=vertices.len()){return Err(RasterError::MissingAsset);}
+        let light=light.normalized().ok_or(RasterError::Dimensions)?;
+        for tri in indices.chunks_exact(3){
+            let a=vertices[tri[0] as usize];let b=vertices[tri[1] as usize];let c=vertices[tri[2] as usize];
+            let Some(n)=(b.position-a.position).cross(c.position-a.position).normalized()else{continue;};
+            let gain=0.25+0.75*n.dot(light).abs().clamp(0.,1.);
+            let mut shade=color;for v in &mut shade[..3]{*v=(f32::from(*v)*gain).round() as u8;}
+            let input=[a,b,c].map(|v|Clip{p:m.transform([v.position.x,v.position.y,v.position.z,1.]),uv:v.uv});
+            let (polygon,count)=clip_triangle(input);
+            for i in 1..count.saturating_sub(1){
+                let (Some(a),Some(b),Some(c))=(self.screen(polygon[0]),self.screen(polygon[i]),self.screen(polygon[i+1]))else{continue;};
+                self.raster(a,b,c,shade,None,false,AlphaMode::Opaque);
+            }
+        }
+        Ok(())
+    }
     fn screen(&self,v:Clip)->Option<Screen>{
         if v.p[3]<=0.{return None;}
         let inv_w=1./v.p[3];

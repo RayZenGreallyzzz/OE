@@ -44,30 +44,33 @@ fn read_asset_store(path:&Path,budget:&Budget,library:Option<&Path>)->Result<Loa
     Ok(Loaded{asset,saved})
 }
 pub struct Imports{
-    budget:Budget,queue:VecDeque<(PathBuf,bool)>,worker:Option<(String,bool,mpsc::Receiver<Result<Loaded,String>>)>,
+    budget:Budget,queue:VecDeque<(PathBuf,bool,bool)>,worker:Option<(String,bool,bool,mpsc::Receiver<Result<Loaded,String>>)>,place_ready:bool,
     entries:Vec<Entry>,selected:Option<usize>,texture:Option<TextureHandle>,model:Option<crate::model_preview::ModelPreview>,
     input:String,notice:String,owned_batch:Option<PathBuf>,inbox:Option<PathBuf>,
     library:Option<PathBuf>,library_files:Vec<PathBuf>,library_dirty:bool,page:usize,
 }
 impl Imports{
-    pub fn new(inbox:Option<PathBuf>)->Self{let library=inbox.as_ref().and_then(|p|p.parent()).map(|p|p.join("library"));Self{budget:Budget::new(MEMORY),queue:VecDeque::new(),worker:None,entries:Vec::new(),selected:None,texture:None,model:None,input:String::new(),notice:String::new(),owned_batch:None,inbox,library,library_files:Vec::new(),library_dirty:true,page:0}}
+    pub fn new(inbox:Option<PathBuf>)->Self{let library=inbox.as_ref().and_then(|p|p.parent()).map(|p|p.join("library"));Self{budget:Budget::new(MEMORY),queue:VecDeque::new(),worker:None,place_ready:false,entries:Vec::new(),selected:None,texture:None,model:None,input:String::new(),notice:String::new(),owned_batch:None,inbox,library,library_files:Vec::new(),library_dirty:true,page:0}}
     pub fn enqueue(&mut self,paths:impl IntoIterator<Item=PathBuf>){
         for p in paths{
             if self.queue.try_reserve(1).is_err(){self.notice="Queue allocation failed".into();break;}
-            self.queue.push_back((p,true));
+            self.queue.push_back((p,true,false));
         }
     }
     fn idle(&self)->bool{self.worker.is_none()&&self.queue.is_empty()}
     pub fn poll(&mut self,ctx:&egui::Context,visible:bool){
-        if let Some((name,persist,rx))=&self.worker{
+        if let Some((name,persist,place,rx))=&self.worker{
             let done=match rx.try_recv(){Ok(r)=>Some(r),Err(mpsc::TryRecvError::Empty)=>None,
                 Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Import worker stopped".into()))};
             if let Some(result)=done{
                 self.library_dirty=true;
                 let (result,saved)=match result{Ok(v)=>(Ok(v.asset),v.saved),Err(e)=>(Err(e),None)};
-                let auto_select=visible&&result.is_ok()&&(!*persist||self.selected.is_none());
+                let auto_place=*place&&result.is_ok();
+                let auto_select=auto_place||(visible&&result.is_ok()&&(!*persist||self.selected.is_none()));
+                if *place&&!auto_place{self.notice=result.as_ref().err().cloned().unwrap_or_default();}
                 self.entries.push(Entry{name:name.clone(),result,saved});self.worker=None;
                 if auto_select{self.select(self.entries.len()-1,ctx);}
+                if auto_place{self.place_ready=true;}
             }
         }
         if self.idle(){
@@ -92,7 +95,7 @@ impl Imports{
             }
         }
         if self.worker.is_none(){
-            if let Some((path,persist))=self.queue.pop_front(){
+            if let Some((path,persist,place))=self.queue.pop_front(){
                 let name=path.file_name().unwrap_or_default().to_string_lossy().chars().take(200).collect::<String>();
                 let budget=self.budget.clone();let (tx,rx)=mpsc::sync_channel(1);
                 let library=if persist{self.library.clone()}else{None};
@@ -102,7 +105,7 @@ impl Imports{
                         loaded
                     });let _=tx.send(result);
                 }){
-                    Ok(_)=>self.worker=Some((name,persist,rx)),
+                    Ok(_)=>self.worker=Some((name,persist,place,rx)),
                     Err(e)=>self.entries.push(Entry{name,result:Err(e.to_string()),saved:None}),
                 }
             }
@@ -148,7 +151,9 @@ impl Imports{
             self.texture=Some(ctx.load_texture("imported-image",egui::ColorImage::from_rgba_unmultiplied([tw,th],&rgba),TextureOptions::LINEAR));
         }
     }
-    pub fn show(&mut self,ui:&mut egui::Ui,lang:Language){
+    pub fn take_placement(&mut self)->bool{std::mem::take(&mut self.place_ready)}
+    pub fn show(&mut self,ui:&mut egui::Ui,lang:Language)->bool{
+        let mut add=false;
         ui.heading(lang.text("Batch import"));
         ui.label(lang.text("PNG and restricted GLB (first mesh primitive only)"));
         #[cfg(target_os="android")]
@@ -171,7 +176,7 @@ impl Imports{
         });
         let ok=self.entries.iter().filter(|e|e.result.is_ok()).count();
         ui.label(format!("{} {} | {} {} | {} {}",lang.text("Imported"),ok,lang.text("Failed"),self.entries.len()-ok,lang.text("Queued"),self.queue.len()));
-        if let Some((name,_,_))=&self.worker{ui.label(format!("{}: {name}",lang.text("Importing")));ui.spinner();}
+        if let Some((name,_,_,_))=&self.worker{ui.label(format!("{}: {name}",lang.text("Importing")));ui.spinner();}
         ui.label(format!("{} {:.2}/{:.0} MiB",lang.text("Logical RAM"),self.budget.used() as f64/1048576.,self.budget.limit() as f64/1048576.));
         if !self.notice.is_empty(){ui.label(&self.notice);}
         let mut selected=None;
@@ -181,11 +186,14 @@ impl Imports{
             if ui.selectable_label(self.selected==Some(i),format!("{} {} · {}",if e.result.is_ok(){"✓"}else{"×"},e.name,details)).clicked(){selected=Some(i);}
         }
         if let Some(i)=selected{self.select(i,ui.ctx());}
+        if ui.add_enabled(self.selected_mesh().is_some()||self.selected_image().is_some(),egui::Button::new(lang.text("Add resource to scene"))).clicked(){add=true;}
         if let Some(t)=&self.texture{
             let s=t.size_vec2();let factor=(ui.available_width().min(320.)/s.x).min(260./s.y).min(1.);
             ui.add(egui::Image::new((t.id(),s*factor)));
         }
-        if let Some(model)=&mut self.model{model.show(ui,lang);}
+        if let (Some(model),Some(index))=(&mut self.model,self.selected){
+            if let Ok(Asset::Mesh(mesh))=&self.entries[index].result{model.show(ui,lang,mesh,&self.budget);}
+        }
         ui.separator();
         ui.heading(lang.text("Saved asset library"));
         ui.label(lang.text("Original files persist between launches. Open only needed assets."));
@@ -200,13 +208,17 @@ impl Imports{
         self.page=self.page.min(count.saturating_sub(1)/64);
         let mut open=None;
         for p in self.library_files.iter().skip(self.page*64).take(64){
-            if ui.button(p.file_name().unwrap_or_default().to_string_lossy().into_owned()).clicked(){open=Some(p.clone());}
+            ui.horizontal_wrapped(|ui|{
+                if ui.button(p.file_name().unwrap_or_default().to_string_lossy().into_owned()).clicked(){open=Some((p.clone(),false));}
+                if ui.add_enabled(self.idle(),egui::Button::new(lang.text("Add to scene"))).clicked(){open=Some((p.clone(),true));}
+            });
         }
-        if let Some(p)=open{
-            if self.queue.try_reserve(1).is_ok(){self.queue.push_back((p,false));}
+        if let Some((p,place))=open{
+            if self.queue.try_reserve(1).is_ok(){self.queue.push_back((p,false,place));ui.ctx().request_repaint();}
             else{self.notice="Queue allocation failed".into();}
         }
         ui.colored_label(Color32::GRAY,lang.text("Select a PNG or GLB above, then add it to the scene."));
+        add
     }
 }
 #[cfg(test)]
@@ -233,7 +245,7 @@ mod tests{
         for _ in 0..500{q.poll(&ctx,false);if q.idle(){break;}thread::sleep(Duration::from_millis(10));}
         assert!(q.idle());assert_eq!(q.entries.len(),4);assert!(q.entries[0].result.is_ok());assert!(q.entries[1].result.is_err());
         assert!(matches!(&q.entries[2].result,Ok(Asset::Mesh(m)) if m.indices()==[0,1,2]));
-        if let Ok(Asset::Mesh(mesh))=&q.entries[2].result{assert!(crate::model_preview::ModelPreview::new(mesh).check_preview());}assert!(q.entries[3].result.is_ok());
+        if let Ok(Asset::Mesh(mesh))=&q.entries[2].result{assert!(crate::model_preview::ModelPreview::new(mesh).check_preview(mesh));}assert!(q.entries[3].result.is_ok());
         assert_eq!(q.budget.used(),8+3*std::mem::size_of::<oe_core::assets::Vertex>()+12);q.entries.clear();assert_eq!(q.budget.used(),0);fs::remove_dir_all(root).unwrap();
     }
     #[test]fn imported_mesh_scene_roundtrip_and_shared_geometry(){

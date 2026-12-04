@@ -32,6 +32,7 @@ pub mod picking;
 pub mod actions;
 pub mod task_runtime;
 pub mod animation;
+pub mod particles;
 
 use std::{
     any::{type_name, Any, TypeId},

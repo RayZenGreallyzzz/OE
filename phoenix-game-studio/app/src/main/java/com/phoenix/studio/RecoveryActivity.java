@@ -27,7 +27,7 @@ import org.json.*;
 /** Native, explicit public-file recovery. Never executes remote code. */
 public final class RecoveryActivity extends Activity {
     private static final long GIB=1024L*1024*1024,SCAN=8L*1024*1024,MAX_REPORT=32L*1024*1024;
-    private static final int BUF=256*1024,SAVE_ZIP=701,IMPORT_FILE=702,IMPORT_TREE=703,MAX_FILES=10000;
+    private static final int BUF=256*1024,SAVE_ZIP=701,IMPORT_FILE=702,IMPORT_TREE=703,EXPORT_ONE=704,MAX_FILES=10000;
     private static final AtomicBoolean ACTIVE=new AtomicBoolean();
     private final AtomicBoolean stop=new AtomicBoolean();
     private final Set<Call> calls=ConcurrentHashMap.newKeySet();
@@ -36,6 +36,7 @@ public final class RecoveryActivity extends Activity {
     private final Set<String> checked=new LinkedHashSet<>();
     private int workers=2;
     private boolean busy=false,editableZip=false;
+    private String exportOneId;
     private File root;
     private final LinkedHashMap<String,JSONObject> rows=new LinkedHashMap<>();
     private final List<String> shown=new ArrayList<>();
@@ -256,12 +257,13 @@ public final class RecoveryActivity extends Activity {
     }
     private void sourceMenu(){
         if(root==null||busy)return;
-        String[] labels={"Wayback: найти снимок по URL","Импорт ZIP / APK / HAR / MHTML / WARC / файла","Извлечь Base64 / Source Maps из выбранных","Импорт папки с ресурсами / выгрузки кеша"};
+        String[] labels={"Wayback: найти снимок по URL","Импорт ZIP / APK / HAR / MHTML / WARC / файла","Извлечь Base64 / Source Maps из выбранных","Импорт папки с ресурсами / выгрузки кеша","Сохранить один выбранный ресурс"};
         new AlertDialog.Builder(this).setTitle("Источники восстановления").setItems(labels,(d,i)->{
             if(i==0)waybackDialog();else if(i==1){
                 if(!readBudget())return;
                 new AlertDialog.Builder(this).setTitle("Локальная копия своей игры").setMessage("Импортируйте только свои или разрешённые ресурсы. HAR должен быть обезличен и содержать тела публичных ответов. ZIP/APK временно копируется на диск: нужно свободное место для копии и извлечённых файлов. Секреты внутри произвольных файлов не могут быть автоматически исключены полностью.")
                     .setNegativeButton("Отмена",null).setPositiveButton("Выбрать файл",(a,b)->{Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("*/*");startActivityForResult(intent,IMPORT_FILE);}).show();
+            }else if(i==4){chooseOne();
             }else if(i==3){
                 if(!readBudget())return;
                 new AlertDialog.Builder(this).setTitle("Папка своей игры").setMessage("Выберите сохранённую папку или вручную выгруженный кеш. Читаются только поддерживаемые клиентские файлы; секреты внутри произвольного файла требуют ручной проверки.").setNegativeButton("Отмена",null).setPositiveButton("Выбрать",(a,b)->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),IMPORT_TREE)).show();
@@ -472,6 +474,23 @@ public final class RecoveryActivity extends Activity {
             ScrollView sc=new ScrollView(this);sc.addView(panel);new AlertDialog.Builder(this).setTitle("Локальный предпросмотр").setView(sc).setPositiveButton("OK",null).show();
         }catch(Exception ex){message("Предпросмотр: "+ex.getMessage());}
     }
+    private void chooseOne(){
+        List<String> ids=selection();if(ids.size()!=1){message("Выберите один скачанный файл");return;}
+        String u=ids.get(0);JSONObject r=rows.get(u);if(r==null||!RecoverySources.saved(r.optString("status"))){message("Файл ещё не скачан");return;}
+        exportOneId=u;String name=RecoverySources.safeLeaf(r.optString("name",URI.create(u).getPath()));if(name.equals("resource.bin")&&r.optString("mime").contains("json"))name="map.json";
+        Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/octet-stream");i.putExtra(Intent.EXTRA_TITLE,name);startActivityForResult(i,EXPORT_ONE);
+    }
+    private void exportOne(Uri target,String u)throws Exception{
+        boolean ok=false;
+        try{
+            JSONObject r=rows.get(u);if(r==null||!RecoverySources.saved(r.optString("status")))throw new IOException("Ресурс недоступен");
+            File f=local(RecoveryPolicy.path(u));if(!f.isFile()||f.length()!=r.optLong("size")||!digest(f).equals(r.optString("sha256")))throw new IOException("Ресурс изменён или отсутствует");
+            try(InputStream in=new FileInputStream(f);OutputStream out=getContentResolver().openOutputStream(target,"w")){
+                if(out==null)throw new IOException("Нет доступа к файлу");byte[] b=new byte[BUF];int n;while((n=in.read(b))!=-1){checkStop();out.write(b,0,n);}out.flush();checkStop();
+            }
+            ok=true;post("Ресурс сохранён");
+        }finally{if(!ok){try{DocumentsContract.deleteDocument(getContentResolver(),target);}catch(Exception ignored){post("Удалите незавершённый файл вручную");}}}
+    }
     private void chooseZip(){
         if(root==null||busy)return;boolean any=false;for(JSONObject r:rows.values())if(RecoverySources.saved(r.optString("status")))any=true;
         if(!any){message("Сначала скачайте файлы");return;}
@@ -481,6 +500,7 @@ public final class RecoveryActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==EXPORT_ONE){String u=exportOneId;exportOneId=null;if(result==RESULT_OK&&data!=null&&data.getData()!=null&&u!=null){Uri target=data.getData();start(()->exportOne(target,u));}return;}
         if(request==IMPORT_TREE&&result==RESULT_OK&&data!=null&&data.getData()!=null){Uri target=data.getData();start(()->importTree(target));return;}
         if(request==IMPORT_FILE&&result==RESULT_OK&&data!=null&&data.getData()!=null){Uri target=data.getData();start(()->importFile(target));return;}
         if(request==SAVE_ZIP&&result==RESULT_OK&&data!=null&&data.getData()!=null){Uri target=data.getData();start(()->export(target));}

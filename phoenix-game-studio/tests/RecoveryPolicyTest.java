@@ -34,6 +34,21 @@ public class RecoveryPolicyTest {
         check(RecoveryPolicy.matches(7,"https://example.com/a","", "missing"));
         check(!RecoveryPolicy.matches(7,"https://example.com/a","", "original"));
         check(RecoveryPolicy.matches(8,"https://example.com/a","", "original"));
+        check(RecoverySources.entry("assets/hero.glb",true));
+        check(!RecoverySources.entry("classes.dex",true));
+        check(!RecoverySources.entry("assets/../hero.png",true));
+        check(!RecoverySources.entry(".env",false));
+        check(!RecoverySources.entry("assets/private/key.json",false));
+        check(!RecoverySources.entry("assets/game.p12",false));
+        String capture=RecoverySources.snapshot("20200102030405","https://example.com/game/index.html");
+        check(RecoveryPolicy.url(capture,null).equals(capture));
+        check(RecoverySources.original(capture).equals("https://example.com/game/index.html"));
+        check(RecoverySources.archiveLinks("<img src='hero.png'>",capture).contains("https://web.archive.org/web/20200102030405id_/https://example.com/game/hero.png"));
+        check(RecoverySources.key("a.png","one","zip").equals(RecoverySources.key("a.png","one","zip")));
+        check(!RecoverySources.key("a.png","one","zip").equals(RecoverySources.key("a.png","two","zip")));
+        check(RecoverySources.dataExtension("image/png").equals("png"));
+        check(RecoverySources.dataExtension("text/html")==null);
+        check(RecoverySources.saved("derived")&&!RecoverySources.saved("missing"));
         System.out.println("Recovery policy: "+n+" checks passed");
     }
 }

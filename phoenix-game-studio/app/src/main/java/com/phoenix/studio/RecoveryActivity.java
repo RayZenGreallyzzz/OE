@@ -27,7 +27,7 @@ import org.json.*;
 /** Native, explicit public-file recovery. Never executes remote code. */
 public final class RecoveryActivity extends Activity {
     private static final long GIB=1024L*1024*1024,SCAN=8L*1024*1024,MAX_REPORT=32L*1024*1024;
-    private static final int BUF=256*1024,SAVE_ZIP=701,MAX_FILES=10000;
+    private static final int BUF=256*1024,SAVE_ZIP=701,IMPORT_FILE=702,MAX_FILES=10000;
     private static final AtomicBoolean ACTIVE=new AtomicBoolean();
     private final AtomicBoolean stop=new AtomicBoolean();
     private final Set<Call> calls=ConcurrentHashMap.newKeySet();
@@ -40,7 +40,7 @@ public final class RecoveryActivity extends Activity {
     private final LinkedHashMap<String,JSONObject> rows=new LinkedHashMap<>();
     private final List<String> shown=new ArrayList<>();
     private EditText project,url,budget,workerCount,search;private Spinner filter;private ListView list;private TextView status;
-    private Button open,add,download,pause,zip,all,clear;
+    private Button open,add,download,pause,zip,all,clear,sources;
     private long used,limit;
     private final OkHttpClient client=new OkHttpClient.Builder()
         .proxy(Proxy.NO_PROXY).cookieJar(CookieJar.NO_COOKIES)
@@ -55,14 +55,14 @@ public final class RecoveryActivity extends Activity {
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
         LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);l.setPadding(dp(10),dp(8),dp(10),dp(8));
-        TextView title=new TextView(this);title.setText("Phoenix Recovery 0.3 · публичные файлы");title.setTextSize(19);l.addView(title);
+        TextView title=new TextView(this);title.setText("Phoenix Recovery 0.4 · восстановление");title.setTextSize(19);l.addView(title);
         project=edit("Имя проекта (латиница)",getPreferences(0).getString("project","game"));
         open=button("Открыть",this::openProject);row(l,project,open);
         url=edit("https://адрес-игры","");url.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);l.addView(url);
         add=button("＋ URL",this::addUrl);
         budget=edit("Лимит ГиБ (0 = без лимита)","10");budget.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);workerCount=edit("Потоки 1–8","2");workerCount.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);row(l,add,budget,workerCount);
         download=button("Скачать выбранные",this::confirmDownload);pause=button("Пауза",this::cancel);row(l,download,pause);
-        all=button("Выбрать все",()->selectAll(true));clear=button("Снять выбор",()->selectAll(false));zip=button("ZIP",this::chooseZip);row(l,all,clear,zip);
+        all=button("Выбрать все",()->selectAll(true));clear=button("Снять выбор",()->selectAll(false));zip=button("ZIP",this::chooseZip);row(l,all,clear,zip);sources=button("Источники / извлечение",this::sourceMenu);l.addView(sources);
         status=new TextView(this);status.setText("Откройте проект, добавьте адрес своей игры.");status.setTextSize(14);l.addView(status);
         filter=new Spinner(this);filter.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Все типы","Изображения","Код","Карты / JSON","Модели","Звук / видео","Прочее","Ошибки","Скачанные"}));search=edit("Поиск по URL","");row(l,filter,search);
         list=new ListView(this);list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);l.addView(list,new LinearLayout.LayoutParams(-1,0,1));
@@ -75,15 +75,15 @@ public final class RecoveryActivity extends Activity {
     }
     private void message(String s){if(!isDestroyed())status.setText(s);}
     private void post(String s){runOnUiThread(()->message(s));}
-    private void setBusy(boolean value){busy=value;for(View v:new View[]{project,open,url,add,budget,workerCount,download,zip,all,clear,list,filter,search})v.setEnabled(!value);pause.setEnabled(value);}
+    private void setBusy(boolean value){busy=value;for(View v:new View[]{project,open,url,add,budget,workerCount,download,zip,all,clear,list,filter,search,sources})v.setEnabled(!value);pause.setEnabled(value);}
     private void selectAll(boolean yes){for(int i=0;i<shown.size();i++){list.setItemChecked(i,yes);if(yes)checked.add(shown.get(i));else checked.remove(shown.get(i));}message("Выбрано всего: "+checked.size());}
     private void refresh(){
         shown.clear();List<String> labels=new ArrayList<>();
         for(Map.Entry<String,JSONObject> e:rows.entrySet()){
             JSONObject r=e.getValue();String u=e.getKey(),q=search.getText().toString().trim().toLowerCase(Locale.ROOT);int type=filter.getSelectedItemPosition();
-            if(!u.toLowerCase(Locale.ROOT).contains(q)||!RecoveryPolicy.matches(type,u,r.optString("mime"),r.optString("status")))continue;
+            if(!(u+" "+r.optString("name")+" "+r.optString("origin")).toLowerCase(Locale.ROOT).contains(q)||!(type==8?RecoverySources.saved(r.optString("status")):RecoveryPolicy.matches(type,u,r.optString("mime"),r.optString("status"))))continue;
             shown.add(u);
-            labels.add(r.optString("status","pending")+" · "+r.optLong("size",0)/1024+" КиБ\n"+e.getKey()+(r.has("error")?"\n"+r.optString("error"):""));
+            labels.add(r.optString("status","pending")+" · "+r.optString("source","web")+" · "+r.optLong("size",0)/1024+" КиБ\n"+r.optString("name",e.getKey())+(r.has("error")?"\n"+r.optString("error"):""));
         }
         list.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_list_item_multiple_choice,labels));list.clearChoices();for(int i=0;i<shown.size();i++)if(checked.contains(shown.get(i)))list.setItemChecked(i,true);
     }
@@ -131,7 +131,7 @@ public final class RecoveryActivity extends Activity {
     }}
     private List<String> selection(){return new ArrayList<>(checked); }
     private void confirmDownload(){
-        if(root==null||busy)return;List<String> selected=selection();if(selected.isEmpty()){message("Выберите хотя бы один файл");return;}
+        if(root==null||busy)return;List<String> selected=selection();selected.removeIf(RecoverySources::local);if(selected.isEmpty()){message("Выберите хотя бы один файл");return;}
         try{double n=Double.parseDouble(budget.getText().toString());if(!Double.isFinite(n)||n<0||n>100000)throw new Exception();limit=(long)(n*GIB);workers=Integer.parseInt(workerCount.getText().toString());if(workers<1||workers>8)throw new Exception();}catch(Exception ex){message("Проверьте лимит ГиБ и число потоков (1–8)");return;}
         Set<String> hosts=new TreeSet<>();for(String s:selected)hosts.add(RecoveryPolicy.host(s));
         String names=String.join("\n",hosts);if(names.length()>3000){message("Слишком много разных доменов; скачивайте группами");return;}
@@ -172,7 +172,7 @@ public final class RecoveryActivity extends Activity {
                 String u=urls.get(index);JSONObject r;
                 synchronized(reportLock){r=new JSONObject(rows.get(u).toString());}
                 try{fetch(u,r,index+1,urls.size());}
-                catch(Exception ex){if(!"original".equals(r.optString("status"))){r.put("status",stop.get()?"paused":"missing");r.put("error",stop.get()?"Приостановлено":String.valueOf(ex.getMessage()));}else r.put("note","Анализ не завершён");}
+                catch(Exception ex){if(!RecoverySources.saved(r.optString("status"))){r.put("status",stop.get()?"paused":"missing");r.put("error",stop.get()?"Приостановлено":String.valueOf(ex.getMessage()));}else r.put("note","Анализ не завершён");}
                 finally{forgetCall();}
                 commit(u,r);int count=done.incrementAndGet();post("Обработано "+count+"/"+urls.size()+" · потоков "+workers);
             }
@@ -185,7 +185,8 @@ public final class RecoveryActivity extends Activity {
     }
     private void forgetCall(){Call old=current.get();if(old!=null)calls.remove(old);current.remove();}
     private Response request(String u,Map<String,String> headers)throws Exception{
-        Request.Builder b=new Request.Builder().url(u).get().header("User-Agent","Phoenix-Recovery-Android/0.3").header("Accept-Encoding","identity");
+        if(RecoverySources.local(u))throw new IOException("Локальный ресурс не загружается из сети");
+        Request.Builder b=new Request.Builder().url(u).get().header("User-Agent","Phoenix-Recovery-Android/0.4").header("Accept-Encoding","identity");
         for(Map.Entry<String,String> h:headers.entrySet())b.header(h.getKey(),h.getValue());
         checkStop();forgetCall();Call c=client.newCall(b.build());current.set(c);calls.add(c);if(stop.get())c.cancel();return c.execute();
     }
@@ -197,6 +198,7 @@ public final class RecoveryActivity extends Activity {
             String loc=r.header("Location");r.close();
             if(loc==null)throw new IOException("Redirect без Location");
             String next=RecoveryPolicy.url(loc,u);
+            if(RecoverySources.original(seed)!=null&&(!RecoverySources.stamp(seed).equals(RecoverySources.stamp(next))||!Objects.equals(RecoverySources.original(seed),RecoverySources.original(next)))){if(RecoverySources.original(next)!=null)putUrl(next);throw new IOException("Другой архивный снимок: подтвердите новый адрес");}
             if(!RecoveryPolicy.host(next).equals(RecoveryPolicy.host(seed))){putUrl(next);throw new IOException("Внешний redirect: новый адрес добавлен в список для подтверждения");}
             u=next;
         }
@@ -206,7 +208,7 @@ public final class RecoveryActivity extends Activity {
     private void fetch(String u,JSONObject r,int index,int total)throws Exception{
         String path=RecoveryPolicy.path(u);File dest=local(path),part=local(path+".part");
         if(!dest.getParentFile().isDirectory()&&!dest.getParentFile().mkdirs()&&!dest.getParentFile().isDirectory())throw new IOException("Папка недоступна");
-        if("original".equals(r.optString("status"))&&dest.isFile()&&dest.length()==r.optLong("size")&&digest(dest).equals(r.optString("sha256"))){scan(dest,r);return;}
+        if(RecoverySources.saved(r.optString("status"))&&dest.isFile()&&dest.length()==r.optLong("size")&&digest(dest).equals(r.optString("sha256"))){scan(dest,r);return;}
         r.put("status","pending");r.remove("error");
         long offset=part.isFile()?part.length():0;String tag=r.optString("etag"),previousFinal=r.optString("final_url");
         boolean resume=offset>0&&strong(tag);Map<String,String> headers=new HashMap<>();
@@ -238,7 +240,7 @@ public final class RecoveryActivity extends Activity {
             if(expected>=0&&received!=expected)throw new IOException("Неполный ответ");
             String sha=digest(part);long old=dest.isFile()?dest.length():0;
             java.nio.file.Files.move(part.toPath(),dest.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            release(old);r.put("status","original").put("path",path).put("size",dest.length()).put("sha256",sha).put("date",System.currentTimeMillis());r.remove("error");commit(u,r);
+            release(old);r.put("status",RecoverySources.original(u)==null?"original":"recovered").put("source",RecoverySources.original(u)==null?"web":"wayback").put("origin",RecoverySources.original(u)==null?u:RecoverySources.original(u)).put("snapshot",RecoverySources.stamp(u)).put("path",path).put("size",dest.length()).put("sha256",sha).put("date",System.currentTimeMillis());r.remove("error");commit(u,r);
             scan(dest,r);
         }finally{forgetCall();}
     }
@@ -247,12 +249,165 @@ public final class RecoveryActivity extends Activity {
         if(!mime.contains("html")&&!mime.contains("javascript")&&!mime.contains("css")&&!mime.contains("json")&&!URI.create(u).getPath().matches("(?i).*\\.(html?|m?js|css|json|map|gltf)$"))return;
         if(f.length()>SCAN){r.put("note","Текст больше 8 МиБ: анализ пропущен, оригинал сохранён");return;}
         String text;try(InputStream in=new FileInputStream(f)){text=new String(readSmall(in,SCAN),StandardCharsets.UTF_8);}
-        for(String link:RecoveryPolicy.links(text,u)){checkStop();try{putUrl(link);}catch(IOException ex){r.put("note","Лимит списка 10000 URL");break;}}
+        for(String link:(RecoverySources.original(u)!=null?RecoverySources.archiveLinks(text,u):RecoveryPolicy.links(text,u))){checkStop();try{putUrl(link);}catch(IOException ex){r.put("note","Лимит списка 10000 URL");break;}}
+    }
+    private boolean readBudget(){
+        try{double n=Double.parseDouble(budget.getText().toString());if(!Double.isFinite(n)||n<0||n>100000)throw new Exception();limit=(long)(n*GIB);return true;}catch(Exception e){message("Неверный бюджет ГиБ");return false;}
+    }
+    private void sourceMenu(){
+        if(root==null||busy)return;
+        String[] labels={"Wayback: найти снимок по URL","Импорт локального ZIP / APK / HAR / файла","Извлечь Base64 / Source Maps из выбранных"};
+        new AlertDialog.Builder(this).setTitle("Источники восстановления").setItems(labels,(d,i)->{
+            if(i==0)waybackDialog();else if(i==1){
+                if(!readBudget())return;
+                new AlertDialog.Builder(this).setTitle("Локальная копия своей игры").setMessage("Импортируйте только свои или разрешённые ресурсы. HAR должен быть обезличен и содержать тела публичных ответов. ZIP/APK временно копируется на диск: нужно свободное место для копии и извлечённых файлов. Секреты внутри произвольных файлов не могут быть автоматически исключены полностью.")
+                    .setNegativeButton("Отмена",null).setPositiveButton("Выбрать файл",(a,b)->{Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("*/*");startActivityForResult(intent,IMPORT_FILE);}).show();
+            }else{
+                if(!readBudget())return;List<String> selected=selection();if(selected.isEmpty()){message("Выберите скачанные файлы");return;}start(()->extractSelected(selected));
+            }
+        }).show();
+    }
+    private void waybackDialog(){
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(12),dp(8),dp(12),dp(8));
+        EditText address=edit("Исходный HTTPS URL",url.getText().toString());List<String> selected=selection();if(address.getText().length()==0&&selected.size()==1&&!RecoverySources.local(selected.get(0)))address.setText(selected.get(0));
+        EditText date=edit("Дата ГГГГММДД или пусто","");panel.addView(address);panel.addView(date);
+        new AlertDialog.Builder(this).setTitle("Wayback Machine").setMessage("Проверка публичного снимка собственной игры. Адрес будет передан Internet Archive. Найденный снимок нужно выбрать для скачивания.").setView(panel).setNegativeButton("Отмена",null).setPositiveButton("Найти",(d,w)->{
+            try{String original=RecoveryPolicy.url(address.getText().toString(),null),lookup=RecoverySources.lookup(original,date.getText().toString().trim());start(()->findSnapshot(lookup,original));}
+            catch(Exception ex){message("Wayback: "+ex.getMessage());}
+        }).show();
+    }
+    private void findSnapshot(String lookup,String original)throws Exception{
+        try(Response r=follow(lookup,Collections.emptyMap())){
+            if(r.code()!=200||r.body()==null)throw new IOException("Wayback HTTP "+r.code());
+            JSONObject j=new JSONObject(new String(readSmall(r.body().byteStream(),1024*1024),StandardCharsets.UTF_8));
+            JSONObject snapshots=j.optJSONObject("archived_snapshots"),closest=snapshots==null?null:snapshots.optJSONObject("closest");
+            if(closest==null||!closest.optBoolean("available")||!"200".equals(closest.optString("status"))){post("Wayback: доступный снимок не найден");return;}
+            String candidate=closest.optString("url");if(candidate.startsWith("http://web.archive.org/"))candidate="https://"+candidate.substring(7);
+            String capture=RecoverySources.archiveUrl(candidate);
+            if(!closest.optString("timestamp").equals(RecoverySources.stamp(capture)))throw new IOException("Дата ответа не совпадает");
+            String origin=RecoverySources.original(capture);
+            if(!RecoveryPolicy.url(origin.startsWith("http://")?"https://"+origin.substring(7):origin,null).equals(original))throw new IOException("Снимок другого адреса");
+            putUrl(capture);synchronized(reportLock){JSONObject row=rows.get(capture);row.put("source","wayback").put("origin",origin).put("snapshot",RecoverySources.stamp(capture));save();}
+            post("Wayback: найден "+RecoverySources.stamp(capture)+". Выберите новый адрес в списке.");
+        }finally{forgetCall();}
+    }
+    private String documentName(Uri uri){
+        try(android.database.Cursor c=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())return c.getString(0);}catch(Exception ignored){}
+        return "resource.bin";
+    }
+    private InputStream document(Uri uri)throws IOException{InputStream in=getContentResolver().openInputStream(uri);if(in==null)throw new IOException("Файл недоступен");return in;}
+    private void importFile(Uri uri)throws Exception{
+        used=disk(local("originals"));String name=RecoverySources.safeLeaf(documentName(uri));String lower=name.toLowerCase(Locale.ROOT);
+        if(lower.endsWith(".zip")||lower.endsWith(".apk"))importArchive(uri,name,lower.endsWith(".apk"));
+        else if(lower.endsWith(".har")){try(InputStream in=document(uri)){importHar(new JSONObject(new String(readSmall(in,MAX_REPORT),StandardCharsets.UTF_8)),name);}}
+        else{
+            if(!RecoverySources.entry(name,false))throw new IOException("Неподдерживаемый тип локального ресурса");
+            try(InputStream in=document(uri)){store(in,-1,-1,name,"local",name,RecoverySources.mime(name),"original");}
+        }
+        if(!lower.endsWith(".zip")&&!lower.endsWith(".apk")&&!lower.endsWith(".har"))post("Импорт завершён. Исходная версия сохранена отдельно.");
+    }
+    private void importArchive(Uri uri,String name,boolean apk)throws Exception{
+        File tmp=File.createTempFile("archive-",".tmp",root);int imported=0,skipped=0;
+        try{
+            MessageDigest m=MessageDigest.getInstance("SHA-256");byte[] b=new byte[BUF];
+            try(InputStream in=document(uri);FileOutputStream out=new FileOutputStream(tmp)){
+                int n;while((n=in.read(b))!=-1){checkStop();if(root.getUsableSpace()<n+32L*1024*1024)throw new IOException("Нет места для временной копии архива");out.write(b,0,n);m.update(b,0,n);}
+            }
+            String provenance=name+" sha256:"+RecoveryPolicy.hex(m.digest());
+            try(ZipFile z=new ZipFile(tmp)){
+                if(z.size()>100000)throw new IOException("Слишком много записей архива");
+                Enumeration<? extends ZipEntry> entries=z.entries();
+                while(entries.hasMoreElements()){
+                    checkStop();ZipEntry e=entries.nextElement();
+                    if(e.isDirectory()||!RecoverySources.entry(e.getName(),apk)||e.getSize()<0||e.getCrc()<0){skipped++;continue;}
+                    try(InputStream in=z.getInputStream(e)){store(in,e.getSize(),e.getCrc(),e.getName(),apk?"apk":"zip",provenance,RecoverySources.mime(e.getName()),"original");}
+                    imported++;post("Импорт: "+imported+" · пропущено "+skipped);
+                }
+            }
+            post("Архив: импортировано "+imported+", пропущено "+skipped);
+        }finally{tmp.delete();}
+    }
+    private static boolean privateHeaders(JSONArray headers){
+        if(headers==null)return false;
+        for(int i=0;i<headers.length();i++){JSONObject h=headers.optJSONObject(i);if(h==null)continue;String n=h.optString("name").toLowerCase(Locale.ROOT);if(n.equals("authorization")||n.equals("proxy-authorization")||n.equals("cookie")||n.equals("set-cookie")||n.contains("token")||n.contains("api-key"))return true;}
+        return false;
+    }
+    private void importHar(JSONObject har,String name)throws Exception{
+        JSONObject log=har.optJSONObject("log");JSONArray entries=log==null?null:log.optJSONArray("entries");if(entries==null)throw new IOException("Некорректный HAR");
+        int imported=0,skipped=0;
+        for(int i=0;i<entries.length();i++){
+            checkStop();JSONObject e=entries.optJSONObject(i);if(e==null){skipped++;continue;}
+            JSONObject req=e.optJSONObject("request"),res=e.optJSONObject("response");
+            if(req==null||res==null||!"GET".equals(req.optString("method"))||res.optInt("status")!=200||privateHeaders(req.optJSONArray("headers"))||privateHeaders(res.optJSONArray("headers"))||(req.optJSONArray("cookies")!=null&&req.optJSONArray("cookies").length()>0)||(res.optJSONArray("cookies")!=null&&res.optJSONArray("cookies").length()>0)){skipped++;continue;}
+            String u;try{u=RecoveryPolicy.url(req.optString("url"),null);}catch(Exception ex){skipped++;continue;}
+            JSONObject c=res.optJSONObject("content");if(c==null||!c.has("text")||c.isNull("text")||RecoverySources.local(u)){skipped++;continue;}
+            String path=URI.create(u).getPath();String leaf=path.endsWith("/")?"index.html":RecoverySources.safeLeaf(path),mime=c.optString("mimeType",RecoverySources.mime(leaf)).split(";")[0];
+            // Only named static assets or an HTML entry page; do not preserve arbitrary JSON API response bodies.
+            if(!RecoverySources.entry(leaf,false)||(!mime.contains("html")&&(!path.contains(".")||mime.contains("json"))&&!path.matches("(?i).+\\.(json|map|gltf)$"))){skipped++;continue;}
+            byte[] data;
+            try{data="base64".equals(c.optString("encoding"))?android.util.Base64.decode(c.getString("text"),android.util.Base64.DEFAULT):c.getString("text").getBytes(StandardCharsets.UTF_8);}catch(Exception ex){skipped++;continue;}
+            if(data.length>SCAN){skipped++;continue;}
+            store(new ByteArrayInputStream(data),data.length,-1,leaf,"har",u+" · "+e.optString("startedDateTime")+" · "+name,mime,"recovered");imported++;
+        }
+        post("HAR: восстановлено "+imported+", пропущено "+skipped);
+    }
+    private void extractSelected(List<String> selected)throws Exception{
+        used=disk(local("originals"));int count=0;
+        for(String u:selected){
+            checkStop();JSONObject r=rows.get(u);if(r==null||!RecoverySources.saved(r.optString("status")))continue;
+            File f=local(RecoveryPolicy.path(u));if(!f.isFile()||f.length()>SCAN)continue;
+            String mime=r.optString("mime"),name=r.optString("name",URI.create(u).getPath());
+            if(RecoveryPolicy.kind(u,mime)!=2&&RecoveryPolicy.kind(u,mime)!=3)continue;
+            String text;try(InputStream in=new FileInputStream(f)){text=new String(readSmall(in,SCAN),StandardCharsets.UTF_8);}
+            String provenance=r.optString("origin",u)+" sha256:"+r.optString("sha256");
+            Matcher match=RecoverySources.DATA.matcher(text);int seq=0;
+            while(match.find()){
+                checkStop();String type=match.group(1).toLowerCase(Locale.ROOT),ext=RecoverySources.dataExtension(type);if(ext==null)continue;
+                byte[] data;try{data=android.util.Base64.decode(match.group(2),android.util.Base64.DEFAULT);}catch(IllegalArgumentException ex){continue;}
+                String n="embedded-"+(++seq)+"."+ext;
+                if("application/json".equals(type)&&match.start()>0&&text.substring(Math.max(0,match.start()-80),match.start()).contains("sourceMappingURL")){
+                    try{count+=sourceMap(new JSONObject(new String(data,StandardCharsets.UTF_8)),provenance+" inline-map");}catch(JSONException ignored){}
+                }
+                store(new ByteArrayInputStream(data),data.length,-1,n,"base64",provenance,type,"derived");count++;
+            }
+            if(name.toLowerCase(Locale.ROOT).endsWith(".map")||URI.create(u).getPath().endsWith(".map")){
+                try{count+=sourceMap(new JSONObject(text),provenance);}catch(JSONException ex){post("Source Map не распознана: "+name);}
+            }
+        }
+        post("Извлечено ресурсов / исходников: "+count);
+    }
+    private int sourceMap(JSONObject map,String provenance)throws Exception{
+        if(map.optInt("version")!=3)return 0;JSONArray names=map.optJSONArray("sources"),contents=map.optJSONArray("sourcesContent");if(names==null||contents==null)return 0;
+        int count=0;for(int i=0;i<Math.min(names.length(),contents.length());i++){
+            checkStop();if(contents.isNull(i)||!(contents.opt(i) instanceof String))continue;
+            String name=names.optString(i),leaf=RecoverySources.safeLeaf(name);if(!RecoverySources.entry(leaf,false)||RecoverySources.PRIVATE.matcher(name).find())continue;
+            byte[] data=contents.getString(i).getBytes(StandardCharsets.UTF_8);
+            store(new ByteArrayInputStream(data),data.length,-1,leaf,"source-map",provenance+" · "+name,RecoverySources.mime(leaf),"derived");count++;
+        }return count;
+    }
+    private void store(InputStream in,long expected,long expectedCrc,String name,String source,String origin,String mime,String status)throws Exception{
+        checkStop();if(rows.size()>=MAX_FILES)throw new IOException("Лимит списка 10000 ресурсов");
+        if(expected>=0&&limit>0&&expected>limit-used)throw new IOException("Лимит проекта");
+        File tmp=File.createTempFile("resource-",".tmp",root);long reserved=0;boolean moved=false;
+        try{
+            MessageDigest m=MessageDigest.getInstance("SHA-256");CRC32 crc=new CRC32();byte[] b=new byte[BUF];long total=0;
+            try(FileOutputStream out=new FileOutputStream(tmp)){
+                int n;while((n=in.read(b))!=-1){checkStop();if(expected>=0&&n>expected-total)throw new IOException("Размер ресурса не совпадает");reserve(n);reserved+=n;out.write(b,0,n);m.update(b,0,n);crc.update(b,0,n);total+=n;}out.getFD().sync();
+            }
+            if(expected>=0&&total!=expected||expectedCrc>=0&&crc.getValue()!=expectedCrc)throw new IOException("Размер/CRC ресурса не совпадает");
+            String sha=RecoveryPolicy.hex(m.digest()),u=RecoverySources.key(name,sha,source+" "+origin),path=RecoveryPolicy.path(u);File dest=local(path);
+            JSONObject old=rows.get(u);if(old!=null&&dest.isFile()&&dest.length()==total&&digest(dest).equals(sha))return;
+            if(!dest.getParentFile().isDirectory()&&!dest.getParentFile().mkdirs())throw new IOException("Папка недоступна");
+            long before=dest.isFile()?dest.length():0;
+            java.nio.file.Files.move(tmp.toPath(),dest.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);moved=true;release(before);
+            JSONObject row=new JSONObject().put("url",u).put("status",status).put("source",source).put("origin",origin).put("name",name).put("path",path).put("mime",mime).put("size",total).put("sha256",sha).put("date",System.currentTimeMillis());
+            commit(u,row);
+        }finally{if(!moved){tmp.delete();release(reserved);}}
     }
     private void preview(String u){
         JSONObject r=rows.get(u);if(r==null)return;
-        String details=u+"\n"+r.optString("status")+"\n"+r.optString("mime")+"\n"+r.optLong("size")+" байт\nSHA-256: "+r.optString("sha256","—");
-        if(!"original".equals(r.optString("status"))){new AlertDialog.Builder(this).setTitle("Ресурс").setMessage(details).setPositiveButton("OK",null).show();return;}
+        String details=r.optString("name",u)+"\nИсточник: "+r.optString("origin",u)+"\n"+r.optString("status")+"\n"+r.optString("mime")+"\n"+r.optLong("size")+" байт\nSHA-256: "+r.optString("sha256","—");
+        if(!RecoverySources.saved(r.optString("status"))){new AlertDialog.Builder(this).setTitle("Ресурс").setMessage(details).setPositiveButton("OK",null).show();return;}
         try{
             File f=local(RecoveryPolicy.path(u));if(!f.isFile())throw new IOException("Файл отсутствует");
             LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(12),dp(8),dp(12),dp(8));
@@ -273,12 +428,13 @@ public final class RecoveryActivity extends Activity {
         }catch(Exception ex){message("Предпросмотр: "+ex.getMessage());}
     }
     private void chooseZip(){
-        if(root==null||busy)return;boolean any=false;for(JSONObject r:rows.values())if("original".equals(r.optString("status")))any=true;
+        if(root==null||busy)return;boolean any=false;for(JSONObject r:rows.values())if(RecoverySources.saved(r.optString("status")))any=true;
         if(!any){message("Сначала скачайте файлы");return;}
         Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/zip");i.putExtra(Intent.EXTRA_TITLE,"Phoenix-recovery-"+root.getName()+".zip");startActivityForResult(i,SAVE_ZIP);
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==IMPORT_FILE&&result==RESULT_OK&&data!=null&&data.getData()!=null){Uri target=data.getData();start(()->importFile(target));return;}
         if(request==SAVE_ZIP&&result==RESULT_OK&&data!=null&&data.getData()!=null){Uri target=data.getData();start(()->export(target));}
     }
     private void export(Uri target)throws Exception{
@@ -288,7 +444,7 @@ public final class RecoveryActivity extends Activity {
             try(ZipOutputStream z=new ZipOutputStream(new BufferedOutputStream(out,BUF))){
                 z.setLevel(0);
                 for(JSONObject r:rows.values()){
-                    checkStop();if(!"original".equals(r.optString("status")))continue;
+                    checkStop();if(!RecoverySources.saved(r.optString("status")))continue;
                     String path=RecoveryPolicy.path(r.getString("url"));File f=local(path);
                     if(!f.isFile()||f.length()!=r.optLong("size"))throw new IOException("Файл отсутствует/изменён: "+path);
                     MessageDigest m=MessageDigest.getInstance("SHA-256");z.putNextEntry(new ZipEntry(path));
@@ -297,7 +453,7 @@ public final class RecoveryActivity extends Activity {
                     z.closeEntry();post("ZIP: "+path);
                 }
                 z.putNextEntry(new ZipEntry("recovery-report.json"));try(InputStream in=report().openRead()){int n;while((n=in.read(b))!=-1){checkStop();z.write(b,0,n);}}z.closeEntry();
-                z.putNextEntry(new ZipEntry("README.txt"));z.write("Phoenix Recovery: original client files and URL mapping. Not a runnable game; no backend. Review files before sharing.".getBytes(StandardCharsets.UTF_8));z.closeEntry();checkStop();
+                z.putNextEntry(new ZipEntry("README.txt"));z.write("Phoenix Recovery: originals and recovered/derived resources; see report for provenance and versions. Not a runnable game; no backend. Review files before sharing.".getBytes(StandardCharsets.UTF_8));z.closeEntry();checkStop();
             }
             ok=true;post("ZIP сохранён. Оригиналы и отчёт сохранены в проекте.");
         }finally{

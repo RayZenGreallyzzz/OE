@@ -17,7 +17,10 @@ final class RecoveryPolicy {
     static final Pattern MAP=Pattern.compile("sourceMappingURL\\s*=\\s*([^\\s*]{1,2048})");
     static String url(String s,String base) throws Exception {
         if(s==null||s.length()>4096||s.indexOf('\\')>=0||s.chars().anyMatch(c->c<32||c==127))throw new IllegalArgumentException("Некорректный URL");
-        URI u=base==null?new URI(s.trim()):new URI(base).resolve(s.trim());
+        String trimmed=s.trim();
+        if(trimmed.startsWith("https://web.archive.org/web/"))return RecoverySources.archiveUrl(trimmed);
+        URI u=base==null?new URI(trimmed):new URI(base).resolve(trimmed);
+        if("web.archive.org".equalsIgnoreCase(u.getHost())&&u.getRawPath()!=null&&u.getRawPath().startsWith("/web/"))return RecoverySources.archiveUrl(u.toString());
         if(!"https".equalsIgnoreCase(u.getScheme())||u.getHost()==null||u.getRawUserInfo()!=null||(u.getPort()!=-1&&u.getPort()!=443))throw new IllegalArgumentException("Только публичный HTTPS без логина и нестандартных портов");
         String host=u.getHost().toLowerCase(Locale.ROOT);
         if(!host.matches("[a-z0-9-]+(?:\\.[a-z0-9-]+)+")||host.matches("[0-9.]+")||host.endsWith(".local")||host.endsWith(".internal")||host.endsWith(".localhost"))throw new IllegalArgumentException("Требуется публичное доменное имя");

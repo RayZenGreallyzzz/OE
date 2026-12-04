@@ -72,7 +72,7 @@ jobs:
           node tests/clicker.test.js
           python3 -m unittest discover -s recovery -p 'test_*.py'
           mkdir -p /tmp/phoenix-recovery-test
-          javac -d /tmp/phoenix-recovery-test app/src/main/java/com/phoenix/studio/RecoveryPolicy.java tests/RecoveryPolicyTest.java
+          javac -d /tmp/phoenix-recovery-test app/src/main/java/com/phoenix/studio/RecoveryPolicy.java app/src/main/java/com/phoenix/studio/RecoverySources.java tests/RecoveryPolicyTest.java
           java -cp /tmp/phoenix-recovery-test com.phoenix.studio.RecoveryPolicyTest
       - name: Prepare shared branding
         run: |
@@ -92,7 +92,7 @@ jobs:
       - name: Upload unsigned build input (NOT installable)
         uses: actions/upload-artifact@v4
         with:
-          name: Phoenix-Game-Studio-v0.5.26-UNSIGNED-build-input
+          name: Phoenix-Game-Studio-v0.5.27-UNSIGNED-build-input
           path: phoenix-game-studio/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
           retention-days: 7
@@ -121,7 +121,7 @@ jobs:
         if: steps.permanent_sign.outputs.signed == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: Phoenix-Game-Studio-v0.5.26-signed
+          name: Phoenix-Game-Studio-v0.5.27-signed
           path: phoenix-game-studio/app/build/outputs/apk/release/Phoenix-Game-Studio-signed.apk
           if-no-files-found: error
           retention-days: 30

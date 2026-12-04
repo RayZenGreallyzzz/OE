@@ -27,7 +27,7 @@ import org.json.*;
 /** Native, explicit public-file recovery. Never executes remote code. */
 public final class RecoveryActivity extends Activity {
     private static final long GIB=1024L*1024*1024,SCAN=8L*1024*1024,MAX_REPORT=32L*1024*1024;
-    private static final int BUF=256*1024,SAVE_ZIP=701,IMPORT_FILE=702,MAX_FILES=10000;
+    private static final int BUF=256*1024,SAVE_ZIP=701,IMPORT_FILE=702,IMPORT_TREE=703,MAX_FILES=10000;
     private static final AtomicBoolean ACTIVE=new AtomicBoolean();
     private final AtomicBoolean stop=new AtomicBoolean();
     private final Set<Call> calls=ConcurrentHashMap.newKeySet();
@@ -35,7 +35,7 @@ public final class RecoveryActivity extends Activity {
     private final Object reportLock=new Object();
     private final Set<String> checked=new LinkedHashSet<>();
     private int workers=2;
-    private boolean busy=false;
+    private boolean busy=false,editableZip=false;
     private File root;
     private final LinkedHashMap<String,JSONObject> rows=new LinkedHashMap<>();
     private final List<String> shown=new ArrayList<>();
@@ -55,7 +55,7 @@ public final class RecoveryActivity extends Activity {
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
         LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);l.setPadding(dp(10),dp(8),dp(10),dp(8));
-        TextView title=new TextView(this);title.setText("Phoenix Recovery 0.4 · восстановление");title.setTextSize(19);l.addView(title);
+        TextView title=new TextView(this);title.setText("Phoenix Recovery 0.5 · восстановление");title.setTextSize(19);l.addView(title);
         project=edit("Имя проекта (латиница)",getPreferences(0).getString("project","game"));
         open=button("Открыть",this::openProject);row(l,project,open);
         url=edit("https://адрес-игры","");url.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);l.addView(url);
@@ -256,12 +256,15 @@ public final class RecoveryActivity extends Activity {
     }
     private void sourceMenu(){
         if(root==null||busy)return;
-        String[] labels={"Wayback: найти снимок по URL","Импорт локального ZIP / APK / HAR / файла","Извлечь Base64 / Source Maps из выбранных"};
+        String[] labels={"Wayback: найти снимок по URL","Импорт ZIP / APK / HAR / MHTML / WARC / файла","Извлечь Base64 / Source Maps из выбранных","Импорт папки с ресурсами / выгрузки кеша"};
         new AlertDialog.Builder(this).setTitle("Источники восстановления").setItems(labels,(d,i)->{
             if(i==0)waybackDialog();else if(i==1){
                 if(!readBudget())return;
                 new AlertDialog.Builder(this).setTitle("Локальная копия своей игры").setMessage("Импортируйте только свои или разрешённые ресурсы. HAR должен быть обезличен и содержать тела публичных ответов. ZIP/APK временно копируется на диск: нужно свободное место для копии и извлечённых файлов. Секреты внутри произвольных файлов не могут быть автоматически исключены полностью.")
                     .setNegativeButton("Отмена",null).setPositiveButton("Выбрать файл",(a,b)->{Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("*/*");startActivityForResult(intent,IMPORT_FILE);}).show();
+            }else if(i==3){
+                if(!readBudget())return;
+                new AlertDialog.Builder(this).setTitle("Папка своей игры").setMessage("Выберите сохранённую папку или вручную выгруженный кеш. Читаются только поддерживаемые клиентские файлы; секреты внутри произвольного файла требуют ручной проверки.").setNegativeButton("Отмена",null).setPositiveButton("Выбрать",(a,b)->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),IMPORT_TREE)).show();
             }else{
                 if(!readBudget())return;List<String> selected=selection();if(selected.isEmpty()){message("Выберите скачанные файлы");return;}start(()->extractSelected(selected));
             }
@@ -299,12 +302,51 @@ public final class RecoveryActivity extends Activity {
     private void importFile(Uri uri)throws Exception{
         used=disk(local("originals"));String name=RecoverySources.safeLeaf(documentName(uri));String lower=name.toLowerCase(Locale.ROOT);
         if(lower.endsWith(".zip")||lower.endsWith(".apk"))importArchive(uri,name,lower.endsWith(".apk"));
+        else if(lower.endsWith(".mhtml")||lower.endsWith(".mht")||lower.endsWith(".warc")||lower.endsWith(".warc.gz")){importCapture(uri,name,lower);return;}
         else if(lower.endsWith(".har")){try(InputStream in=document(uri)){importHar(new JSONObject(new String(readSmall(in,MAX_REPORT),StandardCharsets.UTF_8)),name);}}
         else{
             if(!RecoverySources.entry(name,false))throw new IOException("Неподдерживаемый тип локального ресурса");
             try(InputStream in=document(uri)){store(in,-1,-1,name,"local",name,RecoverySources.mime(name),"original");}
         }
         if(!lower.endsWith(".zip")&&!lower.endsWith(".apk")&&!lower.endsWith(".har"))post("Импорт завершён. Исходная версия сохранена отдельно.");
+    }
+    private void importCapture(Uri uri,String name,String lower)throws Exception{
+        // No full disk copy needed for WARC. Only MHTML is bounded in-memory.
+        String provenance=name+" · import "+System.currentTimeMillis();
+        RecoveryArchive.Sink sink=(address,leaf,mime,date,body,length)->{
+            checkStop();store(body,length,-1,leaf,lower.endsWith(".mht")||lower.endsWith(".mhtml")?"mhtml":"warc",provenance+" · "+date,mime,"recovered",address);
+        };
+        RecoveryArchive.Stats stats;
+        try(InputStream in=document(uri)){
+            stats=lower.endsWith(".mht")||lower.endsWith(".mhtml")?RecoveryArchive.mhtml(in,sink,this::checkStop):RecoveryArchive.warc(in,lower.endsWith(".gz"),sink,this::checkStop);
+        }
+        post("Архив браузера: восстановлено "+stats.accepted+", пропущено "+stats.skipped);
+    }
+    private void importTree(Uri tree)throws Exception{
+        used=disk(local("originals"));
+        String rootId=DocumentsContract.getTreeDocumentId(tree);String group="folder-"+System.currentTimeMillis();int[] counts={0,0,0};
+        walkTree(tree,rootId,"",group,0,new HashSet<>(),counts);
+        post("Папка: сохранено "+counts[0]+", пропущено "+counts[1]);
+    }
+    private void walkTree(Uri tree,String id,String prefix,String group,int depth,Set<String> seen,int[] counts)throws Exception{
+        checkStop();if(depth>32||!seen.add(id))return;
+        Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,id);
+        String[] cols={DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE,DocumentsContract.Document.COLUMN_SIZE};
+        try(android.database.Cursor c=getContentResolver().query(children,cols,null,null,null)){
+            if(c==null)throw new IOException("Папка недоступна");
+            while(c.moveToNext()){
+                checkStop();if(++counts[2]>100000)throw new IOException("Лимит записей папки");
+                String child=c.getString(0),name=c.getString(1),mime=c.getString(2);
+                if(name==null||name.isEmpty()||name.equals(".")||name.equals("..")||name.contains("/")||name.contains("\\")||name.contains(":")||name.chars().anyMatch(x->x<32||x==127)){counts[1]++;continue;}
+                String path=prefix+name;
+                if(path.length()>2048||RecoverySources.PRIVATE.matcher(path).find()){counts[1]++;continue;}
+                if(DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)){walkTree(tree,child,path+"/",group,depth+1,seen,counts);continue;}
+                if(!RecoverySources.entry(path,false)){counts[1]++;continue;}
+                Uri doc=DocumentsContract.buildDocumentUriUsingTree(tree,child);long size=c.isNull(3)?-1:c.getLong(3);
+                try(InputStream in=document(doc)){store(in,size,-1,path,"folder",group,RecoverySources.mime(path),"original");}
+                counts[0]++;post("Папка: "+counts[0]+" · "+path);
+            }
+        }
     }
     private void importArchive(Uri uri,String name,boolean apk)throws Exception{
         File tmp=File.createTempFile("archive-",".tmp",root);int imported=0,skipped=0;
@@ -347,7 +389,7 @@ public final class RecoveryActivity extends Activity {
             byte[] data;
             try{data="base64".equals(c.optString("encoding"))?android.util.Base64.decode(c.getString("text"),android.util.Base64.DEFAULT):c.getString("text").getBytes(StandardCharsets.UTF_8);}catch(Exception ex){skipped++;continue;}
             if(data.length>SCAN){skipped++;continue;}
-            store(new ByteArrayInputStream(data),data.length,-1,leaf,"har",u+" · "+e.optString("startedDateTime")+" · "+name,mime,"recovered");imported++;
+            store(new ByteArrayInputStream(data),data.length,-1,leaf,"har",name+" · "+e.optString("startedDateTime"),mime,"recovered",u);imported++;
         }
         post("HAR: восстановлено "+imported+", пропущено "+skipped);
     }
@@ -386,6 +428,9 @@ public final class RecoveryActivity extends Activity {
         }return count;
     }
     private void store(InputStream in,long expected,long expectedCrc,String name,String source,String origin,String mime,String status)throws Exception{
+        store(in,expected,expectedCrc,name,source,origin,mime,status,"");
+    }
+    private void store(InputStream in,long expected,long expectedCrc,String name,String source,String origin,String mime,String status,String originalUrl)throws Exception{
         checkStop();if(rows.size()>=MAX_FILES)throw new IOException("Лимит списка 10000 ресурсов");
         if(expected>=0&&limit>0&&expected>limit-used)throw new IOException("Лимит проекта");
         File tmp=File.createTempFile("resource-",".tmp",root);long reserved=0;boolean moved=false;
@@ -395,12 +440,12 @@ public final class RecoveryActivity extends Activity {
                 int n;while((n=in.read(b))!=-1){checkStop();if(expected>=0&&n>expected-total)throw new IOException("Размер ресурса не совпадает");reserve(n);reserved+=n;out.write(b,0,n);m.update(b,0,n);crc.update(b,0,n);total+=n;}out.getFD().sync();
             }
             if(expected>=0&&total!=expected||expectedCrc>=0&&crc.getValue()!=expectedCrc)throw new IOException("Размер/CRC ресурса не совпадает");
-            String sha=RecoveryPolicy.hex(m.digest()),u=RecoverySources.key(name,sha,source+" "+origin),path=RecoveryPolicy.path(u);File dest=local(path);
+            String sha=RecoveryPolicy.hex(m.digest()),u=RecoverySources.key(name,sha,source+" "+origin+" "+originalUrl),path=RecoveryPolicy.path(u);File dest=local(path);
             JSONObject old=rows.get(u);if(old!=null&&dest.isFile()&&dest.length()==total&&digest(dest).equals(sha))return;
             if(!dest.getParentFile().isDirectory()&&!dest.getParentFile().mkdirs())throw new IOException("Папка недоступна");
             long before=dest.isFile()?dest.length():0;
             java.nio.file.Files.move(tmp.toPath(),dest.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);moved=true;release(before);
-            JSONObject row=new JSONObject().put("url",u).put("status",status).put("source",source).put("origin",origin).put("name",name).put("path",path).put("mime",mime).put("size",total).put("sha256",sha).put("date",System.currentTimeMillis());
+            JSONObject row=new JSONObject().put("url",u).put("status",status).put("source",source).put("origin",origin).put("original_url",originalUrl).put("name",name).put("path",path).put("mime",mime).put("size",total).put("sha256",sha).put("date",System.currentTimeMillis());
             commit(u,row);
         }finally{if(!moved){tmp.delete();release(reserved);}}
     }
@@ -430,15 +475,70 @@ public final class RecoveryActivity extends Activity {
     private void chooseZip(){
         if(root==null||busy)return;boolean any=false;for(JSONObject r:rows.values())if(RecoverySources.saved(r.optString("status")))any=true;
         if(!any){message("Сначала скачайте файлы");return;}
-        Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/zip");i.putExtra(Intent.EXTRA_TITLE,"Phoenix-recovery-"+root.getName()+".zip");startActivityForResult(i,SAVE_ZIP);
+        new AlertDialog.Builder(this).setTitle("Формат ZIP").setItems(new String[]{"Оригиналы + отчёты","Редактируемая структура + отчёты"},(d,w)->{
+            editableZip=w==1;Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/zip");i.putExtra(Intent.EXTRA_TITLE,"Phoenix-"+(editableZip?"client-":"recovery-")+root.getName()+".zip");startActivityForResult(i,SAVE_ZIP);
+        }).show();
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==IMPORT_TREE&&result==RESULT_OK&&data!=null&&data.getData()!=null){Uri target=data.getData();start(()->importTree(target));return;}
         if(request==IMPORT_FILE&&result==RESULT_OK&&data!=null&&data.getData()!=null){Uri target=data.getData();start(()->importFile(target));return;}
         if(request==SAVE_ZIP&&result==RESULT_OK&&data!=null&&data.getData()!=null){Uri target=data.getData();start(()->export(target));}
     }
+    private String originalAddress(JSONObject r){
+        String u=r.optString("original_url");if(!u.isEmpty())return u;
+        u=r.optString("url");if(!RecoverySources.local(u)){String original=RecoverySources.original(u);return original==null?u:original;}return "";
+    }
+    private Map<String,String> exportPaths(boolean editable)throws Exception{
+        Map<String,String> result=new LinkedHashMap<>();Set<String> usedNames=new HashSet<>();
+        for(JSONObject r:rows.values()){
+            checkStop();if(!RecoverySources.saved(r.optString("status")))continue;
+            String u=r.getString("url"),path=RecoveryPolicy.path(u);
+            if(editable){
+                String source=r.optString("source","web"),orig=originalAddress(r),name=r.optString("name",RecoverySources.safeLeaf(URI.create(u).getPath()));
+                try{path=RecoveryLayout.proposed(u,orig,source,r.optString("origin",u),name,r.optString("snapshot"));}
+                catch(Exception ex){path="editable-client/unmapped/"+RecoverySources.safeLeaf(name);}
+                path=RecoveryLayout.unique(path,u,usedNames);
+            }
+            result.put(u,path);
+        }return result;
+    }
+    private JSONObject dependencyIndex(Map<String,String> paths)throws Exception{
+        JSONArray entries=new JSONArray();Map<String,List<String>> candidates=new HashMap<>();
+        for(JSONObject r:rows.values()){
+            String u=r.getString("url"),address=originalAddress(r);
+            if(paths.containsKey(u)&&!address.isEmpty())candidates.computeIfAbsent(address,k->new ArrayList<>()).add(u);
+        }
+        int total=0,missing=0,ambiguous=0,skipped=0;boolean capped=false;
+        for(JSONObject r:rows.values()){
+            checkStop();String u=r.getString("url");if(!paths.containsKey(u))continue;
+            String address=originalAddress(r),mime=r.optString("mime");
+            JSONObject entry=new JSONObject().put("id",u).put("file",paths.get(u)).put("original_url",address).put("source",r.optString("source","web")).put("sha256",r.optString("sha256")).put("entrypoint_candidate",mime.contains("html")||URI.create(u).getPath().matches("(?i).*\\.html?$"));
+            JSONArray edges=new JSONArray();
+            File f=local(RecoveryPolicy.path(u));int kind=RecoveryPolicy.kind(u,mime);
+            if((kind==2||kind==3)&&!address.isEmpty()&&f.isFile()&&f.length()<=SCAN&&!capped){
+                String text;try(InputStream in=new FileInputStream(f)){text=new String(readSmall(in,SCAN),StandardCharsets.UTF_8);}
+                boolean archive=RecoverySources.original(u)!=null;
+                String base=address.startsWith("http://")?"https://"+address.substring(7):address;
+                List<String> links=archive?RecoverySources.archiveLinks(text,u):RecoveryPolicy.links(text,base);
+                for(String link:links){
+                    checkStop();if(total>=50000){capped=true;break;}total++;
+                    List<String> found=new ArrayList<>();
+                    if(paths.containsKey(link))found.add(link);
+                    String original=RecoverySources.original(link);if(original==null)original=link;
+                    for(String candidate:candidates.getOrDefault(original,Collections.emptyList()))if(!found.contains(candidate)&&found.size()<16)found.add(candidate);
+                    JSONArray choices=new JSONArray();for(String candidate:found)choices.put(paths.get(candidate));
+                    String state=found.isEmpty()?"missing":found.size()>1?"multiple_versions":found.get(0).equals(link)?"exact":"alternate_version";
+                    if(found.isEmpty())missing++;else if(found.size()>1||!found.get(0).equals(link))ambiguous++;
+                    edges.put(new JSONObject().put("requested",link).put("status",state).put("candidates",choices));
+                }
+            }else if(kind==2||kind==3){skipped++;entry.put("analysis","skipped: no public base URL, large text or edge budget");}
+            entry.put("dependencies",edges);entries.put(entry);
+        }
+        return new JSONObject().put("format","phoenix-client-index-1").put("files",entries).put("edges",total).put("missing",missing).put("alternate_or_multiple",ambiguous).put("skipped_texts",skipped).put("edge_limit_reached",capped).put("note","Static heuristic only. Versions are not automatically merged; imports and URLs are not rewritten. Dynamic/API requests are not captured. Do not execute untrusted files.");
+    }
     private void export(Uri target)throws Exception{
-        save();byte[] b=new byte[BUF];boolean ok=false;
+        save();Map<String,String> paths=exportPaths(editableZip);post("Анализ зависимостей…");JSONObject dependency=dependencyIndex(paths);byte[] b=new byte[BUF];boolean ok=false;
         try(OutputStream out=getContentResolver().openOutputStream(target,"w")){
             if(out==null)throw new IOException("Не удалось открыть ZIP");
             try(ZipOutputStream z=new ZipOutputStream(new BufferedOutputStream(out,BUF))){
@@ -447,13 +547,14 @@ public final class RecoveryActivity extends Activity {
                     checkStop();if(!RecoverySources.saved(r.optString("status")))continue;
                     String path=RecoveryPolicy.path(r.getString("url"));File f=local(path);
                     if(!f.isFile()||f.length()!=r.optLong("size"))throw new IOException("Файл отсутствует/изменён: "+path);
-                    MessageDigest m=MessageDigest.getInstance("SHA-256");z.putNextEntry(new ZipEntry(path));
+                    MessageDigest m=MessageDigest.getInstance("SHA-256");z.putNextEntry(new ZipEntry(paths.get(r.getString("url"))));
                     try(InputStream in=new FileInputStream(f)){int n;while((n=in.read(b))!=-1){checkStop();m.update(b,0,n);z.write(b,0,n);}}
                     if(!RecoveryPolicy.hex(m.digest()).equals(r.optString("sha256")))throw new IOException("SHA-256 не совпал: "+path);
                     z.closeEntry();post("ZIP: "+path);
                 }
                 z.putNextEntry(new ZipEntry("recovery-report.json"));try(InputStream in=report().openRead()){int n;while((n=in.read(b))!=-1){checkStop();z.write(b,0,n);}}z.closeEntry();
-                z.putNextEntry(new ZipEntry("README.txt"));z.write("Phoenix Recovery: originals and recovered/derived resources; see report for provenance and versions. Not a runnable game; no backend. Review files before sharing.".getBytes(StandardCharsets.UTF_8));z.closeEntry();checkStop();
+                z.putNextEntry(new ZipEntry("client-index.json"));z.write(dependency.toString().getBytes(StandardCharsets.UTF_8));z.closeEntry();
+                z.putNextEntry(new ZipEntry("README.txt"));z.write("Phoenix Recovery: see recovery-report.json for provenance and client-index.json for actual ZIP paths, static dependencies, missing files and alternate versions. Editable export preserves source bytes; URLs are not rewritten. Not a runnable game; no backend. Review files before sharing.".getBytes(StandardCharsets.UTF_8));z.closeEntry();checkStop();
             }
             ok=true;post("ZIP сохранён. Оригиналы и отчёт сохранены в проекте.");
         }finally{

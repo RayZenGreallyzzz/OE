@@ -80,13 +80,33 @@ fn shade_pbr(base: vec3<f32>,normal: vec3<f32>,world: vec3<f32>,visibility: f32)
     }
     return srgb_encode(linear);
 }
+// One-mip legacy assets keep exact nearest filtering. Full-quality
+// assets carry their original level zero and generated mip levels.
+fn bilinear_level(t:texture_2d<f32>,uv:vec2<f32>,level:u32)->vec4<f32>{
+    let dims=vec2<i32>(textureDimensions(t,i32(level)));
+    let xy=clamp(uv,vec2<f32>(0.0),vec2<f32>(1.0))*vec2<f32>(dims-vec2<i32>(1));
+    let p=vec2<i32>(floor(xy));let q=min(p+vec2<i32>(1),dims-vec2<i32>(1));
+    let f=fract(xy);
+    let a=mix(textureLoad(t,p,i32(level)),textureLoad(t,vec2<i32>(q.x,p.y),i32(level)),f.x);
+    let b=mix(textureLoad(t,vec2<i32>(p.x,q.y),i32(level)),textureLoad(t,q,i32(level)),f.x);
+    return mix(a,b,f.y);
+}
+fn filtered_texel(t:texture_2d<f32>,uv:vec2<f32>,du:vec2<f32>,dv:vec2<f32>)->vec4<f32>{
+    let dims=textureDimensions(t,0);let levels=textureNumLevels(t);
+    if levels==1u{
+        let xy=vec2<i32>(floor(clamp(uv,vec2<f32>(0.0),vec2<f32>(1.0))*vec2<f32>(dims-vec2<u32>(1u))+vec2<f32>(0.5)));
+        return textureLoad(t,xy,0);
+    }
+    let scale=vec2<f32>(dims);
+    let lod=clamp(log2(max(1.0,max(length(du*scale),length(dv*scale)))),0.0,f32(levels-1u));
+    let a=u32(floor(lod));let b=min(a+1u,levels-1u);
+    return mix(bilinear_level(t,uv,a),bilinear_level(t,uv,b),fract(lod));
+}
 @fragment
 fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
-    // Match CPU Texture::sample: nearest on [0, size-1], top-left origin.
-    let dims = textureDimensions(tex, 0);
-    let xy = vec2<i32>(floor(clamp(fragment.uv, vec2<f32>(0.0), vec2<f32>(1.0))
-        * vec2<f32>(dims - vec2<u32>(1u)) + vec2<f32>(0.5)));
-    let texel = vec4<u32>(round(textureLoad(tex, xy, 0) * 255.0));
+    let du=dpdx(fragment.uv);
+    let dv=dpdy(fragment.uv);
+    let texel = vec4<u32>(round(filtered_texel(tex,fragment.uv,du,dv) * 255.0));
     let tint = vec4<u32>(round(params.color * 255.0));
     // Match CPU integer truncation, not round-to-nearest UNORM modulation.
     let rgba = (texel * tint) / vec4<u32>(255u);
@@ -96,8 +116,6 @@ fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
     // Derivatives are evaluated unconditionally for uniform control flow.
     let dx=dpdx(fragment.world);
     let dy=dpdy(fragment.world);
-    let du=dpdx(fragment.uv);
-    let dv=dpdy(fragment.uv);
     let n = cross(dy,dx);
     var mapped=safe_normal(n);
     let det=du.x*dv.y-du.y*dv.x;
@@ -107,10 +125,7 @@ fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
         let t=safe_normal(tangent-mapped*dot(mapped,tangent));
         let b0=cross(mapped,t);
         let b=b0*select(-1.0,1.0,dot(b0,bitangent)>=0.0);
-        let dims=textureDimensions(normal_tex,0);
-        let xy=vec2<i32>(floor(clamp(fragment.uv,vec2<f32>(0.0),vec2<f32>(1.0))
-            *vec2<f32>(dims-vec2<u32>(1u))+vec2<f32>(0.5)));
-        let local=textureLoad(normal_tex,xy,0).rgb*2.0-vec3<f32>(1.0);
+        let local=filtered_texel(normal_tex,fragment.uv,du,dv).rgb*2.0-vec3<f32>(1.0);
         let candidate=t*local.x+b*local.y+mapped*local.z;
         if dot(t,t)>0.5 && dot(candidate,candidate)>1e-8 {
             mapped=safe_normal(candidate);
@@ -146,10 +161,7 @@ fn vs_shadow(@location(0) position:vec3<f32>, @location(1) uv:vec2<f32>) -> Shad
 }
 @fragment
 fn fs_shadow(input:ShadowVertex) {
-    let dims=textureDimensions(tex,0);
-    let xy=vec2<i32>(floor(clamp(input.uv,vec2<f32>(0.0),vec2<f32>(1.0))
-        *vec2<f32>(dims-vec2<u32>(1u))+vec2<f32>(0.5)));
-    let a=u32(round(textureLoad(tex,xy,0).a*255.0));
+    let a=u32(round(filtered_texel(tex,input.uv,dpdx(input.uv),dpdy(input.uv)).a*255.0));
     let tint=u32(round(params.color.a*255.0));
     if params.alpha_mode.x==1.0 && a*tint/255u<128u {discard;}
 }

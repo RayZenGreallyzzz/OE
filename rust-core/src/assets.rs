@@ -37,24 +37,66 @@ impl Mesh{
     pub fn vertices(&self)->&[Vertex]{&self.vertices}
     pub fn indices(&self)->&[u32]{&self.indices}
 }
-pub struct Texture {width:u32,height:u32,rgba:Vec<u8>,_reservation:Reservation}
+struct MipLevel{width:u32,height:u32,rgba:Vec<u8>,_reservation:Reservation}
+pub struct Texture {width:u32,height:u32,rgba:Vec<u8>,mips:Vec<MipLevel>,_reservation:Reservation}
+fn bilinear(width:u32,height:u32,rgba:&[u8],uv:Vec2)->[u8;4]{
+    let x=uv.x.clamp(0.,1.)*(width-1) as f32;
+    let y=uv.y.clamp(0.,1.)*(height-1) as f32;
+    let x0=x.floor() as usize;let y0=y.floor() as usize;
+    let x1=(x0+1).min(width as usize-1);let y1=(y0+1).min(height as usize-1);
+    let (u,v)=(x-x0 as f32,y-y0 as f32);
+    let pixel=|x:usize,y:usize,c:usize|f32::from(rgba[(y*width as usize+x)*4+c]);
+    std::array::from_fn(|c|{
+        let a=pixel(x0,y0,c)*(1.-u)+pixel(x1,y0,c)*u;
+        let b=pixel(x0,y1,c)*(1.-u)+pixel(x1,y1,c)*u;
+        (a*(1.-v)+b*v).round() as u8
+    })
+}
+fn mip_chain(mut w:u32,mut h:u32,base:&[u8],budget:&Budget)->Result<Vec<MipLevel>,AssetError>{
+    let mut levels:Vec<MipLevel>=Vec::new();
+    levels.try_reserve_exact((u32::BITS-w.max(h).leading_zeros()).saturating_sub(1) as usize).map_err(|_|AssetError::Allocation)?;
+    while w>1||h>1{
+        let nw=(w/2).max(1);let nh=(h/2).max(1);
+        let bytes=(nw as usize).checked_mul(nh as usize).and_then(|n|n.checked_mul(4)).ok_or(AssetError::Invalid)?;
+        let reservation=budget.reserve(bytes).map_err(|_|AssetError::Budget)?;
+        let src=levels.last().map_or(base,|m|m.rgba.as_slice());
+        let mut rgba=Vec::new();rgba.try_reserve_exact(bytes).map_err(|_|AssetError::Allocation)?;
+        for y in 0..nh{for x in 0..nw{
+            // Partition odd dimensions as well: no edge texels are discarded.
+            let x0=u64::from(x)*u64::from(w)/u64::from(nw);let x1=u64::from(x+1)*u64::from(w)/u64::from(nw);
+            let y0=u64::from(y)*u64::from(h)/u64::from(nh);let y1=u64::from(y+1)*u64::from(h)/u64::from(nh);
+            let mut sum=[0u32;4];let mut count=0u32;
+            for yy in y0..y1{for xx in x0..x1{
+                let i=(yy as usize*w as usize+xx as usize)*4;
+                for c in 0..4{sum[c]+=u32::from(src[i+c]);}count+=1;
+            }}
+            rgba.extend(sum.map(|v|((v+count/2)/count) as u8));
+        }}
+        levels.push(MipLevel{width:nw,height:nh,rgba,_reservation:reservation});
+        w=nw;h=nh;
+    }
+    Ok(levels)
+}
 impl Texture{
     pub fn width(&self)->u32{self.width}
     pub fn height(&self)->u32{self.height}
     pub fn rgba(&self)->&[u8]{&self.rgba}
     /// Bilinear clamp filtering, opt-in for higher quality preview.
-    pub fn sample_linear(&self,uv:Vec2)->[u8;4]{
-        let x=uv.x.clamp(0.,1.)*(self.width-1) as f32;
-        let y=uv.y.clamp(0.,1.)*(self.height-1) as f32;
-        let x0=x.floor() as usize;let y0=y.floor() as usize;
-        let x1=(x0+1).min(self.width as usize-1);let y1=(y0+1).min(self.height as usize-1);
-        let (u,v)=(x-x0 as f32,y-y0 as f32);
-        let pixel=|x:usize,y:usize,c:usize|f32::from(self.rgba[(y*self.width as usize+x)*4+c]);
-        std::array::from_fn(|c|{
-            let a=pixel(x0,y0,c)*(1.-u)+pixel(x1,y0,c)*u;
-            let b=pixel(x0,y1,c)*(1.-u)+pixel(x1,y1,c)*u;
-            (a*(1.-v)+b*v).round() as u8
-        })
+    pub fn sample_linear(&self,uv:Vec2)->[u8;4]{bilinear(self.width,self.height,&self.rgba,uv)}
+    pub fn mip_count(&self)->usize{1+self.mips.len()}
+    pub fn mip(&self,level:usize)->Option<(u32,u32,&[u8])>{
+        if level==0{Some((self.width,self.height,&self.rgba))}
+        else{self.mips.get(level-1).map(|m|(m.width,m.height,m.rgba.as_slice()))}
+    }
+    /// Trilinear sampling based on the projected texture footprint.
+    pub fn sample_filtered(&self,uv:Vec2,dx:Vec2,dy:Vec2)->[u8;4]{
+        if self.mips.is_empty(){return self.sample_linear(uv);}
+        let span=|d:Vec2|(d.x*self.width as f32).hypot(d.y*self.height as f32);
+        let lod=span(dx).max(span(dy)).max(1.).log2().clamp(0.,self.mips.len() as f32);
+        let lo=lod.floor() as usize;let hi=(lo+1).min(self.mips.len());let f=lod-lo as f32;
+        let sample=|i|{let (w,h,p)=self.mip(i).expect("mip level");bilinear(w,h,p,uv)};
+        let a=sample(lo);if lo==hi||f==0.{return a;}let b=sample(hi);
+        std::array::from_fn(|c|(f32::from(a[c])*(1.-f)+f32::from(b[c])*f).round() as u8)
     }
     pub fn sample(&self,uv:Vec2)->[u8;4]{
         let x=(uv.x.clamp(0.,1.)*(self.width-1) as f32).round() as usize;
@@ -110,7 +152,16 @@ impl Assets{
         let bytes=(width as usize).checked_mul(height as usize).and_then(|n|n.checked_mul(4)).ok_or(AssetError::Invalid)?;
         if width==0||height==0||width>16384||height>16384||bytes!=rgba.len(){return Err(AssetError::Invalid);}
         let reservation=self.budget.reserve(bytes).map_err(|_|AssetError::Budget)?;
-        self.textures.insert(id,Texture{width,height,rgba:copied(rgba)?,_reservation:reservation});Ok(())
+        self.textures.insert(id,Texture{width,height,rgba:copied(rgba)?,mips:Vec::new(),_reservation:reservation});Ok(())
+    }
+    /// Full-resolution source plus optional generated mip chain. No resampling
+    /// of level zero. Fail transactionally when memory is insufficient.
+    pub fn add_texture_filtered(&mut self,id:TextureId,width:u32,height:u32,rgba:&[u8])->Result<(),AssetError>{
+        self.add_texture(id,width,height,rgba)?;
+        match mip_chain(width,height,rgba,&self.budget){
+            Ok(mips)=>{self.textures.get_mut(&id).expect("inserted").mips=mips;Ok(())}
+            Err(e)=>{self.textures.remove(&id);Err(e)}
+        }
     }
     pub fn add_material(&mut self,id:MaterialId,material:Material)->Result<(),AssetError>{
         if self.materials.contains_key(&id){return Err(AssetError::Duplicate);}
@@ -220,4 +271,14 @@ mod normal_map_tests{
         a.remove_material(MaterialId(1));assert_eq!(a.remove_texture(TextureId(1)),Ok(true));
         assert_eq!(b.used(),0);
     }
+}
+
+#[cfg(test)]
+mod mip_tests{
+ use super::*;
+ #[test]fn source_preserved_and_odd_edges_included(){
+ let b=Budget::new(1024);let mut a=Assets::new(b.clone(),1);let pixels=[0,0,0,255, 0,0,0,255, 255,255,255,255];
+ a.add_texture_filtered(TextureId(1),3,1,&pixels).unwrap();let t=a.texture(TextureId(1)).unwrap();assert_eq!(t.rgba(),&pixels);assert_eq!(t.mip(1).unwrap(),(1,1,&[85,85,85,255][..]));assert_eq!(t.sample_filtered(Vec2::new(0.,0.),Vec2::new(1.,0.),Vec2::new(0.,0.)),[85,85,85,255]);drop(a);assert_eq!(b.used(),0);
+ }
+ #[test]fn mip_budget_failure_is_transactional(){let b=Budget::new(16);let mut a=Assets::new(b.clone(),1);assert_eq!(a.add_texture_filtered(TextureId(1),2,2,&[255;16]),Err(AssetError::Budget));assert!(a.is_empty());assert_eq!(b.used(),0);}
 }

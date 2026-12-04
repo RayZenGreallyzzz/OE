@@ -130,7 +130,7 @@ impl SceneEditor{
                 self.next_group_material=self.next_group_material.checked_sub(1).filter(|v|*v>u64::MAX/2).ok_or("Group material IDs exhausted")?;
                 let texture=if let Some(image)=&m.image{
                     let id=TextureId(self.next_texture);self.next_texture=self.next_texture.checked_add(1).ok_or("Texture ID exhausted")?;
-                    self.assets.add_texture(id,image.width(),image.height(),image.rgba()).map_err(|e|format!("{e:?}"))?;
+                    self.assets.add_texture_filtered(id,image.width(),image.height(),image.rgba()).map_err(|e|format!("{e:?}"))?;
                     textures.push(id);Some(id)
                 }else{None};
                 self.assets.add_material(material,Material{color:m.color,texture}).map_err(|e|format!("{e:?}"))?;
@@ -176,7 +176,7 @@ impl SceneEditor{
         let image=image.ok_or("Missing material texture")?;
         let id=TextureId(self.next_texture);
         let next=self.next_texture.checked_add(1).ok_or("Texture ID exhausted")?;
-        self.assets.add_texture(id,image.width(),image.height(),image.rgba()).map_err(|e|format!("{e:?}"))?;
+        self.assets.add_texture_filtered(id,image.width(),image.height(),image.rgba()).map_err(|e|format!("{e:?}"))?;
         self.textures.insert(source.to_owned(),id);self.next_texture=next;Ok(id)
     }
     fn collect_unused(&mut self){

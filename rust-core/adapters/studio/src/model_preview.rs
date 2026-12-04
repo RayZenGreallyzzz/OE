@@ -4,7 +4,7 @@ use oe_core::{assets::{Assets,AlphaMode,TextureId},budget::Budget,camera::Camera
 use eframe::egui::{self,Vec2,TextureHandle,TextureOptions};
 use crate::rig_player::Playback;
 const MAX_TRIANGLES:usize=usize::MAX;
-pub struct ModelPreview{normalization:Mat4,total:usize,yaw:f32,pitch:f32,zoom:f32,dirty:bool,texture:Option<TextureHandle>,notice:String,playback:Playback,pinching:bool}
+pub struct ModelPreview{normalization:Mat4,total:usize,yaw:f32,pitch:f32,zoom:f32,dirty:bool,texture:Option<TextureHandle>,notice:String,playback:Playback,pinching:bool,textures:std::cell::RefCell<Option<Assets>>}
 impl ModelPreview{
     pub fn new(mesh:&ImportedMesh)->Self{
         let mut lo=[f64::INFINITY;3];let mut hi=[f64::NEG_INFINITY;3];
@@ -14,7 +14,7 @@ impl ModelPreview{
         let s=(1./extent) as f32;
         let normalization=Mat4{cols:[[s,0.,0.,0.],[0.,s,0.,0.],[0.,0.,s,0.],
             [(-center[0]/extent) as f32,(-center[1]/extent) as f32,(-center[2]/extent) as f32,1.]]};
-        Self{normalization,total:mesh.indices().len()/3,yaw:0.45,pitch:0.25,zoom:1.,dirty:true,texture:None,notice:String::new(),playback:Playback::default(),pinching:false}
+        Self{normalization,total:mesh.indices().len()/3,yaw:0.45,pitch:0.25,zoom:1.,dirty:true,texture:None,notice:String::new(),playback:Playback::default(),pinching:false,textures:std::cell::RefCell::new(None)}
     }
     fn frame(&self,mesh:&ImportedMesh,budget:&Budget,pixels:(u32,u32))->Result<Frame,String>{
         let q=Quat::from_axis_angle(Vec3::new(0.,1.,0.),self.yaw).unwrap()
@@ -25,11 +25,20 @@ impl ModelPreview{
         let mut frame=Frame::new(pixels.0,pixels.1,budget).map_err(|e|format!("{e:?}"))?;
         frame.set_linear_filter(true);
         frame.clear([15,20,31,255]);
-        if let Some(groups)=mesh.material_groups(){
-            let mut textures=Assets::new(budget.clone(),groups.materials.len());
-            for (i,m) in groups.materials.iter().enumerate(){
-                if let Some(image)=&m.image{textures.add_texture(TextureId(i as u64+1),image.width(),image.height(),image.rgba()).map_err(|e|format!("{e:?}"))?;}
+        let mut cache=self.textures.borrow_mut();
+        if cache.is_none(){
+            let mut textures=Assets::new(budget.clone(),mesh.material_groups().map_or(1,|g|g.materials.len()));
+            if let Some(groups)=mesh.material_groups(){
+                for (i,m) in groups.materials.iter().enumerate(){
+                    if let Some(image)=&m.image{textures.add_texture_filtered(TextureId(i as u64+1),image.width(),image.height(),image.rgba()).map_err(|e|format!("{e:?}"))?;}
+                }
+            }else if let Some(image)=mesh.material().and_then(|m|m.image.as_ref()){
+                textures.add_texture_filtered(TextureId(1),image.width(),image.height(),image.rgba()).map_err(|e|format!("{e:?}"))?;
             }
+            *cache=Some(textures);
+        }
+        let textures=cache.as_ref().expect("cached textures");
+        if let Some(groups)=mesh.material_groups(){
             for part in &groups.parts{
                 let m=&groups.materials[part.material];
                 frame.draw_mesh_preview_material(vertices,&mesh.indices()[part.indices.clone()],
@@ -39,15 +48,11 @@ impl ModelPreview{
             }
             return Ok(frame);
         }
-        let mut texture_assets=Assets::new(budget.clone(),1);
         let material=mesh.material();
-        if let Some(image)=material.and_then(|m|m.image.as_ref()){
-            texture_assets.add_texture(TextureId(1),image.width(),image.height(),image.rgba()).map_err(|e|format!("{e:?}"))?;
-        }
         let color=material.map_or([220,200,165,255],|m|m.color);
         let alpha=material.map_or(AlphaMode::Opaque,|m|m.alpha);
         frame.draw_mesh_preview_material(vertices,mesh.indices(),camera.view_projection()*self.normalization,
-            q.rotate(Vec3::new(0.4,0.7,1.)),color,texture_assets.texture(TextureId(1)),alpha,MAX_TRIANGLES)
+            q.rotate(Vec3::new(0.4,0.7,1.)),color,textures.texture(TextureId(1)),alpha,MAX_TRIANGLES)
             .map_err(|e|format!("Solid preview: {e:?}"))?;
         Ok(frame)
     }

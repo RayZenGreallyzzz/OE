@@ -240,8 +240,13 @@ impl Gpu {
                     if t.width()>device_limits.max_texture_dimension_2d || t.height()>device_limits.max_texture_dimension_2d {
                         return Err(TransferError::DeviceLimit);
                     }
-                    let pitch=mul(add(mul(t.width() as usize,4)?,255)?/256,256)?;
-                    (t.rgba().len(),mul(pitch,t.height() as usize)?)
+                    let mut bytes=0usize;let mut upload=0usize;
+                    for i in 0..t.mip_count(){
+                        let (w,h,p)=t.mip(i).expect("validated mip");
+                        let pitch=mul(add(mul(w as usize,4)?,255)?/256,256)?;
+                        bytes=add(bytes,p.len())?;upload=add(upload,mul(pitch,h as usize)?)?;
+                    }
+                    (bytes,upload)
                 } else {(4,256)};
                 resident=add(resident,bytes)?;
                 staging=add(staging,upload)?;
@@ -351,20 +356,23 @@ impl Gpu {
                 meshes.insert(id,ResidentMesh {vertex,index,indices:mesh.indices().len() as u32,bounds:mesh.bounds()});
             }
             for id in texture_ids {
-                let (tw,th,texels)=match id {
-                    Some(id)=>{let t=assets.texture(id).expect("preflight texture");(t.width(),t.height(),t.rgba())}
-                    None=>(1,1,&[255u8;4][..]),
-                };
+                let source=id.map(|id|assets.texture(id).expect("preflight texture"));
+                let (tw,th,levels)=source.map_or((1,1,1),|t|(t.width(),t.height(),t.mip_count()));
+                let white=[255u8;4];
                 let extent=wgpu::Extent3d {width:tw,height:th,depth_or_array_layers:1};
                 let texture=self.device.create_texture(&wgpu::TextureDescriptor {
-                    label:Some("oe resident texture"),size:extent,mip_level_count:1,sample_count:1,
+                    label:Some("oe resident texture"),size:extent,mip_level_count:levels as u32,sample_count:1,
                     dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,
                     usage:T::TEXTURE_BINDING|T::COPY_DST,view_formats:&[],
                 });
-                self.queue.write_texture(
-                    wgpu::ImageCopyTexture {texture:&texture,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
-                    texels,wgpu::ImageDataLayout {offset:0,bytes_per_row:Some(tw*4),rows_per_image:Some(th)},extent,
-                );
+                for level in 0..levels{
+                    let (w,h,texels)=source.map_or((1,1,&white[..]),|t|t.mip(level).expect("validated mip"));
+                    self.queue.write_texture(
+                        wgpu::ImageCopyTexture {texture:&texture,mip_level:level as u32,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
+                        texels,wgpu::ImageDataLayout {offset:0,bytes_per_row:Some(w*4),rows_per_image:Some(h)},
+                        wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1},
+                    );
+                }
                 let view=texture.create_view(&Default::default());
                 textures.insert(id,ResidentTexture {_texture:texture,view});
             }

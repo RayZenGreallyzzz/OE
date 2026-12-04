@@ -123,7 +123,19 @@ impl Frame{
                 let denom=u+v+w;
                 if !denom.is_finite()||denom<=0.{continue;}
                 let uv=(a.uv*u+b.uv*v+c.uv*w)*(1./denom);
-                let tex=if self.linear_filter{t.sample_linear(uv)}else{t.sample(uv)};
+                let tex=if self.linear_filter{
+                    // Perspective-correct one-pixel footprint. Mip levels
+                    // affect filtering only, never source geometry or level 0.
+                    let at=|x:f32,y:f32|{
+                        let u=edge(b,c,x,y)/area*a.inv_w;
+                        let v=edge(c,a,x,y)/area*b.inv_w;
+                        let w=edge(a,b,x,y)/area*c.inv_w;
+                        let d=u+v+w;
+                        if d.is_finite()&&d>0.{(a.uv*u+b.uv*v+c.uv*w)*(1./d)}else{uv}
+                    };
+                    if t.mip_count()>1{t.sample_filtered(uv,at(px+1.,py)-uv,at(px,py+1.)-uv)}
+                    else{t.sample_linear(uv)}
+                }else{t.sample(uv)};
                 for j in 0..4{rgba[j]=(u16::from(rgba[j])*u16::from(tex[j])/255) as u8;}
             }
             if cutout{if alpha!=AlphaMode::Opaque&&rgba[3]<128{continue;}rgba[3]=255;}

@@ -29,7 +29,9 @@ fn read_asset_store(path:&Path,budget:&Budget,library:Option<&Path>)->Result<Loa
     let mut extra=[0;1];
     if file.read(&mut extra).map_err(|e|e.to_string())?!=0{return Err("File changed during read".into());}
     let format=registry::detect(&b);
-    let raster=if format==Format::Unknown{oe_import::raster::detect(&b,path.extension().and_then(|s|s.to_str()))}else{None};
+    let hint=path.extension().and_then(|s|s.to_str());
+    let raster=if format==Format::Unknown{oe_import::raster::detect(&b,hint)}else{None};
+    let static_mesh=if format==Format::Unknown&&raster.is_none(){oe_import::static_mesh::detect(&b,hint)}else{None};
     let asset=match format{
         Format::Png=>decode_png(&b,PngLimits{max_input_bytes:size,max_dimension:16384,max_pixels:budget.available()/8,decoder_bytes:16*1024*1024},budget)
             .map(Asset::Image).map_err(|e|format!("{e:?}")),
@@ -37,11 +39,14 @@ fn read_asset_store(path:&Path,budget:&Budget,library:Option<&Path>)->Result<Loa
             .map(Asset::Mesh).map_err(|e|format!("{e:?}")),
         Format::Unknown=>match raster{
             Some(f)=>oe_import::raster::decode(&b,f,PngLimits{max_input_bytes:size,max_dimension:16384,max_pixels:budget.available()/8,decoder_bytes:32*1024*1024},budget).map(Asset::Image).map_err(|e|format!("{e:?}")),
-            None=>Err("Unsupported asset format".into()),
+            None=>match static_mesh{
+                Some(f)=>oe_import::static_mesh::decode(&b,f,GlbLimits{max_input_bytes:size,max_vertices:budget.available()/std::mem::size_of::<oe_core::assets::Vertex>(),max_indices:budget.available()/4,..GlbLimits::default()},budget).map(Asset::Mesh).map_err(|e|format!("{e:?}")),
+                None=>Err("Unsupported asset format".into()),
+            },
         },
     }?;
     let saved=if let Some(root)=library{
-        let extension=match format{Format::Png=>"png",Format::Glb=>"glb",Format::Unknown=>raster.and_then(oe_import::raster::extension).ok_or("Unsupported raster type")?};
+        let extension=match format{Format::Png=>"png",Format::Glb=>"glb",Format::Unknown=>raster.and_then(oe_import::raster::extension).or_else(||static_mesh.map(oe_import::static_mesh::extension)).ok_or("Unsupported asset type")?};
         let name=path.file_name().unwrap_or_default().to_string_lossy();
         Some(crate::library::store(root,&name,extension,&b).map_err(|e|format!("Library save failed: {e}"))?)
     }else{None};
@@ -159,7 +164,7 @@ impl Imports{
     pub fn show(&mut self,ui:&mut egui::Ui,lang:Language)->bool{
         let mut add=false;
         ui.heading(lang.text("Batch import"));
-        ui.label(lang.text("Raster images and static GLB scene geometry"));
+        ui.label(lang.text("Raster images and static GLB / OBJ / STL geometry"));
         #[cfg(target_os="android")]
         if ui.add_enabled(self.idle()&&self.owned_batch.is_none(),egui::Button::new(lang.text("Select multiple files"))).clicked(){
             if let Err(e)=crate::android_picker::open(){self.notice=e;}
@@ -186,7 +191,7 @@ impl Imports{
         let mut selected=None;
         for (i,e) in self.entries.iter().enumerate(){
             let details=match &e.result{Ok(Asset::Image(img))=>format!("{} {}×{}",lang.text("Image"),img.width(),img.height()),
-                Ok(Asset::Mesh(m))=>format!("GLB · {} {}{}",m.indices().len()/3,lang.text("Triangles"),if m.material_warning().is_some(){" ⚠"}else{""}),Err(e)=>e.clone()};
+                Ok(Asset::Mesh(m))=>format!("{} · {} {}{}",e.saved.as_ref().and_then(|p|p.extension()).and_then(|s|s.to_str()).unwrap_or("mesh").to_ascii_uppercase(),m.indices().len()/3,lang.text("Triangles"),if m.material_warning().is_some(){" ⚠"}else{""}),Err(e)=>e.clone()};
             if ui.selectable_label(self.selected==Some(i),format!("{} {} · {}",if e.result.is_ok(){"✓"}else{"×"},e.name,details)).clicked(){selected=Some(i);}
         }
         if let Some(i)=selected{self.select(i,ui.ctx());}

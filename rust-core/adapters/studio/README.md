@@ -945,3 +945,25 @@ New scene hierarchy, limits, direct-placement and format regression tests.
 This is a source candidate; CI and physical device QA required before
 distribution. Further format priorities: OBJ/MTL, glTF + external files,
 FBX, STL, PLY, DAE, SVG, PSD, DDS/KTX2, audio and animation.
+
+### V26 material/format follow-up
+Importer dependency lock synchronized from Studio build graph; Android
+locked import check passed. Raster round-trip test failure is being
+diagnosed (new test reports individual codec). Static GLB assets with
+a common material now decode embedded PNG/JPEG base-color texture,
+base color factor (linear to sRGB approximation), scalar metallic,
+roughness and alpha mode. Preview applies texture and face lighting,
+CPU alpha uses mask. Scene placement, duplicate and restore reuse the
+embedded texture, with per-object editable material and reset to
+imported defaults. Multiple distinct materials or unsupported embedded
+image give an explicit geometry-only warning; extra material channels,
+custom alpha cutoff and sampler differences are warned about. No
+skinning or animation evaluation. Source textures copied into budgeted
+preview storage; no external path resolution. Scene triangle cap raised
+to one million (not a measured device performance guarantee).
+OBJ supports static triangles and convex planar quads, UV and negative
+indices; MTL and normals not evaluated. STL supports strict ASCII and
+binary triangles, no STL color attributes. Original bytes preserved,
+scene placement and project reload share existing library flow.
+No FBX, glTF external resources, rig/animation or complete multi-material
+implementation yet. No new APK distributed. CI pending.

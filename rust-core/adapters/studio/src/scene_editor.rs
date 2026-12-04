@@ -44,7 +44,7 @@ pub struct Record{
 }
 fn image_source(s:&str)->bool{s.rsplit_once('.').is_some_and(|(_,ext)|oe_import::raster::is_image_extension(ext))}
 pub fn valid_source(s:&str)->bool{
-    s=="cube"||(!s.is_empty()&&s.len()<=240&&(s.ends_with(".glb")||image_source(s))&&
+    s=="cube"||(!s.is_empty()&&s.len()<=240&&(s.rsplit_once('.').is_some_and(|(_,ext)|oe_import::static_mesh::is_mesh_extension(ext))||image_source(s))&&
         s.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'|b'.'))&&
         !s.starts_with('.'))
 }

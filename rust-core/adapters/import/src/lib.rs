@@ -3,6 +3,7 @@
 pub mod glb;
 pub mod registry;
 pub mod raster;
+pub mod static_mesh;
 use oe_core::{assets::{Assets,AssetError,TextureId},budget::{Budget,BudgetExceeded,Reservation}};
 use png::{ColorType,BitDepth,Decoder,Transformations};
 use std::io::Cursor;

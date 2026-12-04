@@ -32,6 +32,9 @@ impl ImportedMesh {
     pub fn indices(&self)->&[u32]{&self.indices}
     pub fn material(&self)->Option<&ImportedMaterial>{self.material.as_ref()}
     pub fn material_warning(&self)->Option<&'static str>{self.material_warning}
+    pub(crate) fn from_geometry(vertices:Vec<Vertex>,indices:Vec<u32>,reservation:Reservation,warning:Option<&'static str>)->Self{
+        Self{vertices,indices,_reservation:reservation,material:None,material_warning:warning}
+    }
 }
 fn add(a:usize,b:usize)->Result<usize,GlbError>{a.checked_add(b).ok_or(GlbError::Overflow)}
 fn mul(a:usize,b:usize)->Result<usize,GlbError>{a.checked_mul(b).ok_or(GlbError::Overflow)}
@@ -656,6 +659,24 @@ mod tests{
             texture:Some(oe_core::assets::TextureId(1))}
     }
     fn png_limits()->crate::PngLimits{crate::PngLimits{decoder_bytes:1024*1024,..crate::PngLimits::default()}}
+    #[test]
+    fn scene_asset_common_material_and_mixed_warning(){
+        let (mut j,bin)=embedded_fixture(200);let b=Budget::new(64*1024*1024);
+        j["materials"][0]["alphaMode"]=json!("BLEND");
+        j["materials"][0]["pbrMetallicRoughness"]["metallicFactor"]=json!(0.2);
+        j["materials"][0]["pbrMetallicRoughness"]["roughnessFactor"]=json!(0.4);
+        let mesh=decode_glb_asset(&pack(&j,&bin),limits(),&b).unwrap();
+        let m=mesh.material().unwrap();
+        assert_eq!(m.color,[188,255,137,255]);assert_eq!((m.metallic,m.roughness),(51,102));
+        assert_eq!(m.alpha,oe_core::assets::AlphaMode::Blend);
+        assert_eq!(m.image.as_ref().unwrap().rgba(),&[20,180,90,200]);
+        assert!(mesh.material_warning().is_none());drop(mesh);assert_eq!(b.used(),0);
+        let mut part=j["meshes"][0]["primitives"][0].clone();part.as_object_mut().unwrap().remove("material");
+        j["meshes"][0]["primitives"].as_array_mut().unwrap().push(part);
+        let mesh=decode_glb_asset(&pack(&j,&bin),limits(),&b).unwrap();
+        assert_eq!(mesh.indices().len(),6);assert!(mesh.material().is_none());assert!(mesh.material_warning().is_some());
+        drop(mesh);assert_eq!(b.used(),0);
+    }
     #[test]
     fn embedded_base_color_and_texture(){
         let (j,bin)=embedded_fixture(255);let b=budget();

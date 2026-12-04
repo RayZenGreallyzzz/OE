@@ -484,7 +484,7 @@ impl SceneEditor{
         }
         let touch=ui.input(|i|i.multi_touch());
         if let Some(touch)=touch{
-            if self.pinching||rect.contains(touch.start_pos)||rect.contains(touch.center_pos){
+            if self.pinching||rect.contains(touch.start_pos){
                 if !self.pinching{self.finish_gesture();self.pinching=true;}
                 self.camera_distance=viewport::zoom_distance(self.camera_distance,touch.zoom_delta);
                 self.camera_center=self.camera_center+viewport::pan_delta(camera,touch.translation_delta,self.camera_distance,rect.height());

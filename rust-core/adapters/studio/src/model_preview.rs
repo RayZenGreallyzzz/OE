@@ -86,7 +86,7 @@ impl ModelPreview{
         if let Some(t)=&self.texture{
             let response=ui.add(egui::Image::new((t.id(),Vec2::new(width,width*9./16.))).sense(egui::Sense::drag()));
             if let Some(touch)=ui.input(|i|i.multi_touch()){
-                if self.pinching||response.rect.contains(touch.start_pos)||response.rect.contains(touch.center_pos){
+                if self.pinching||response.rect.contains(touch.start_pos){
                     self.pinching=true;
                     if touch.zoom_delta.is_finite()&&touch.zoom_delta>0.{self.zoom=(self.zoom*touch.zoom_delta).clamp(0.3,8.);self.dirty=true;ui.ctx().request_repaint();}
                     return;

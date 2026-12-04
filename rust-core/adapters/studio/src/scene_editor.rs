@@ -75,7 +75,7 @@ pub struct SceneEditor{
     draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,camera_center:Vec3,grid_floor:f32,
     tool:Tool,grid:bool,snap:bool,history:History,gesture:Option<Gesture>,pinching:bool,uniform_scale:bool,view_only:bool,viewport_quality:Option<crate::state::Profile>,viewport_pixels:(u32,u32),
     vfx:vfx::Preview,
-    gpu:Option<AsyncPreview>,display_camera:Option<Camera>,submitted_camera:Option<Camera>,lit:bool,pbr:bool,shadows:bool,hdr:bool,sky:bool,hdr_settings:HdrSettings,background:[u8;4],ambient:f32,light_yaw:f32,light_elevation:f32,backend_notice:String,
+    gpu:Option<AsyncPreview>,gpu_attempted:bool,display_camera:Option<Camera>,submitted_camera:Option<Camera>,lit:bool,pbr:bool,shadows:bool,hdr:bool,sky:bool,hdr_settings:HdrSettings,background:[u8;4],ambient:f32,light_yaw:f32,light_elevation:f32,backend_notice:String,
 }
 impl SceneEditor{
     pub fn new(budget:Budget)->Self{
@@ -84,7 +84,7 @@ impl SceneEditor{
             groups:BTreeMap::new(),next_group_material:u64::MAX-1024,rigs:BTreeMap::new(),rig_players:BTreeMap::new(),
             embedded:BTreeMap::new(),next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,camera_center:Vec3::new(0.,1.,0.),grid_floor:0.,
             tool:Tool::default(),grid:true,snap:false,history:History::default(),gesture:None,pinching:false,uniform_scale:true,view_only:false,viewport_quality:None,viewport_pixels:(384,216),vfx:vfx::Preview::new(),
-            gpu:None,display_camera:None,submitted_camera:None,lit:true,pbr:true,shadows:false,hdr:false,sky:true,hdr_settings:HdrSettings::default(),background:[15,20,31,255],ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
+            gpu:None,gpu_attempted:false,display_camera:None,submitted_camera:None,lit:true,pbr:true,shadows:false,hdr:false,sky:true,hdr_settings:HdrSettings::default(),background:[15,20,31,255],ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
     }
     pub fn records(&self)->Vec<Record>{self.objects.iter().map(|o|o.record.clone()).collect()}
     fn ensure_mesh(&mut self,source:&str,mesh:Option<&ImportedMesh>,image:Option<&oe_import::ImportedImage>)->Result<MeshId,String>{
@@ -663,6 +663,13 @@ impl SceneEditor{
     }
     pub fn show(&mut self,ui:&mut egui::Ui,lang:Language,profile:crate::state::Profile,root:Option<&Path>){
         ui.heading(lang.text("Editable scene"));
+        if !self.gpu_attempted{
+            self.gpu_attempted=true;
+            match AsyncPreview::new(self.budget.clone(),false){
+                Ok(gpu)=>{self.gpu=Some(gpu);self.dirty=true;}
+                Err(e)=>self.backend_notice=format!("GPU initialization failed: {e}"),
+            }
+        }
         ui.horizontal_wrapped(|ui|{
             if ui.add_sized([46.,36.],egui::Button::new("−")).clicked(){self.camera_distance=viewport::zoom_distance(self.camera_distance,0.8);self.dirty=true;}
             if ui.add_sized([46.,36.],egui::Button::new("+")).clicked(){self.camera_distance=viewport::zoom_distance(self.camera_distance,1.25);self.dirty=true;}

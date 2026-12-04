@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="game.oe.studio" android:versionCode="32" android:versionName="0.1-inferno-smooth-shading">
+    package="game.oe.studio" android:versionCode="36" android:versionName="0.1-inferno-graphics-integration">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00400000" android:required="true" />
     <application android:label="OE Studio INFERNO" android:icon="@drawable/inferno_icon" android:roundIcon="@drawable/inferno_icon" android:hasCode="true" android:allowBackup="false"

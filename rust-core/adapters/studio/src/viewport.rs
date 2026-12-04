@@ -127,6 +127,13 @@ pub fn angle_delta(center:Pos2,start:Pos2,now:Pos2)->f32{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn viewport_keeps_room_for_inspector(){
+        for h in [180.,300.,560.,1000.]{
+            let normal=viewport_height(h,false);let large=viewport_height(h,true);
+            assert!(normal>=24.&&normal<=h-70.);
+            assert!(large>normal&&large<h);
+        }
+    }
     #[test]fn camera_fit_and_grid_cover_small_and_large_models(){
         use oe_core::{assets::Bounds,math::Transform};
         for size in [0.0001f32,0.01,1.,1000.]{

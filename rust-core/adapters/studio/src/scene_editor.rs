@@ -614,6 +614,7 @@ impl SceneEditor{
         let size=[w as usize,h as usize];
         let img={
             let mut frame=Frame::new(w,h,&self.budget).map_err(|e|format!("{e:?}"))?;
+            frame.set_linear_filter(matches!(profile,crate::state::Profile::High|crate::state::Profile::Ultra));
             frame.clear(self.background);
             frame.draw_cutout(&self.assets,&self.draws,vp,limits.max_triangles).map_err(|e|format!("Scene preview: {e:?}"))?;
             egui::ColorImage::from_rgba_unmultiplied(size,frame.rgba())
@@ -681,6 +682,7 @@ impl SceneEditor{
         // Viewport sits outside the inspector scroll area, so touch
         // gestures and mouse wheel never compete with panel scrolling.
         self.viewport(ui,lang);
+        if !self.backend_notice.is_empty(){ui.colored_label(Color32::LIGHT_RED,&self.backend_notice);}
         if !self.notice.is_empty(){ui.colored_label(Color32::LIGHT_RED,&self.notice);}
         if self.view_only{if self.dirty{ui.ctx().request_repaint();}return;}
         egui::ScrollArea::vertical().id_source("editable_inspector").show(ui,|ui|{

@@ -42,6 +42,20 @@ impl Texture{
     pub fn width(&self)->u32{self.width}
     pub fn height(&self)->u32{self.height}
     pub fn rgba(&self)->&[u8]{&self.rgba}
+    /// Bilinear clamp filtering, opt-in for higher quality preview.
+    pub fn sample_linear(&self,uv:Vec2)->[u8;4]{
+        let x=uv.x.clamp(0.,1.)*(self.width-1) as f32;
+        let y=uv.y.clamp(0.,1.)*(self.height-1) as f32;
+        let x0=x.floor() as usize;let y0=y.floor() as usize;
+        let x1=(x0+1).min(self.width as usize-1);let y1=(y0+1).min(self.height as usize-1);
+        let (u,v)=(x-x0 as f32,y-y0 as f32);
+        let pixel=|x:usize,y:usize,c:usize|f32::from(self.rgba[(y*self.width as usize+x)*4+c]);
+        std::array::from_fn(|c|{
+            let a=pixel(x0,y0,c)*(1.-u)+pixel(x1,y0,c)*u;
+            let b=pixel(x0,y1,c)*(1.-u)+pixel(x1,y1,c)*u;
+            (a*(1.-v)+b*v).round() as u8
+        })
+    }
     pub fn sample(&self,uv:Vec2)->[u8;4]{
         let x=(uv.x.clamp(0.,1.)*(self.width-1) as f32).round() as usize;
         let y=(uv.y.clamp(0.,1.)*(self.height-1) as f32).round() as usize;

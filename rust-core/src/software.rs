@@ -4,7 +4,7 @@ use crate::{assets::{AlphaMode,Assets,Texture},budget::{Budget,Reservation},math
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum RasterError{Dimensions,Budget,Allocation,MissingAsset,TriangleLimit}
-pub struct Frame{width:u32,height:u32,rgba:Vec<u8>,depth:Vec<f32>,_reservation:Reservation}
+pub struct Frame{width:u32,height:u32,rgba:Vec<u8>,depth:Vec<f32>,linear_filter:bool,_reservation:Reservation}
 #[derive(Clone,Copy)]
 struct Clip{p:[f32;4],uv:Vec2}
 #[derive(Clone,Copy)]
@@ -16,8 +16,9 @@ impl Frame{
         let reservation=budget.reserve(n*8).map_err(|_|RasterError::Budget)?;
         let mut rgba=Vec::new();rgba.try_reserve_exact(n*4).map_err(|_|RasterError::Allocation)?;rgba.resize(n*4,0);
         let mut depth=Vec::new();depth.try_reserve_exact(n).map_err(|_|RasterError::Allocation)?;depth.resize(n,f32::INFINITY);
-        Ok(Self{width,height,rgba,depth,_reservation:reservation})
+        Ok(Self{width,height,rgba,depth,linear_filter:false,_reservation:reservation})
     }
+    pub fn set_linear_filter(&mut self,enabled:bool){self.linear_filter=enabled;}
     pub fn width(&self)->u32{self.width}
     pub fn height(&self)->u32{self.height}
     pub fn rgba(&self)->&[u8]{&self.rgba}
@@ -121,7 +122,7 @@ impl Frame{
                 let denom=u+v+w;
                 if !denom.is_finite()||denom<=0.{continue;}
                 let uv=(a.uv*u+b.uv*v+c.uv*w)*(1./denom);
-                let tex=t.sample(uv);
+                let tex=if self.linear_filter{t.sample_linear(uv)}else{t.sample(uv)};
                 for j in 0..4{rgba[j]=(u16::from(rgba[j])*u16::from(tex[j])/255) as u8;}
             }
             if cutout{if alpha!=AlphaMode::Opaque&&rgba[3]<128{continue;}rgba[3]=255;}

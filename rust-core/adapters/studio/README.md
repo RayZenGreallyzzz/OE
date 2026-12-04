@@ -995,6 +995,9 @@ parts, static fallback, scene deformation and bounds/release. Latest
 source requires CI and device testing before signed APK distribution.
 
 
+### V28 — fixed scene workspace
+Viewport and its touch/mouse controls stay above the independently scrolling inspector. Rendering, camera, object properties and material controls have collapsible panels. Scene quality override selects Auto/Eco/Balanced/High/Ultra (up to 960×540); High/Ultra enable bilinear CPU texture sampling. The original nearest-filter reference API is unchanged. New layout and filtering require CI and real device validation; no claim of FPS or GPU skinning improvement.
+
 ### V27 — viewport repair (tablet feedback)
 Camera no longer uses a fixed 2–30 world-unit range. Fit uses the
 selected mesh bounds after applying its actual transform, with scale-

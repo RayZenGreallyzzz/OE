@@ -561,6 +561,8 @@ impl SceneEditor{
     }
     pub(crate) fn render(&mut self,ctx:&egui::Context,profile:crate::state::Profile)->Result<(),String>{
         let (w,h)=self.viewport_pixels;
+        let max=ctx.input(|i|i.max_texture_side);
+        if w as usize>max||h as usize>max{return Err(format!("Viewport {w}×{h} exceeds display texture limit {max}; select a smaller preview manually."));}
         if let Some(gpu)=&mut self.gpu{
             match gpu.poll(){
                 Ok(Some(image))=>{
@@ -667,7 +669,7 @@ impl SceneEditor{
             }
         });
         let profile=self.viewport_quality.unwrap_or(profile);
-        ui.label(lang.text("Full source geometry and textures"));
+        ui.label(format!("{} — {} × {}",lang.text("Full source geometry and textures"),self.viewport_pixels.0,self.viewport_pixels.1));
         ui.horizontal_wrapped(|ui|{
             for (tool,label) in [(Tool::Orbit,"Orbit"),(Tool::Move,"Move"),(Tool::Rotate,"Rotate"),(Tool::Scale,"Scale")]{
                 if ui.selectable_value(&mut self.tool,tool,lang.text(label)).changed(){self.finish_gesture();}

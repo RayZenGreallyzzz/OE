@@ -77,6 +77,10 @@ impl ModelPreview{
         let pixels=crate::viewport::native_pixels(size,ui.ctx().pixels_per_point());
         if self.texture.as_ref().map(|t|t.size())!=Some([pixels.0 as usize,pixels.1 as usize]){self.dirty=true;}
         ui.label(format!("{} × {}",pixels.0,pixels.1));
+        let max=ui.input(|i|i.max_texture_side);
+        if pixels.0 as usize>max||pixels.1 as usize>max{
+            ui.colored_label(egui::Color32::LIGHT_RED,format!("Viewport {}×{} exceeds display texture limit {max}",pixels.0,pixels.1));return;
+        }
         if self.dirty{
             self.dirty=false;
             match self.frame(mesh,budget,pixels){

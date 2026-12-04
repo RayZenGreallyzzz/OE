@@ -1011,3 +1011,6 @@ step buttons. Tests cover rendering tiny and large imported triangles
 physical touch testing; the reported specific character was not
 available as an original GLB fixture. AI Hub is postponed until this
 viewport repair is validated.
+
+### V29 — native-quality viewport
+Default scene and resource model rendering use physical viewport pixels (logical size × display scale), not fixed 384×216. Scene fills available width independently of height; projection and GPU sky use actual aspect ratio. Native is the default; lower resolution is an explicit manual scene choice. CPU linear texture filtering is always enabled in these previews. No per-frame triangle/draw cap in Studio; existing resource validation, checked allocation and shared memory budget remain. CPU frame size uses checked allocation rather than a 4096 cap; GPU uses actual device texture limits. Unsupported GLB channels and skinning limitations remain explicit. Original mesh/texture data are not resampled. CI and device test pending.

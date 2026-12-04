@@ -380,7 +380,7 @@ impl Gpu {
         width: u32, height: u32, clear: [u8;4], limits: RenderLimits)
         -> Result<RenderedImage, TransferError>
     {
-        let max=self.device.limits().max_texture_dimension_2d.min(4096);
+        let max=self.device.limits().max_texture_dimension_2d;
         if width==0 || height==0 || width>max || height>max {
             return Err(TransferError::DeviceLimit);
         }
@@ -394,7 +394,7 @@ impl Gpu {
 
     /// Reusable color/depth attachments. No readback allocation until requested.
     pub fn create_frame_target(&self,width:u32,height:u32)->Result<FrameTarget,TransferError>{
-        let max=self.device.limits().max_texture_dimension_2d.min(4096);
+        let max=self.device.limits().max_texture_dimension_2d;
         if width==0||height==0||width>max||height>max{return Err(TransferError::DeviceLimit);}
         let bytes=mul(mul(width as usize,height as usize)?,8)?;
         let reservation=self.budget.reserve(bytes).map_err(TransferError::Budget)?;

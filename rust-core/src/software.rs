@@ -11,9 +11,10 @@ struct Clip{p:[f32;4],uv:Vec2}
 struct Screen{x:f32,y:f32,z:f32,inv_w:f32,uv:Vec2}
 impl Frame{
     pub fn new(width:u32,height:u32,budget:&Budget)->Result<Self,RasterError>{
-        if width==0||height==0||width>4096||height>4096{return Err(RasterError::Dimensions);}
-        let n=width as usize*height as usize;
-        let reservation=budget.reserve(n*8).map_err(|_|RasterError::Budget)?;
+        if width==0||height==0{return Err(RasterError::Dimensions);}
+        let n=(width as usize).checked_mul(height as usize).ok_or(RasterError::Dimensions)?;
+        let bytes=n.checked_mul(8).ok_or(RasterError::Dimensions)?;
+        let reservation=budget.reserve(bytes).map_err(|_|RasterError::Budget)?;
         let mut rgba=Vec::new();rgba.try_reserve_exact(n*4).map_err(|_|RasterError::Allocation)?;rgba.resize(n*4,0);
         let mut depth=Vec::new();depth.try_reserve_exact(n).map_err(|_|RasterError::Allocation)?;depth.resize(n,f32::INFINITY);
         Ok(Self{width,height,rgba,depth,linear_filter:false,_reservation:reservation})
@@ -198,5 +199,18 @@ mod cutout_tests{
         frame.clear([0,0,0,255]);frame.draw_cutout(&assets,&draws,Transform::default().matrix(),4).unwrap();
         let pixel=|x:usize|&frame.rgba()[(16*32+x)*4..(16*32+x)*4+4];
         assert_eq!(pixel(12),[0,255,0,255]);assert_eq!(pixel(20),[255,0,0,255]);
+    }
+}
+
+#[cfg(test)]
+mod native_size_tests{
+    use super::*;
+    #[test]fn wide_frame_is_budget_limited_not_4096_limited(){
+        let b=Budget::new(100_000);
+        let frame=Frame::new(5000,2,&b).unwrap();
+        assert_eq!((frame.width(),frame.height()),(5000,2));
+        drop(frame);assert_eq!(b.used(),0);
+        assert!(matches!(Frame::new(5000,3,&b),Err(RasterError::Budget)));
+        assert!(Frame::new(u32::MAX,u32::MAX,&b).is_err());
     }
 }

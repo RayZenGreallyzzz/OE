@@ -122,6 +122,8 @@ impl Language{
             "Start size"=>"Начальный размер","End size"=>"Конечный размер","Vertical acceleration"=>"Вертикальное ускорение",
             "Emitter position"=>"Положение эмиттера","Velocity"=>"Скорость","Start color"=>"Начальный цвет","End color"=>"Конечный цвет",
             "Particles"=>"Частицы","Dropped particles"=>"Пропущенные частицы","Session preview; GPU blend, CPU mask. No collisions."=>"Предпросмотр сеанса; смешивание GPU, маска CPU. Без столкновений.",
+            "GPU worker frame time"=>"Время кадра GPU-потока","GPU frame pending"=>"GPU-кадр обрабатывается",
+            "Worker render/readback; asset uploads still synchronous. Not display FPS."=>"Рендер и чтение в отдельном потоке; загрузка ресурсов синхронная. Это не FPS экрана.",
             "Procedural sky"=>"Процедурное небо","Emission (HDR)"=>"Эмиссия (HDR)","Background color"=>"Цвет фона",
             "Light azimuth"=>"Азимут света","Light elevation"=>"Высота света",
             "Alpha mode"=>"Режим прозрачности","Opaque"=>"Непрозрачный","Mask"=>"Маска","Blend"=>"Смешивание",

@@ -4,7 +4,7 @@ use eframe::egui::{self,Color32,TextureHandle,TextureOptions,Vec2};
 use oe_core::{assets::{AlphaMode,Assets,Material,Vertex,TextureId,cube,quad},budget::Budget,ecs::{Entity,World},
     math::{Quat,Transform,Vec3},render::{self,Draw,MeshId,MaterialId,Renderable},camera::Camera,software::Frame};
 use oe_import::glb::ImportedMesh;
-use crate::{locale::Language,gpu_preview::GpuPreview};
+use crate::{locale::Language,gpu_preview::AsyncPreview};
 use oe_gpu::graphics::{RenderLimits,PbrSurface,PbrView,ShadowView,HdrSettings,HdrView,SkyView};
 use oe_core::{lighting::DirectionalLight,picking::Ray,math::Vec2 as CoreVec2};
 use crate::viewport::{self,Tool,Pose,Edit,History,Handle};
@@ -66,7 +66,7 @@ pub struct SceneEditor{
     draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,camera_center:Vec3,
     tool:Tool,grid:bool,snap:bool,history:History,gesture:Option<Gesture>,
     vfx:vfx::Preview,
-    gpu:Option<GpuPreview>,lit:bool,pbr:bool,shadows:bool,hdr:bool,sky:bool,hdr_settings:HdrSettings,background:[u8;4],ambient:f32,light_yaw:f32,light_elevation:f32,backend_notice:String,
+    gpu:Option<AsyncPreview>,display_camera:Option<Camera>,submitted_camera:Option<Camera>,lit:bool,pbr:bool,shadows:bool,hdr:bool,sky:bool,hdr_settings:HdrSettings,background:[u8;4],ambient:f32,light_yaw:f32,light_elevation:f32,backend_notice:String,
 }
 impl SceneEditor{
     pub fn new(budget:Budget)->Self{
@@ -74,7 +74,7 @@ impl SceneEditor{
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
             next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,camera_center:Vec3::new(0.,1.,0.),
             tool:Tool::default(),grid:true,snap:false,history:History::default(),gesture:None,vfx:vfx::Preview::new(),
-            gpu:None,lit:true,pbr:true,shadows:false,hdr:false,sky:true,hdr_settings:HdrSettings::default(),background:[15,20,31,255],ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
+            gpu:None,display_camera:None,submitted_camera:None,lit:true,pbr:true,shadows:false,hdr:false,sky:true,hdr_settings:HdrSettings::default(),background:[15,20,31,255],ambient:0.25,light_yaw:-0.46,light_elevation:0.62,backend_notice:String::new()}
     }
     pub fn records(&self)->Vec<Record>{self.objects.iter().map(|o|o.record.clone()).collect()}
     fn ensure_mesh(&mut self,source:&str,mesh:Option<&ImportedMesh>,image:Option<&oe_import::ImportedImage>)->Result<MeshId,String>{
@@ -360,7 +360,7 @@ impl SceneEditor{
         let Some(t)=&self.texture else{return;};
         let width=ui.available_width().clamp(1.,640.);
         let response=ui.add(egui::Image::new((t.id(),Vec2::new(width,width*9./16.))).sense(egui::Sense::click_and_drag()));
-        let rect=response.rect;let camera=self.camera();
+        let rect=response.rect;let camera=self.display_camera.unwrap_or_else(||self.camera());
         let painter=ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         if self.grid{viewport::grid(&painter,camera,rect,self.camera_center);}
         let selected=self.objects.iter().find(|o|Some(o.record.id)==self.selected).map(|o|(o.record.id,o.record.pose(),o.record.transform()));
@@ -422,8 +422,30 @@ impl SceneEditor{
         }}
         ui.label(lang.text("Tap to select; drag handles or orbit. Rotation: Y for mesh, Z for sprite."));
     }
+    fn present(&mut self,ctx:&egui::Context,img:egui::ColorImage,camera:Camera){
+        if let Some(t)=&mut self.texture{t.set(img,TextureOptions::LINEAR);}else{
+            self.texture=Some(ctx.load_texture("oe-editable-scene",img,TextureOptions::LINEAR));
+        }
+        self.display_camera=Some(camera);
+    }
     pub(crate) fn render(&mut self,ctx:&egui::Context,profile:crate::state::Profile)->Result<(),String>{
         let (w,h)=profile.dimensions();
+        if let Some(gpu)=&mut self.gpu{
+            match gpu.poll(){
+                Ok(Some(image))=>{
+                    if (image.width(),image.height())==(w,h){
+                        let img=egui::ColorImage::from_rgba_unmultiplied([w as usize,h as usize],image.rgba());
+                        let camera=self.submitted_camera.take().unwrap_or_else(||self.camera());
+                        self.present(ctx,img,camera);
+                    }else{self.dirty=true;}
+                },
+                Ok(None)=>{},
+                Err(e)=>{self.backend_notice=format!("GPU preview failed: {e}");self.gpu=None;self.dirty=true;}
+            }
+        }
+        if self.gpu.as_ref().is_some_and(AsyncPreview::pending){
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));return Ok(());
+        }
         if self.texture.as_ref().map(|t|t.size())!=Some([w as usize,h as usize]){self.dirty=true;}
         if !self.dirty{return Ok(());}
         self.dirty=false;
@@ -432,7 +454,6 @@ impl SceneEditor{
         let vp=camera.view_projection();
         self.vfx.append(&mut self.draws,camera);
         let limits=RenderLimits{max_draws:MAX_OBJECTS+vfx::MAX_PREVIEW+vfx::PALETTE,max_triangles:PREVIEW_TRIANGLES+2*(vfx::MAX_PREVIEW+vfx::PALETTE)};
-        let mut gpu_image=None;
         let direction=Vec3::new(self.light_yaw.sin()*self.light_elevation.cos(),self.light_elevation.sin(),self.light_yaw.cos()*self.light_elevation.cos());
         if let Some(gpu)=&mut self.gpu{
             let surfaces:HashMap<MaterialId,PbrSurface>=if self.pbr&&self.lit{
@@ -453,24 +474,20 @@ impl SceneEditor{
             let mut emission=emission;
             if self.vfx.active(){for i in 0..vfx::PALETTE{emission.insert(vfx::material(i),self.vfx.emission());}}
             let hdr=(self.hdr&&pbr.is_some()).then_some(HdrView{settings:self.hdr_settings,emission:&emission,sky});
-            match gpu.render(&self.assets,&self.draws,vp,(w,h),limits,self.lit,self.ambient,direction,pbr,hdr,self.background,&self.vfx.palette_draws()){
-                Ok(image)=>gpu_image=Some(image),
+            match gpu.submit(&self.assets,&self.draws,vp,(w,h),limits,self.lit,self.ambient,direction,pbr,hdr,self.background,&self.vfx.palette_draws()){
+                Ok(())=>{self.submitted_camera=Some(camera);ctx.request_repaint_after(std::time::Duration::from_millis(16));return Ok(());}
                 Err(e)=>{self.backend_notice=format!("GPU preview failed: {e}");}
             }
-            if gpu_image.is_none(){self.gpu=None;}
+            self.gpu=None;
         }
         let size=[w as usize,h as usize];
-        let img=if let Some(image)=gpu_image{
-            egui::ColorImage::from_rgba_unmultiplied(size,image.rgba())
-        }else{
+        let img={
             let mut frame=Frame::new(w,h,&self.budget).map_err(|e|format!("{e:?}"))?;
             frame.clear(self.background);
             frame.draw_cutout(&self.assets,&self.draws,vp,limits.max_triangles).map_err(|e|format!("Scene preview: {e:?}"))?;
             egui::ColorImage::from_rgba_unmultiplied(size,frame.rgba())
         };
-        if let Some(t)=&mut self.texture{t.set(img,TextureOptions::LINEAR);}else{
-            self.texture=Some(ctx.load_texture("oe-editable-scene",img,TextureOptions::LINEAR));
-        }
+        self.present(ctx,img,camera);
         Ok(())
     }
     pub fn show(&mut self,ui:&mut egui::Ui,lang:Language,profile:crate::state::Profile,root:Option<&Path>){
@@ -487,7 +504,7 @@ impl SceneEditor{
             }
             if ui.selectable_label(self.gpu.is_some(),lang.text("GPU preview (experimental)")).clicked()&&self.gpu.is_none(){
                 self.backend_notice.clear();
-                match GpuPreview::new(self.budget.clone(),false){
+                match AsyncPreview::new(self.budget.clone(),false){
                     Ok(gpu)=>{self.gpu=Some(gpu);self.dirty=true;}
                     Err(e)=>self.backend_notice=format!("GPU initialization failed: {e}"),
                 }
@@ -571,7 +588,9 @@ impl SceneEditor{
         if let Some(gpu)=&self.gpu{
             ui.label(format!("{}: {} | {}: {} KiB",lang.text(if gpu.hardware(){"Hardware GPU"}else{"Software adapter"}),gpu.label(),
                 lang.text("Tracked GPU resources"),gpu.resident_bytes()/1024));
-            ui.label(lang.text("GPU preview uses synchronous readback; not display FPS."));
+            ui.label(format!("{}: {:.1} ms",lang.text("GPU worker frame time"),gpu.last_ms()));
+            ui.label(lang.text("Worker render/readback; asset uploads still synchronous. Not display FPS."));
+            if gpu.pending(){ui.label(lang.text("GPU frame pending"));}
         }else{ui.label(lang.text("CPU preview up to 60000 triangles; original geometry unchanged."));}
         if !self.backend_notice.is_empty(){
             ui.colored_label(Color32::LIGHT_RED,format!("{}: {}",lang.text("CPU fallback"),self.backend_notice));

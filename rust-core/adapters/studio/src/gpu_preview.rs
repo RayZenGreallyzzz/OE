@@ -151,6 +151,32 @@ mod tests{
     // Explicit CI Vulkan software test, not a physical GPU benchmark.
     #[test]
     #[ignore = "requires a Vulkan software adapter"]
+    fn studio_gpu_preview_worker_one_frame_and_release(){
+        let budget=Budget::new(16*1024*1024);let mut assets=Assets::new(budget.clone(),2);
+        let (v,i)=cube();assets.add_mesh(MeshId(1),&v,&i).unwrap();
+        assets.add_material(MaterialId(1),Material{color:[230,154,76,255],texture:None}).unwrap();
+        let mut world=World::new(1);let entity=world.spawn().unwrap();
+        let d=Draw{entity,mesh:MeshId(1),material:MaterialId(1),
+            model:Transform{translation:Vec3::new(0.,0.,-3.),..Transform::default()}.matrix()};
+        let vp=Camera::perspective(Vec3::ZERO,Quat::IDENTITY,1.,1.,0.1,100.).unwrap().view_projection();
+        let baseline=budget.used();let mut p=AsyncPreview::new(budget.clone(),true).unwrap();
+        let clear=[0,0,0,255];let direction=Vec3::new(0.,0.,1.);
+        let submit=|p:&mut AsyncPreview|p.submit(&assets,&[d],vp,(65,65),RenderLimits::default(),false,0.,direction,None,None,clear,&[]);
+        submit(&mut p).unwrap();assert!(p.pending());assert!(submit(&mut p).is_err());
+        let deadline=Instant::now()+Duration::from_secs(30);
+        let image=loop{
+            if let Some(i)=p.poll().unwrap(){break i;}
+            assert!(Instant::now()<deadline);std::thread::sleep(Duration::from_millis(2));
+        };
+        assert!(image.rgba().chunks_exact(4).any(|c|c==[230,154,76,255]));drop(image);
+        let bytes=p.resident_bytes();assert_eq!(budget.used(),baseline+bytes);
+        submit(&mut p).unwrap();p.invalidate_assets();
+        while p.pending(){assert!(p.poll().unwrap().is_none());assert!(Instant::now()<deadline);std::thread::sleep(Duration::from_millis(2));}
+        assert!(p.resident_bytes()<bytes);
+        drop(p);assert_eq!(budget.used(),baseline);
+    }
+    #[test]
+    #[ignore = "requires a Vulkan software adapter"]
     fn studio_gpu_preview_preloads_particle_palette(){
         let budget=Budget::new(16*1024*1024);let mut assets=Assets::new(budget.clone(),4);
         let (v,i)=oe_core::assets::quad();assets.add_mesh(MeshId(1),&v,&i).unwrap();

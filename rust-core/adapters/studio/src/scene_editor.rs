@@ -238,9 +238,6 @@ impl SceneEditor{
         let material=mesh.and_then(ImportedMesh::material).map(MaterialSpec::from_imported).unwrap_or_else(||self.imported_default(source));
         let record=Record{id:self.next_id,source:source.to_owned(),position:[0.,1.,0.],yaw:0.,scale:[1.;3],material};
         self.insert(record,mesh,None,None)?;
-        if let Some(r)=self.rigs.get(source){if r.clips().len()>0{
-            if let Err(e)=self.apply_rig_pose(source,Some(0),0.){self.notice=e;}
-        }else if let Err(e)=self.apply_rig_pose(source,None,0.){self.notice=e;}}
         self.focus_selected();Ok(())
     }
     pub fn add_image(&mut self,source:&str,image:&oe_import::ImportedImage)->Result<(),String>{
@@ -781,6 +778,24 @@ impl SceneEditor{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn tiny_and_large_imports_are_visible_after_focus(){
+        use oe_import::{static_mesh::{self,Format},glb::GlbLimits};
+        for size in [0.0001f32,0.01,1.,1000.]{
+            let budget=Budget::new(64*1024*1024);
+            let obj=format!("v {} {} 0\nv {} {} 0\nv 0 {} 0\nf 1 2 3\n",-size,-size,size,-size,size);
+            let mesh=static_mesh::decode(obj.as_bytes(),Format::Obj,GlbLimits::default(),&budget).unwrap();
+            let mut scene=SceneEditor::new(budget.clone());
+            scene.add("triangle.obj",Some(&mesh)).unwrap();
+            scene.focus_selected();
+            let cam=scene.camera();
+            scene.extract_draws();
+            let mut frame=Frame::new(384,216,&budget).unwrap();
+            frame.clear([15,20,31,255]);
+            frame.draw_cutout(&scene.assets,&scene.draws,cam.view_projection(),PREVIEW_TRIANGLES).unwrap();
+            let filled=frame.rgba().chunks_exact(4).filter(|p|*p!=[15,20,31,255]).count();
+            assert!(filled>1500,"size {size}, visible pixels {filled}");
+        }
+    }
     #[test]fn animation_updates_scene_geometry_and_bounds(){
         let budget=Budget::new(64*1024*1024);
         let mut scene=SceneEditor::new(budget.clone());

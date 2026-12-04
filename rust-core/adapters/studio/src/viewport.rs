@@ -82,6 +82,22 @@ pub fn draw_handles(p:&egui::Painter,handles:&[Option<Handle>;3],scale:bool){
         p.text(h.end+Vec2::new(8.,-8.),egui::Align2::LEFT_BOTTOM,["X","Y","Z"][h.axis],egui::FontId::proportional(12.),c);
     }
 }
+// Homogeneous segment clipping: retain grid lines that cross the
+// viewport even when one or both original endpoints are outside it.
+fn clipped_line(camera:Camera,rect:Rect,a:Vec3,b:Vec3)->Option<[Pos2;2]>{
+    let m=camera.view_projection();let a=m.transform([a.x,a.y,a.z,1.]);let b=m.transform([b.x,b.y,b.z,1.]);
+    let planes=|p:[f32;4]|[p[3]+p[0],p[3]-p[0],p[3]+p[1],p[3]-p[1],p[2],p[3]-p[2],p[3]-0.000001];
+    let mut lo=0f32;let mut hi=1f32;
+    for (x,y) in planes(a).into_iter().zip(planes(b)){
+        if !x.is_finite()||!y.is_finite()||x<0.&&y<0.{return None;}
+        if x<0.||y<0.{let t=x/(x-y);if x<0.{lo=lo.max(t);}else{hi=hi.min(t);}}
+    }
+    if lo>hi{return None;}
+    let screen=|t:f32|{let p:[f32;4]=std::array::from_fn(|i|a[i]+(b[i]-a[i])*t);
+        Pos2::new(rect.left()+(p[0]/p[3]*0.5+0.5)*rect.width(),rect.top()+(0.5-p[1]/p[3]*0.5)*rect.height())};
+    let points=[screen(lo),screen(hi)];
+    points.iter().all(|p|p.x.is_finite()&&p.y.is_finite()).then_some(points)
+}
 pub fn grid(p:&egui::Painter,camera:Camera,rect:Rect,center:Vec3){
     let step=grid_step((center-camera.position).length());
     let cx=(center.x/step).round()*step;let cz=(center.z/step).round()*step;
@@ -89,8 +105,8 @@ pub fn grid(p:&egui::Painter,camera:Camera,rect:Rect,center:Vec3){
         let n=i as f32*step;let span=20.*step;
         for (a,b) in [(Vec3::new(cx+n,0.,cz-span),Vec3::new(cx+n,0.,cz+span)),
             (Vec3::new(cx-span,0.,cz+n),Vec3::new(cx+span,0.,cz+n))]{
-            if let (Some(a),Some(b))=(project(camera,rect,a),project(camera,rect,b)){
-                p.line_segment([a,b],Stroke::new(1.,Color32::from_white_alpha(if i==0{85}else{35})));
+            if let Some(points)=clipped_line(camera,rect,a,b){
+                p.line_segment(points,Stroke::new(1.,Color32::from_white_alpha(if i==0{85}else{35})));
             }
         }
     }

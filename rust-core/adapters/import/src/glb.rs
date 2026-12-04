@@ -225,7 +225,17 @@ pub fn decode_glb_scene_geometry(bytes:&[u8],limits:GlbLimits,budget:&Budget)->R
 pub fn decode_glb_asset(bytes:&[u8],limits:GlbLimits,budget:&Budget)->Result<ImportedMesh,GlbError>{
     let mut mesh=decode_scene(bytes,limits,budget,true)?;
     match rig::decode(bytes,limits,budget,mesh.vertices.len()){
-        Ok(r)=>mesh.rig=r.map(std::sync::Arc::new),
+        Ok(Some(r))=>{
+            // Keep the initial geometry identical in the resource preview,
+            // newly added objects, and restored scenes. Retain original
+            // local vertices inside the rig for subsequent animation.
+            let first=(!r.clips().is_empty()).then_some(0);
+            match r.sample(first,0.,budget){
+                Ok(pose)=>{mesh.vertices.copy_from_slice(&pose.vertices);mesh.rig=Some(std::sync::Arc::new(r));}
+                Err(_)=>mesh.rig_warning=Some("GLB animation or skin unsupported; static fallback"),
+            }
+        },
+        Ok(None)=>{},
         Err(_)=>mesh.rig_warning=Some("GLB animation or skin unsupported; static fallback"),
     }
     Ok(mesh)

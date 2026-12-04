@@ -4,7 +4,7 @@ use oe_core::{assets::{Assets,AlphaMode,TextureId},budget::Budget,camera::Camera
 use eframe::egui::{self,Vec2,TextureHandle,TextureOptions};
 use crate::rig_player::Playback;
 const MAX_TRIANGLES:usize=1_000_000;
-pub struct ModelPreview{normalization:Mat4,total:usize,yaw:f32,pitch:f32,zoom:f32,dirty:bool,texture:Option<TextureHandle>,notice:String,playback:Playback}
+pub struct ModelPreview{normalization:Mat4,total:usize,yaw:f32,pitch:f32,zoom:f32,dirty:bool,texture:Option<TextureHandle>,notice:String,playback:Playback,pinching:bool}
 impl ModelPreview{
     pub fn new(mesh:&ImportedMesh)->Self{
         let mut lo=[f64::INFINITY;3];let mut hi=[f64::NEG_INFINITY;3];
@@ -14,7 +14,7 @@ impl ModelPreview{
         let s=(1./extent) as f32;
         let normalization=Mat4{cols:[[s,0.,0.,0.],[0.,s,0.,0.],[0.,0.,s,0.],
             [(-center[0]/extent) as f32,(-center[1]/extent) as f32,(-center[2]/extent) as f32,1.]]};
-        Self{normalization,total:mesh.indices().len()/3,yaw:0.45,pitch:0.25,zoom:1.,dirty:true,texture:None,notice:String::new(),playback:Playback::default()}
+        Self{normalization,total:mesh.indices().len()/3,yaw:0.45,pitch:0.25,zoom:1.,dirty:true,texture:None,notice:String::new(),playback:Playback::default(),pinching:false}
     }
     fn frame(&self,mesh:&ImportedMesh,budget:&Budget)->Result<Frame,String>{
         let q=Quat::from_axis_angle(Vec3::new(0.,1.,0.),self.yaw).unwrap()
@@ -68,7 +68,7 @@ impl ModelPreview{
         ui.horizontal_wrapped(|ui|{
             self.dirty|=ui.add(egui::Slider::new(&mut self.yaw,-std::f32::consts::PI..=std::f32::consts::PI).text(lang.text("Yaw"))).changed();
             self.dirty|=ui.add(egui::Slider::new(&mut self.pitch,-1.57..=1.57).text(lang.text("Pitch"))).changed();
-            self.dirty|=ui.add(egui::Slider::new(&mut self.zoom,0.3..=2.).text(lang.text("Zoom"))).changed();
+            self.dirty|=ui.add(egui::Slider::new(&mut self.zoom,0.3..=8.).logarithmic(true).text(lang.text("Zoom"))).changed();
         });
         if self.dirty{
             self.dirty=false;
@@ -82,9 +82,21 @@ impl ModelPreview{
                 Err(e)=>{self.texture=None;self.notice=e;}
             }
         }
-        let width=ui.available_width().clamp(1.,640.);
+        let width=ui.available_width().clamp(1.,1280.);
         if let Some(t)=&self.texture{
             let response=ui.add(egui::Image::new((t.id(),Vec2::new(width,width*9./16.))).sense(egui::Sense::drag()));
+            if let Some(touch)=ui.input(|i|i.multi_touch()){
+                if self.pinching||response.rect.contains(touch.start_pos)||response.rect.contains(touch.center_pos){
+                    self.pinching=true;
+                    if touch.zoom_delta.is_finite()&&touch.zoom_delta>0.{self.zoom=(self.zoom*touch.zoom_delta).clamp(0.3,8.);self.dirty=true;ui.ctx().request_repaint();}
+                    return;
+                }
+            }
+            if self.pinching{if !ui.input(|i|i.pointer.any_down()){self.pinching=false;}return;}
+            if response.hovered(){
+                let scroll=ui.input_mut(|i|{let y=i.smooth_scroll_delta.y;i.smooth_scroll_delta=egui::Vec2::ZERO;y});
+                if scroll!=0.{self.zoom=(self.zoom*(scroll*0.005).exp()).clamp(0.3,8.);self.dirty=true;ui.ctx().request_repaint();}
+            }
             if response.dragged(){
                 let d=ui.input(|i|i.pointer.delta());
                 self.yaw=(self.yaw+d.x*0.01+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;

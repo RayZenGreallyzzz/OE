@@ -993,3 +993,18 @@ implementation, not a measured tablet performance result.
 Tests cover weighted pose interpolation, inverse bind, two material
 parts, static fallback, scene deformation and bounds/release. Latest
 source requires CI and device testing before signed APK distribution.
+
+
+### V27 — viewport repair (tablet feedback)
+Camera no longer uses a fixed 2–30 world-unit range. Fit uses the
+selected mesh bounds after applying its actual transform, with scale-
+dependent near/far clipping, logarithmic distance, adaptive grid and
+clipped grid segments. GLB initial sampled pose is shared by scene
+and resource preview; original local vertices remain in the rig.
+Touch pinch/pan and single-finger orbit/gizmos; mouse wheel zoom and
+middle/right-drag pan. Large viewport mode, proportional scale and
+step buttons. Tests cover rendering tiny and large imported triangles
+(0.0001–1000 units) after auto-focus. Source changes pending CI and
+physical touch testing; the reported specific character was not
+available as an original GLB fixture. AI Hub is postponed until this
+viewport repair is validated.

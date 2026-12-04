@@ -86,6 +86,8 @@ fn finite(m: Mat4) -> bool { m.cols.iter().flatten().all(|v| v.is_finite()) }
 
 /// Reusable device-owned frame attachments, usable for readback or presentation.
 /// Drop releases the logical color/depth reservation; recreate to resize.
+struct Auxiliary{_texture:wgpu::Texture,view:wgpu::TextureView,_reservation:Reservation}
+struct FrameCache{shadow:Option<(u32,Auxiliary)>,hdr:Option<Auxiliary>}
 pub struct FrameTarget {
     pub(super) owner:Arc<()>,
     width:u32,height:u32,
@@ -94,13 +96,16 @@ pub struct FrameTarget {
     pub(super) color_view:wgpu::TextureView,
     depth_view:wgpu::TextureView,
     valid:bool,
+    cache:Option<FrameCache>,
     bytes:usize,
     _reservation:Reservation,
 }
 impl FrameTarget{
     pub fn width(&self)->u32{self.width}
     pub fn height(&self)->u32{self.height}
-    pub fn resident_bytes(&self)->usize{self.bytes}
+    pub fn resident_bytes(&self)->usize{self.bytes+self.cache.as_ref().map_or(0,|c|c.shadow.as_ref().map_or(0,|(_,a)|a._reservation.bytes())+c.hdr.as_ref().map_or(0,|a|a._reservation.bytes()))}
+    /// Optional retained attachments. Disable to release them immediately.
+    pub fn cache_attachments(&mut self,enabled:bool){if enabled{if self.cache.is_none(){self.cache=Some(FrameCache{shadow:None,hdr:None});}}else{self.cache=None;}}
     pub fn has_frame(&self)->bool{self.valid}
 }
 
@@ -410,7 +415,7 @@ impl Gpu {
             Ok((color,depth,color_view,depth_view))
         })?;
         Ok(FrameTarget{owner:self.owner.clone(),width,height,color,_depth:depth,color_view,depth_view,
-            valid:false,bytes,_reservation:reservation})
+            valid:false,cache:None,bytes,_reservation:reservation})
     }
 
     /// Render directly into retained attachments, with no CPU readback.
@@ -449,6 +454,18 @@ impl Gpu {
         }
         self.render_to_target_impl(resources,target,draws,vp,clear,limits,Some(view.light),Some(view),Some(hdr))
     }
+    fn auxiliary(&self,width:u32,height:u32,format:wgpu::TextureFormat,bytes:usize)->Result<Auxiliary,TransferError>{
+        let reservation=self.budget.reserve(bytes).map_err(TransferError::Budget)?;
+        self.transfer_scope(||{
+            let texture=self.device.create_texture(&wgpu::TextureDescriptor{
+                label:Some("oe cached attachment"),size:wgpu::Extent3d{width,height,depth_or_array_layers:1},
+                mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format,
+                usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[],
+            });
+            let view=texture.create_view(&Default::default());
+            Ok(Auxiliary{_texture:texture,view,_reservation:reservation})
+        })
+    }
     fn render_to_target_impl(&self,resources:&GraphicsResources,target:&mut FrameTarget,
         draws:&[Draw],vp:Mat4,clear:[u8;4],limits:RenderLimits,light:Option<DirectionalLight>,pbr:Option<PbrView<'_>>,hdr:Option<HdrView<'_>>)
         ->Result<(),TransferError>{
@@ -477,26 +494,41 @@ impl Gpu {
         if shadow_size>self.device.limits().max_texture_dimension_2d{return Err(TransferError::DeviceLimit);}
         let shadow_bytes=mul(mul(shadow_size as usize,shadow_size as usize)?,4)?;
         let sky=hdr.as_ref().and_then(|h|h.sky);
-        let hdr_bytes=if hdr.is_some(){add(mul(mul(target.width as usize,target.height as usize)?,8)?,16+if sky.is_some(){64}else{0})?}else{0};
-        let _working=self.budget.reserve(add(add(mul(draws.len(),DRAW_UNIFORM_BYTES)?,shadow_bytes)?,hdr_bytes)?).map_err(TransferError::Budget)?;
+        let hdr_texture_bytes=if hdr.is_some(){mul(mul(target.width as usize,target.height as usize)?,8)?}else{0};
+        let post_bytes=if hdr.is_some(){16+if sky.is_some(){64}else{0}}else{0};
+        let cached=target.cache.is_some();
+        let transient=if cached{0}else{add(shadow_bytes,hdr_texture_bytes)?};
+        let _working=self.budget.reserve(add(add(mul(draws.len(),DRAW_UNIFORM_BYTES)?,transient)?,post_bytes)?).map_err(TransferError::Budget)?;
+        if let Some(cache)=&mut target.cache{
+            if cache.shadow.as_ref().map(|(s,_)|*s)!=Some(shadow_size){
+                cache.shadow=None;
+                cache.shadow=Some((shadow_size,self.auxiliary(shadow_size,shadow_size,wgpu::TextureFormat::Depth32Float,shadow_bytes)?));
+            }
+            if hdr.is_none(){cache.hdr=None;}
+            else if cache.hdr.is_none(){
+                cache.hdr=Some(self.auxiliary(target.width,target.height,wgpu::TextureFormat::Rgba16Float,hdr_texture_bytes)?);
+            }
+        }
         target.valid=false;
         self.transfer_scope(||{
             use wgpu::BufferUsages as B;
             use wgpu::util::DeviceExt;
             let layout=&resources.color_layout;
             let shadow_layout=resources.shadow_pipeline.get_bind_group_layout(0);
-            let shadow_texture=self.device.create_texture(&wgpu::TextureDescriptor{
+            let shadow_texture=(!cached).then(||self.device.create_texture(&wgpu::TextureDescriptor{
                 label:Some("oe directional shadow depth"),size:wgpu::Extent3d{width:shadow_size,height:shadow_size,depth_or_array_layers:1},
                 mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Depth32Float,
                 usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[],
-            });
-            let shadow_view=shadow_texture.create_view(&Default::default());
-            let hdr_texture=hdr.as_ref().map(|_|self.device.create_texture(&wgpu::TextureDescriptor{
+            }));
+            let transient_shadow=shadow_texture.as_ref().map(|t|t.create_view(&Default::default()));
+            let shadow_view=target.cache.as_ref().and_then(|c|c.shadow.as_ref().map(|(_,a)|&a.view)).or(transient_shadow.as_ref()).expect("shadow attachment");
+            let hdr_texture=hdr.as_ref().filter(|_|!cached).map(|_|self.device.create_texture(&wgpu::TextureDescriptor{
                 label:Some("oe linear HDR frame"),size:wgpu::Extent3d{width:target.width,height:target.height,depth_or_array_layers:1},
                 mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba16Float,
                 usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[],
             }));
-            let hdr_view=hdr_texture.as_ref().map(|t|t.create_view(&Default::default()));
+            let transient_hdr=hdr_texture.as_ref().map(|t|t.create_view(&Default::default()));
+            let hdr_view=target.cache.as_ref().and_then(|c|c.hdr.as_ref().map(|a|&a.view)).or(transient_hdr.as_ref());
             let mut prepared=Vec::new();
             prepared.try_reserve_exact(draws.len()).map_err(transfer_backend)?;
             for (order,draw) in draws.iter().enumerate() {
@@ -540,7 +572,7 @@ impl Gpu {
                     label:Some("oe draw bindings"),layout,entries:&[
                         wgpu::BindGroupEntry {binding:0,resource:uniform.as_entire_binding()},
                         wgpu::BindGroupEntry {binding:1,resource:wgpu::BindingResource::TextureView(&texture.view)},
-                        wgpu::BindGroupEntry {binding:2,resource:wgpu::BindingResource::TextureView(&shadow_view)},
+                        wgpu::BindGroupEntry {binding:2,resource:wgpu::BindingResource::TextureView(shadow_view)},
                         wgpu::BindGroupEntry {binding:3,resource:wgpu::BindingResource::TextureView(&normal.unwrap_or(texture).view)},
                     ],
                 });
@@ -559,7 +591,7 @@ impl Gpu {
                 let mut pass=enc.begin_render_pass(&wgpu::RenderPassDescriptor{
                     label:Some("oe shadow depth pass"),color_attachments:&[],
                     depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{
-                        view:&shadow_view,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.),store:wgpu::StoreOp::Store}),
+                        view:shadow_view,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.),store:wgpu::StoreOp::Store}),
                         stencil_ops:None,
                     }),timestamp_writes:None,occlusion_query_set:None,
                 });
@@ -574,7 +606,7 @@ impl Gpu {
                     }
                 }
             }
-            if let (Some(s),Some(view),Some(pipeline))=(sky,&hdr_view,&resources.sky_pipeline){
+            if let (Some(s),Some(view),Some(pipeline))=(sky,hdr_view,&resources.sky_pipeline){
                 let p=[s.forward.x,s.forward.y,s.forward.z,0.,s.right.x,s.right.y,s.right.z,0.,
                     s.up.x,s.up.y,s.up.z,0.,target.width as f32,target.height as f32,0.,0.];
                 let uniform=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor{
@@ -596,7 +628,7 @@ impl Gpu {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label:Some("oe flat render"),
                     color_attachments:&[Some(wgpu::RenderPassColorAttachment {
-                        view:hdr_view.as_ref().unwrap_or(&target.color_view),resolve_target:None,
+                        view:hdr_view.unwrap_or(&target.color_view),resolve_target:None,
                         ops:wgpu::Operations {load:if sky.is_some(){wgpu::LoadOp::Load}else{wgpu::LoadOp::Clear(wgpu::Color {r,g,b,a})},store:wgpu::StoreOp::Store},
                     })],
                     depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment {
@@ -615,7 +647,7 @@ impl Gpu {
                     pass.draw_indexed(0..p.mesh.indices,0,0..1);
                 }
             }
-            if let (Some(h),Some(view),Some(pipeline))=(&hdr,&hdr_view,&resources.post_pipeline){
+            if let (Some(h),Some(view),Some(pipeline))=(&hdr,hdr_view,&resources.post_pipeline){
                 let p=[2f32.powf(h.settings.exposure),h.settings.bloom,h.settings.threshold,0.];
                 let uniform=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor{
                     label:Some("oe post parameters"),contents:bytemuck::cast_slice(&p),usage:B::UNIFORM,

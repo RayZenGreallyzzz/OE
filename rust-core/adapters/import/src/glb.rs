@@ -623,6 +623,31 @@ mod tests{
         assert_eq!(posed.vertices[0].position,Vec3::new(0.5,-0.5,0.));
         assert_eq!(posed.vertices[3].position,posed.vertices[0].position);
         drop(rest);drop(posed);drop(mesh);assert_eq!(b.used(),0);
+        // A rotated parent and animated joint are common in Blender
+        // exports. Stored geometry must equal the sampled first frame,
+        // not the raw mesh transformed through the armature root alone.
+        j["nodes"]=json!([{"mesh":0,"skin":0},{"translation":[1,0,0]},
+            {"rotation":[0.7071067811865476,0,0,0.7071067811865476],"children":[0,1]}]);
+        j["scenes"]=json!([{"nodes":[2]}]);
+        let rotated=decode_glb_asset(&pack(&j,&bin),limits(),&b).unwrap();
+        let rig=rotated.rig().unwrap();
+        let initial=rig.sample(Some(0),0.,&b).unwrap();
+        let raw=decode_glb_scene_geometry(&pack(&j,&bin),limits(),&b).unwrap();
+        for (v,p) in rotated.vertices().iter().zip(&initial.vertices){
+            assert_eq!(v.position,p.position);
+        }
+        // A rotation on the mesh parent alone can produce the same
+        // first pose in this fixture; change the joint rest translation
+        // and first clip sample separately to test the initialization.
+        drop(raw);drop(initial);drop(rotated);assert_eq!(b.used(),0);
+        j["nodes"][1]["translation"]=json!([5,0,0]);
+        let animated=decode_glb_asset(&pack(&j,&bin),limits(),&b).unwrap();
+        let rig=animated.rig().unwrap();
+        let initial=rig.sample(Some(0),0.,&b).unwrap();
+        let rest=rig.sample(None,0.,&b).unwrap();
+        assert_eq!(animated.vertices()[0].position,initial.vertices[0].position);
+        assert!((rest.vertices[0].position.x-initial.vertices[0].position.x-4.).abs()<1e-5);
+        drop(initial);drop(rest);drop(animated);assert_eq!(b.used(),0);
         j["animations"][0]["samplers"][0]["interpolation"]=json!("CUBICSPLINE");
         let fallback=decode_glb_asset(&pack(&j,&bin),limits(),&b).unwrap();
         assert!(fallback.rig().is_none()&&fallback.rig_warning().is_some());

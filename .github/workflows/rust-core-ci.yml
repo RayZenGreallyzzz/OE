@@ -1,0 +1,530 @@
+name: OE Rust core CI
+on:
+  workflow_dispatch:
+  push:
+    branches: [rust-universal-core, feature/inferno-v17-gpu-viewport, feature/inferno-v18-materials]
+    paths:
+      - 'rust-core/**'
+      - '.github/workflows/rust-core-ci.yml'
+  pull_request:
+    paths:
+      - 'rust-core/**'
+      - '.github/workflows/rust-core-ci.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        rust: ['1.75', stable]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: rust-core
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install ${{ matrix.rust }} --profile minimal
+      - run: cargo +${{ matrix.rust }} test --all-targets
+      - name: Optional asset import tests (stable)
+        if: matrix.rust == 'stable'
+        run: cargo +stable test --locked --manifest-path adapters/import/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest' && matrix.rust == 'stable'
+        with:
+          name: import-cargo-lock-linux-stable
+          path: rust-core/adapters/import/Cargo.lock
+          if-no-files-found: error
+      - run: cargo +${{ matrix.rust }} run --example hybrid
+      - run: cargo +${{ matrix.rust }} run --example simulation
+      - run: cargo +${{ matrix.rust }} run --example physics_smoke
+      - run: cargo +${{ matrix.rust }} run --example contact_arena_smoke
+      - run: cargo +${{ matrix.rust }} run --example animation_smoke
+      - run: cargo +${{ matrix.rust }} run --example task_runtime_smoke
+      - run: cargo +${{ matrix.rust }} run --example learn_xor
+      - run: cargo +${{ matrix.rust }} run --example render_scene -- scene.ppm
+      - name: Release benchmark smoke
+        run: cargo +${{ matrix.rust }} run --release --example benchmark -- --smoke > benchmark-smoke.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-smoke-${{ matrix.os }}-${{ matrix.rust }}
+          path: rust-core/benchmark-smoke.csv
+          if-no-files-found: error
+      - name: Mixed priority smoke
+        run: cargo +${{ matrix.rust }} run --release --example priority_benchmark -- --smoke > priority-smoke.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: priority-smoke-${{ matrix.os }}-${{ matrix.rust }}
+          path: rust-core/priority-smoke.csv
+          if-no-files-found: error
+      - name: Full mixed priority benchmark (Linux stable)
+        if: matrix.os == 'ubuntu-latest' && matrix.rust == 'stable'
+        run: cargo +stable run --release --example priority_benchmark > priority-full.csv
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest' && matrix.rust == 'stable'
+        with:
+          name: priority-full-linux-stable
+          path: rust-core/priority-full.csv
+          if-no-files-found: error
+      - name: Full reference benchmark (Linux stable)
+        if: matrix.os == 'ubuntu-latest' && matrix.rust == 'stable'
+        run: cargo +stable run --release --example benchmark > benchmark-full.csv
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest' && matrix.rust == 'stable'
+        with:
+          name: benchmark-full-linux-stable
+          path: rust-core/benchmark-full.csv
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scene-${{ matrix.os }}-${{ matrix.rust }}
+          path: rust-core/scene.ppm
+  android-arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: rust-core
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup target add aarch64-linux-android --toolchain stable
+      - run: cargo +stable check --all-targets --target aarch64-linux-android
+      - run: cargo +stable check --manifest-path adapters/ffi/Cargo.toml --target aarch64-linux-android
+      - run: cargo +stable check --locked --manifest-path adapters/import/Cargo.toml --target aarch64-linux-android
+  native-adapters:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: rust-core
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable test --manifest-path adapters/ffi/Cargo.toml
+      - run: cargo +stable build --manifest-path adapters/ffi/Cargo.toml --release
+      - run: cargo +stable check --manifest-path adapters/gpu/Cargo.toml --all-targets
+      - run: cargo +stable test --manifest-path adapters/gpu/Cargo.toml --lib
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+      - run: cargo +stable run --manifest-path adapters/gpu/Cargo.toml --example smoke -- --software
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: /tmp
+      - name: Offscreen graphics smoke (software Vulkan)
+        run: cargo +stable run --manifest-path adapters/gpu/Cargo.toml --example render_smoke -- --software gpu-scene.ppm
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: /tmp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpu-scene-software-linux
+          path: |
+            rust-core/gpu-scene.ppm
+            rust-core/gpu-scene.ppm.lit.ppm
+          if-no-files-found: error
+      - name: Imported scene smoke (software Vulkan)
+        run: cargo +stable run --manifest-path adapters/gpu/Cargo.toml --example import_scene -- --software --output imported-scene
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: /tmp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: imported-scene-software-linux
+          path: rust-core/imported-scene/
+          if-no-files-found: error
+      - name: Embedded GLB and reusable frame target smoke (software Vulkan)
+        run: cargo +stable run --manifest-path adapters/gpu/Cargo.toml --example import_scene -- --software --embedded --output embedded-scene
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: /tmp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: embedded-scene-software-linux
+          path: rust-core/embedded-scene/
+          if-no-files-found: error
+      - name: Physics scene smoke (software Vulkan)
+        run: cargo +stable run --manifest-path adapters/gpu/Cargo.toml --example physics_scene -- --software
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: /tmp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: physics-scene-software-linux
+          path: |
+            rust-core/physics-start.ppm
+            rust-core/physics-after.ppm
+          if-no-files-found: error
+      - name: Matrix benchmark (software Vulkan)
+        run: cargo +stable run --release --manifest-path adapters/gpu/Cargo.toml --example matrix_benchmark -- --software > matrix-benchmark.csv
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: /tmp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: matrix-benchmark-software-linux
+          path: rust-core/matrix-benchmark.csv
+          if-no-files-found: error
+      - name: Graphics benchmark (software Vulkan)
+        run: cargo +stable run --release --manifest-path adapters/gpu/Cargo.toml --example graphics_benchmark -- --software > graphics-benchmark.csv
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: /tmp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: graphics-benchmark-software-linux
+          path: rust-core/graphics-benchmark.csv
+          if-no-files-found: error
+  desktop-window:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: rust-core
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: Install X11 and Vulkan software runtime
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth libx11-dev libxi-dev libxkbcommon-x11-0 mesa-vulkan-drivers libvulkan1
+      - run: cargo +stable check --manifest-path adapters/desktop/Cargo.toml --all-targets
+      - name: Build desktop smoke executable
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo +stable build --manifest-path adapters/desktop/Cargo.toml
+      - name: GPU surface smoke (Xvfb, software Vulkan)
+        if: matrix.os == 'ubuntu-latest'
+        run: timeout 60s xvfb-run -a -s "-screen 0 1024x768x24" adapters/desktop/target/debug/oe-desktop --software --smoke
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: /tmp
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: desktop-cargo-lock-linux-stable
+          path: rust-core/adapters/desktop/Cargo.lock
+          if-no-files-found: error
+  android-bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust-core
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-linux-android --toolchain stable
+      - name: Build Rust ARM64 static library
+        run: |
+          test -n "$ANDROID_NDK_HOME"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+          cargo +stable build --release --manifest-path adapters/ffi/Cargo.toml --target aarch64-linux-android
+      - name: Link Android JNI bridge
+        run: |
+          cmake -S adapters/android/native -B /tmp/oe-bridge -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON -DOE_RUST_LIB="$PWD/adapters/ffi/target/aarch64-linux-android/release/liboe_ffi.a"
+          cmake --build /tmp/oe-bridge
+          javac -d /tmp/oe-java adapters/android/java/game/oe/core/RustRuntime.java
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oe-rust-android-arm64
+          path: /tmp/oe-bridge/liboe_rust_bridge.so
+      - name: Locate or install Android SDK for standalone smoke APK
+        shell: bash
+        run: |
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          : "${sdk:?Android SDK root is missing}"
+          test -d "$sdk"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "Android SDK: $sdk"
+          tools="$sdk/build-tools/35.0.0"
+          if [[ -f "$sdk/platforms/android-35/android.jar" && -x "$tools/d8" && -x "$tools/aapt2" && -x "$tools/zipalign" && -x "$tools/apksigner" ]]; then
+            echo "Required SDK packages already installed"
+          else
+            manager="$(command -v sdkmanager || true)"
+            if [[ -z "$manager" && -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]]; then
+              manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+            fi
+            if [[ -z "$manager" ]]; then
+              manager="$(find "$sdk" -type f -name sdkmanager -path '*/bin/sdkmanager' -print -quit)"
+            fi
+            if [[ -z "$manager" ]]; then
+              echo "::error::SDK packages missing and sdkmanager not found under $sdk"
+              ls -la "$sdk" "$sdk/build-tools" "$sdk/platforms" || true
+              exit 1
+            fi
+            "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          test -f "$sdk/platforms/android-35/android.jar"
+          for tool in d8 aapt2 zipalign apksigner; do test -x "$tools/$tool"; done
+      - name: Inspect ARM64 native library
+        shell: bash
+        run: |
+          reader="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          so=/tmp/oe-bridge/liboe_rust_bridge.so
+          "$reader" -h -l -d "$so"
+          "$reader" -h "$so" | grep -q AArch64
+          if "$reader" -d "$so" | grep -q 'libc++_shared.so'; then
+            echo "::error::Standalone APK does not package libc++_shared.so"
+            exit 1
+          fi
+          "$reader" -lW "$so" | awk '$1 == "LOAD" { count++; if ($NF != "0x4000" && $NF != "0x10000" && $NF != "0x200000") bad=1 } END { exit (!count || bad) }'
+      - name: Build and verify debug-signed ARM64 smoke APK
+        run: bash adapters/android/smoke/build-apk.sh /tmp/oe-bridge/liboe_rust_bridge.so /tmp/oe-smoke-apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oe-core-smoke-arm64-apk
+          path: /tmp/oe-smoke-apk/oe-core-smoke-arm64.apk
+          if-no-files-found: error
+
+  android-gpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: rust-core
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup target add aarch64-linux-android --toolchain stable
+      - name: Build NativeActivity ARM64 GPU library
+        shell: bash
+        run: |
+          : "${ANDROID_NDK_HOME:?Android NDK required}"
+          bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android26-clang"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang"
+          export CXX_aarch64_linux_android="$bin/aarch64-linux-android26-clang++"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
+          cargo +stable build --release --manifest-path adapters/android-gpu/Cargo.toml --target aarch64-linux-android
+      - name: Verify Android GPU native library
+        shell: bash
+        run: |
+          reader="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          so=adapters/android-gpu/target/aarch64-linux-android/release/liboe_android_gpu.so
+          "$reader" -h -l -d "$so"
+          "$reader" -h "$so" | grep AArch64
+          "$reader" --dyn-syms --wide "$so" | grep ' ANativeActivity_onCreate$'
+          if "$reader" -d "$so" | grep 'libc++_shared.so'; then
+            echo "::error::GPU APK does not package libc++_shared.so"
+            exit 1
+          fi
+          "$reader" -lW "$so" | awk '$1 == "LOAD" { count++; if ($NF != "0x4000" && $NF != "0x10000" && $NF != "0x200000") bad=1 } END { exit (!count || bad) }'
+      - name: Locate or install Android SDK for standalone smoke APK
+        shell: bash
+        run: |
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          : "${sdk:?Android SDK root is missing}"
+          test -d "$sdk"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "Android SDK: $sdk"
+          tools="$sdk/build-tools/35.0.0"
+          if [[ -f "$sdk/platforms/android-35/android.jar" && -x "$tools/d8" && -x "$tools/aapt2" && -x "$tools/zipalign" && -x "$tools/apksigner" ]]; then
+            echo "Required SDK packages already installed"
+          else
+            manager="$(command -v sdkmanager || true)"
+            if [[ -z "$manager" && -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]]; then
+              manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+            fi
+            if [[ -z "$manager" ]]; then
+              manager="$(find "$sdk" -type f -name sdkmanager -path '*/bin/sdkmanager' -print -quit)"
+            fi
+            if [[ -z "$manager" ]]; then
+              echo "::error::SDK packages missing and sdkmanager not found under $sdk"
+              ls -la "$sdk" "$sdk/build-tools" "$sdk/platforms" || true
+              exit 1
+            fi
+            "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          test -f "$sdk/platforms/android-35/android.jar"
+          for tool in d8 aapt2 zipalign apksigner; do test -x "$tools/$tool"; done
+      - name: Package and verify ARM64 GPU smoke APK
+        run: bash adapters/android-gpu/build-apk.sh adapters/android-gpu/target/aarch64-linux-android/release/liboe_android_gpu.so /tmp/oe-gpu-apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oe-gpu-smoke-arm64-apk
+          path: /tmp/oe-gpu-apk/oe-gpu-smoke-arm64.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-gpu-cargo-lock-linux-stable
+          path: rust-core/adapters/android-gpu/Cargo.lock
+          if-no-files-found: error
+
+  studio-inferno:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust-core
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - name: Install Linux window and software Vulkan dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth libx11-dev libxi-dev libxkbcommon-dev libxkbcommon-x11-0 libxkbcommon-x11-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev mesa-vulkan-drivers libvulkan1 xdotool imagemagick
+      - name: Verify approved brand asset
+        if: matrix.os == 'ubuntu-latest'
+        run: echo '19f06cc58b4e705b7fcb0ee447e50aae4f6bedcc532175b8170e921d20abda3d  adapters/studio/assets/inferno-brand.jpg' | sha256sum -c -
+      - run: cargo +stable check --manifest-path adapters/studio/Cargo.toml --all-targets
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo +stable test --manifest-path adapters/studio/Cargo.toml
+      - name: Studio GPU viewport integration (software Vulkan)
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo +stable test --manifest-path adapters/studio/Cargo.toml studio_gpu_preview_ -- --ignored
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: /tmp
+      - name: Build Studio desktop
+        if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'
+        run: cargo +stable build --release --manifest-path adapters/studio/Cargo.toml
+      - name: Live Studio smoke (Xvfb)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          for mode in wide portrait landscape tablet tablet-ru portrait-ru profiler-ru animation-ru; do
+            timeout 60s xvfb-run -a -s "-screen 0 1600x1000x24" bash adapters/studio/capture-smoke.sh "$mode"
+          done
+        env:
+          WGPU_BACKEND: vulkan
+          XDG_RUNTIME_DIR: /tmp
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: oe-studio-inferno-linux
+          path: |
+            rust-core/adapters/studio/target/release/oe-studio
+            rust-core/adapters/studio/Cargo.lock
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: oe-studio-inferno-runtime-screenshot
+          path: |
+            rust-core/studio-inferno-runtime.png
+            rust-core/studio-inferno-portrait.png
+            rust-core/studio-inferno-landscape.png
+            rust-core/studio-inferno-tablet.png
+            rust-core/studio-inferno-tablet-ru.png
+            rust-core/studio-inferno-portrait-ru.png
+            rust-core/studio-inferno-profiler-ru.png
+            rust-core/studio-inferno-animation-ru.png
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'windows-latest'
+        with:
+          name: oe-studio-inferno-windows
+          path: rust-core/adapters/studio/target/release/oe-studio.exe
+          if-no-files-found: error
+
+
+  studio-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: rust-core
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup target add aarch64-linux-android --toolchain stable
+      - name: Build NativeActivity ARM64 GPU library
+        shell: bash
+        run: |
+          : "${ANDROID_NDK_HOME:?Android NDK required}"
+          bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android26-clang"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang"
+          export CXX_aarch64_linux_android="$bin/aarch64-linux-android26-clang++"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
+          cargo +stable build --release --lib --manifest-path adapters/studio/Cargo.toml --target aarch64-linux-android
+      - name: Verify Android GPU native library
+        shell: bash
+        run: |
+          reader="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          so=adapters/studio/target/aarch64-linux-android/release/liboe_studio.so
+          "$reader" -h -l -d "$so"
+          "$reader" -h "$so" | grep AArch64
+          "$reader" --dyn-syms --wide "$so" | grep ' ANativeActivity_onCreate$'
+          if "$reader" -d "$so" | grep 'libc++_shared.so'; then
+            echo "::error::GPU APK does not package libc++_shared.so"
+            exit 1
+          fi
+          "$reader" -lW "$so" | awk '$1 == "LOAD" { count++; if ($NF != "0x4000" && $NF != "0x10000" && $NF != "0x200000") bad=1 } END { exit (!count || bad) }'
+      - name: Locate or install Android SDK for standalone smoke APK
+        shell: bash
+        run: |
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          : "${sdk:?Android SDK root is missing}"
+          test -d "$sdk"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "Android SDK: $sdk"
+          tools="$sdk/build-tools/35.0.0"
+          if [[ -f "$sdk/platforms/android-35/android.jar" && -x "$tools/d8" && -x "$tools/aapt2" && -x "$tools/zipalign" && -x "$tools/apksigner" ]]; then
+            echo "Required SDK packages already installed"
+          else
+            manager="$(command -v sdkmanager || true)"
+            if [[ -z "$manager" && -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]]; then
+              manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+            fi
+            if [[ -z "$manager" ]]; then
+              manager="$(find "$sdk" -type f -name sdkmanager -path '*/bin/sdkmanager' -print -quit)"
+            fi
+            if [[ -z "$manager" ]]; then
+              echo "::error::SDK packages missing and sdkmanager not found under $sdk"
+              ls -la "$sdk" "$sdk/build-tools" "$sdk/platforms" || true
+              exit 1
+            fi
+            "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          test -f "$sdk/platforms/android-35/android.jar"
+          for tool in d8 aapt2 zipalign apksigner; do test -x "$tools/$tool"; done
+      - name: Package and verify ARM64 GPU smoke APK (not an update)
+        run: bash adapters/studio/build-apk.sh adapters/studio/target/aarch64-linux-android/release/liboe_studio.so /tmp/oe-studio-debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oe-studio-inferno-arm64-debug-smoke
+          path: /tmp/oe-studio-debug/oe-studio-inferno-arm64.apk
+          if-no-files-found: error
+      - name: Sign installable update with permanent release key
+        id: sign_studio
+        if: github.ref == 'refs/heads/rust-universal-core' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        shell: bash
+        env:
+          OE_STUDIO_KEYSTORE_B64: ${{ secrets.OE_STUDIO_KEYSTORE_B64 }}
+          OE_STUDIO_KEY_PASSWORD: ${{ secrets.OE_STUDIO_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$OE_STUDIO_KEYSTORE_B64" && -z "$OE_STUDIO_KEY_PASSWORD" ]]; then
+            echo "::notice::Release signing not configured. Only a debug smoke artifact will be published."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          : "${OE_STUDIO_KEYSTORE_B64:?Missing release keystore secret}"
+          : "${OE_STUDIO_KEY_PASSWORD:?Missing release password secret}"
+          umask 077
+          private="$(mktemp -d)"
+          trap 'rm -rf "$private"' EXIT
+          export OE_STUDIO_KEYSTORE="$private/oe-studio-release.p12"
+          printf '%s' "$OE_STUDIO_KEYSTORE_B64" | base64 --decode > "$OE_STUDIO_KEYSTORE"
+          unset OE_STUDIO_KEYSTORE_B64
+          export OE_STUDIO_SIGNING=release
+          bash adapters/studio/build-apk.sh adapters/studio/target/aarch64-linux-android/release/liboe_studio.so /tmp/oe-studio-release
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.sign_studio.outputs.ready == 'true'
+        with:
+          name: oe-studio-inferno-arm64-apk
+          path: /tmp/oe-studio-release/oe-studio-inferno-arm64.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio-android-cargo-lock-linux-stable
+          path: rust-core/adapters/studio/Cargo.lock
+          if-no-files-found: error

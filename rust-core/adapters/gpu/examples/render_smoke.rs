@@ -184,6 +184,31 @@ fn main() {
         assert_ne!(pixels[0],pixels[1]);drop(scene);assert_eq!(budget.used(),baseline);
         println!("Packed metallic/roughness map pixels: {pixels:?}");
     }
+    // Occlusion darkens ambient only; emissive color is independent of base.
+    {
+        let baseline=budget.used();let mut scene=Assets::new(budget.clone(),4);
+        let (v,i)=quad();scene.add_mesh(MeshId(1),&v,&i).unwrap();
+        scene.add_material(MaterialId(1),Material{color:[180,180,180,255],texture:None}).unwrap();
+        scene.add_texture(TextureId(1),1,1,&[0,0,0,255]).unwrap();
+        scene.add_texture(TextureId(2),1,1,&[255,0,0,255]).unwrap();
+        let mut draw=draws[0];draw.mesh=MeshId(1);draw.material=MaterialId(1);
+        draw.model=Transform{translation:Vec3::new(0.,0.,-2.),..Transform::default()}.matrix();
+        let light=DirectionalLight::new(Vec3::new(0.,0.,-1.),0.5).unwrap();
+        let surfaces=std::collections::HashMap::new();
+        let mut pixels=Vec::new();
+        use oe_core::assets::MaterialDetail;
+        for detail in [MaterialDetail::default(),MaterialDetail{occlusion:Some(TextureId(1)),..Default::default()},
+            MaterialDetail{occlusion:Some(TextureId(1)),emissive:Some(TextureId(2)),emissive_factor:[1.;3],..Default::default()}]{
+            scene.set_material_detail(MaterialId(1),detail).unwrap();
+            let snapshot=gpu.prepare_graphics(&scene,&[draw],limits).unwrap();
+            gpu.render_to_target_pbr(&snapshot,&mut target,&[draw],vp,clear,limits,PbrView{eye:Vec3::ZERO,light,surfaces:&surfaces,shadow:None}).unwrap();
+            let image=gpu.read_target(&target).unwrap();pixels.push(pixel(&image,64,48));
+        }
+        assert!(pixels[0][0]>60);assert_eq!(pixels[1],[0,0,0,255]);assert_eq!(pixels[2],[255,0,0,255]);
+        assert!(scene.remove_texture(TextureId(2)).is_err());
+        drop(scene);assert_eq!(budget.used(),baseline);
+        println!("Occlusion and emissive map pixels: {pixels:?}");
+    }
     // Opposite tangent-space normals must produce visibly different lighting.
     {
         let baseline=budget.used();

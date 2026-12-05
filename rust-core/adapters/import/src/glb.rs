@@ -23,7 +23,7 @@ pub enum GlbError {
     Budget(BudgetExceeded), Asset(AssetError),
 }
 /// Base-color material for one or more static triangle primitives.
-pub struct ImportedMaterial{pub color:[u8;4],pub metallic:u8,pub roughness:u8,pub alpha:oe_core::assets::AlphaMode,pub image:Option<crate::ImportedImage>,pub normal_image:Option<crate::ImportedImage>,pub metallic_roughness_image:Option<crate::ImportedImage>}
+pub struct ImportedMaterial{pub color:[u8;4],pub metallic:u8,pub roughness:u8,pub alpha:oe_core::assets::AlphaMode,pub image:Option<crate::ImportedImage>,pub normal_image:Option<crate::ImportedImage>,pub metallic_roughness_image:Option<crate::ImportedImage>,pub occlusion_image:Option<crate::ImportedImage>,pub emissive_image:Option<crate::ImportedImage>,pub detail:oe_core::assets::MaterialDetail}
 #[derive(Debug,Clone)]
 pub struct MaterialPart{
     pub vertices:std::ops::Range<usize>,pub indices:std::ops::Range<usize>,pub material:usize,
@@ -337,7 +337,7 @@ fn decode_scene(bytes:&[u8],limits:GlbLimits,budget:&Budget,load_material:bool)-
                         Ok((m,partial))=>{if partial{mesh.material_warning=Some("Additional GLB material channels not imported");}m},
                         Err(_)=>{
                             mesh.material_warning=Some("Some embedded GLB materials unavailable");
-                            ImportedMaterial{color:[220,200,165,255],metallic:0,roughness:255,alpha:oe_core::assets::AlphaMode::Opaque,image:None,normal_image:None,metallic_roughness_image:None}
+                            ImportedMaterial{color:[220,200,165,255],metallic:0,roughness:255,alpha:oe_core::assets::AlphaMode::Opaque,image:None,normal_image:None,metallic_roughness_image:None,occlusion_image:None,emissive_image:None,detail:Default::default()}
                         }
                     };
                     let slot=materials.len();materials.push(m);slots.insert(key,slot);slot
@@ -361,16 +361,27 @@ fn attach_material(mesh:&mut ImportedMesh,root:&Value,bin:&[u8],id:Option<usize>
 }
 fn read_scene_material(root:&Value,bin:&[u8],id:Option<usize>,uv:bool,budget:&Budget)->Result<(ImportedMaterial,bool),GlbError>{
     use oe_core::assets::AlphaMode;
-    let mut out=ImportedMaterial{color:[255;4],metallic:255,roughness:255,alpha:AlphaMode::Opaque,image:None,normal_image:None,metallic_roughness_image:None};
+    let mut out=ImportedMaterial{color:[255;4],metallic:255,roughness:255,alpha:AlphaMode::Opaque,image:None,normal_image:None,metallic_roughness_image:None,occlusion_image:None,emissive_image:None,detail:Default::default()};
     let Some(id)=id else{return Ok((out,false));};
     let m=entry(root,"materials",id)?;
-    let mut partial=m.get("extensions").is_some()||["occlusionTexture","emissiveTexture","emissiveFactor"].iter().any(|k|m.get(*k).is_some());
+    let mut partial=m.get("extensions").is_some();
     out.alpha=match m.get("alphaMode").and_then(Value::as_str).unwrap_or("OPAQUE"){
         "OPAQUE"=>AlphaMode::Opaque,"MASK"=>AlphaMode::Mask,"BLEND"=>AlphaMode::Blend,_=>return Err(GlbError::Unsupported),
     };
-    if out.alpha==AlphaMode::Mask&&m.get("alphaCutoff").and_then(Value::as_f64).is_some_and(|x|(x-0.5).abs()>1e-6){partial=true;}
+    if let Some(v)=m.get("alphaCutoff"){out.detail.alpha_cutoff=unit(v)? as f32;}
+    if let Some(f)=m.get("emissiveFactor"){
+        let a=f.as_array().filter(|a|a.len()==3).ok_or(GlbError::Invalid)?;
+        for (i,v) in a.iter().enumerate(){out.detail.emissive_factor[i]=unit(v)? as f32;}
+    }
+    if let Some(info)=m.get("occlusionTexture"){
+        if let Some(v)=info.get("strength"){out.detail.occlusion_strength=unit(v)? as f32;}
+        match embedded_image(root,bin,info,uv,budget){Ok((image,sampler))=>{out.occlusion_image=Some(image);partial|=sampler;},Err(_)=>partial=true}
+    }
+    if let Some(info)=m.get("emissiveTexture"){
+        match embedded_image(root,bin,info,uv,budget){Ok((image,sampler))=>{out.emissive_image=Some(image);partial|=sampler;},Err(_)=>{partial=true;out.detail.emissive_factor=[0.;3];}}
+    }
     if let Some(info)=m.get("normalTexture"){
-        if info.get("scale").and_then(Value::as_f64).is_some_and(|x|(x-1.).abs()>1e-6){partial=true;}
+        if let Some(v)=info.get("scale"){out.detail.normal_scale=v.as_f64().map(|x|x as f32).filter(|x|x.is_finite()).ok_or(GlbError::Invalid)?;}
         match embedded_image(root,bin,info,uv,budget){Ok((image,sampler))=>{out.normal_image=Some(image);partial|=sampler;},Err(_)=>partial=true}
     }
     let Some(p)=m.get("pbrMetallicRoughness")else{return Ok((out,partial));};

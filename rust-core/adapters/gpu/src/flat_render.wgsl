@@ -7,12 +7,16 @@ struct DrawParams {
     eye: vec4<f32>,
     light_mvp: mat4x4<f32>,
     alpha_mode: vec4<f32>, // mode, linear HDR, environment gain, emission
+    detail:vec4<f32>, // emissive RGB factor, occlusion strength
+    surface_detail:vec4<f32>, // normal scale, alpha cutoff
 }
 @group(0) @binding(0) var<uniform> params: DrawParams;
 @group(0) @binding(1) var tex: texture_2d<f32>;
 @group(0) @binding(2) var shadow_depth: texture_depth_2d;
 @group(0) @binding(3) var normal_tex: texture_2d<f32>;
 @group(0) @binding(4) var mr_tex: texture_2d<f32>;
+@group(0) @binding(5) var ao_tex: texture_2d<f32>;
+@group(0) @binding(6) var emissive_tex: texture_2d<f32>;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -49,7 +53,7 @@ fn smith_schlick(n: f32,k: f32) -> f32 {
 }
 // Direct GGX / Schlick Fresnel / Smith approximation; one white light.
 // Ambient is an artistic diffuse term, not environment lighting.
-fn shade_pbr(base: vec3<f32>,normal: vec3<f32>,world: vec3<f32>,visibility: f32,mr:vec2<f32>) -> vec3<f32> {
+fn shade_pbr(base: vec3<f32>,normal: vec3<f32>,world: vec3<f32>,visibility: f32,mr:vec2<f32>,ao:f32,emission:vec3<f32>) -> vec3<f32> {
     let albedo=srgb_decode(base);
     let metal=params.pbr.x*mr.x;
     let rough=clamp(params.pbr.y*mr.y,0.08,1.0);
@@ -70,7 +74,7 @@ fn shade_pbr(base: vec3<f32>,normal: vec3<f32>,world: vec3<f32>,visibility: f32,
     let fresnel=f0+(vec3<f32>(1.0)-f0)*pow(1.0-vh,5.0);
     let specular=distribution*geometry*fresnel/max(4.0*nl*nv,1e-5);
     let diffuse=(vec3<f32>(1.0)-fresnel)*(1.0-metal)*albedo/3.14159265;
-    var linear=(diffuse+specular)*nl*2.0*visibility+albedo*(1.0-metal)*params.light.w;
+    var linear=(diffuse+specular)*nl*2.0*visibility+albedo*(1.0-metal)*params.light.w*ao+emission;
     if params.alpha_mode.y>0.5 {
         // Analytic hemispherical environment, not a captured cubemap/IBL.
         let sky=vec3<f32>(0.36,0.53,0.85);
@@ -80,7 +84,7 @@ fn shade_pbr(base: vec3<f32>,normal: vec3<f32>,world: vec3<f32>,visibility: f32,
         let smooth_env=mix(reflected,(sky+ground)*0.5,rough*rough);
         let edge_f=f0+(vec3<f32>(1.0)-f0)*pow(1.0-nv,5.0);
         let hemisphere=mix(ground,sky,clamp(normal.y*0.5+0.5,0.0,1.0));
-        linear+=params.alpha_mode.z*(smooth_env*edge_f+hemisphere*albedo*(1.0-metal)*0.35);
+        linear+=params.alpha_mode.z*(smooth_env*edge_f+hemisphere*albedo*(1.0-metal)*0.35)*ao;
         linear+=albedo*params.alpha_mode.w;
         return max(linear,vec3<f32>(0.0));
     }
@@ -152,7 +156,7 @@ fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
         let b0=cross(mapped,t);
         let b=b0*select(-1.0,1.0,dot(b0,bitangent)>=0.0);
         let local=filtered_texel(normal_tex,fragment.uv,du,dv).rgb*2.0-vec3<f32>(1.0);
-        let candidate=t*local.x+b*local.y+mapped*local.z;
+        let candidate=(t*local.x+b*local.y)*params.surface_detail.x+mapped*local.z;
         if dot(t,t)>0.5 && dot(candidate,candidate)>1e-8 {
             mapped=safe_normal(candidate);
         }
@@ -165,13 +169,17 @@ fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
     let shade = params.light.w + (1.0 - params.light.w) * diffuse;
     // Opaque snapshots always contain alpha=255. Opt-in cutout snapshots
     // discard after derivative evaluation and write opaque surviving pixels.
-    if params.alpha_mode.x==1.0 && rgba.a<128u {discard;}
+    if params.alpha_mode.x==1.0 && base.a<params.surface_detail.y {discard;}
     if params.alpha_mode.x==2.0 && rgba.a==0u {discard;}
     let opacity=select(1.0,base.a,params.alpha_mode.x==2.0);
     if params.pbr.z > 0.5 {
         var mr=vec2<f32>(1.0);
         if (flags & 2u)!=0u {let data=filtered_texel(mr_tex,fragment.uv,du,dv);mr=vec2<f32>(data.b,data.g);}
-        return vec4<f32>(shade_pbr(base.rgb,mapped,fragment.world,shadow_visibility(fragment.light_clip),mr),opacity);
+        var ao=1.0;
+        if (flags & 4u)!=0u {ao=mix(1.0,filtered_texel(ao_tex,fragment.uv,du,dv).r,params.detail.w);}
+        var emission=params.detail.xyz;
+        if (flags & 8u)!=0u {emission*=srgb_decode(filtered_texel(emissive_tex,fragment.uv,du,dv).rgb);}
+        return vec4<f32>(shade_pbr(base.rgb,mapped,fragment.world,shadow_visibility(fragment.light_clip),mr,ao,emission),opacity);
     }
     return vec4<f32>(base.rgb * shade,opacity);
 }
@@ -191,7 +199,7 @@ fn vs_shadow(@location(0) position:vec3<f32>, @location(1) uv:vec2<f32>) -> Shad
 fn fs_shadow(input:ShadowVertex) {
     let a=u32(round(filtered_texel(tex,input.uv,dpdx(input.uv),dpdy(input.uv)).a*255.0));
     let tint=u32(round(params.color.a*255.0));
-    if params.alpha_mode.x==1.0 && a*tint/255u<128u {discard;}
+    if params.alpha_mode.x==1.0 && f32(a*tint/255u)/255.0<params.surface_detail.y {discard;}
 }
 fn shadow_visibility(clip:vec4<f32>) -> f32 {
     if params.pbr.w<0.5 || clip.w<=0.0 {return 1.0;}

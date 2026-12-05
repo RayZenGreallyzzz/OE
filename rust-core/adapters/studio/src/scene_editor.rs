@@ -65,13 +65,13 @@ impl Record{
     }
 }
 struct Object{record:Record,entity:Entity}
-struct GroupPart{mesh:MeshId,material:MaterialId,surface:PbrSurface,texture:Option<TextureId>,normal:Option<TextureId>,mr:Option<TextureId>,vertices:std::ops::Range<usize>}
+struct GroupPart{mesh:MeshId,material:MaterialId,surface:PbrSurface,texture:Option<TextureId>,normal:Option<TextureId>,mr:Option<TextureId>,detail:oe_core::assets::MaterialDetail,vertices:std::ops::Range<usize>}
 struct GroupSource{parts:Vec<GroupPart>}
 pub struct SceneEditor{
     world:World,assets:Assets,budget:Budget,objects:Vec<Object>,meshes:BTreeMap<String,MeshId>,textures:BTreeMap<String,TextureId>,
     groups:BTreeMap<String,GroupSource>,next_group_material:u64,
     rigs:BTreeMap<String,std::sync::Arc<oe_core::skeletal::Rig>>,rig_players:BTreeMap<String,crate::rig_player::Playback>,
-    embedded:BTreeMap<String,MaterialSpec>,embedded_channels:BTreeMap<String,(Option<TextureId>,Option<TextureId>)>,next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
+    embedded:BTreeMap<String,MaterialSpec>,embedded_channels:BTreeMap<String,(Option<TextureId>,Option<TextureId>,oe_core::assets::MaterialDetail)>,next_id:u64,next_mesh:u64,next_texture:u64,selected:Option<u64>,dirty:bool,texture:Option<TextureHandle>,notice:String,
     draws:Vec<Draw>,camera_distance:f32,camera_yaw:f32,camera_pitch:f32,camera_center:Vec3,grid_floor:f32,
     tool:Tool,grid:bool,snap:bool,history:History,gesture:Option<Gesture>,pinching:bool,uniform_scale:bool,view_only:bool,viewport_quality:Option<crate::state::Profile>,viewport_pixels:(u32,u32),
     vfx:vfx::Preview,
@@ -79,7 +79,7 @@ pub struct SceneEditor{
 }
 impl SceneEditor{
     pub fn new(budget:Budget)->Self{
-        let assets=Assets::new(budget.clone(),MAX_OBJECTS*6+vfx::PALETTE+3);
+        let assets=Assets::new(budget.clone(),MAX_OBJECTS*8+vfx::PALETTE+3);
         Self{world:World::new(MAX_OBJECTS),assets,budget,objects:Vec::new(),meshes:BTreeMap::new(),textures:BTreeMap::new(),
             groups:BTreeMap::new(),next_group_material:u64::MAX-1024,rigs:BTreeMap::new(),rig_players:BTreeMap::new(),
             embedded:BTreeMap::new(),embedded_channels:BTreeMap::new(),next_id:1,next_mesh:1,next_texture:1,selected:None,dirty:true,texture:None,notice:String::new(),draws:Vec::new(),camera_distance:8.,camera_yaw:0.,camera_pitch:-0.25,camera_center:Vec3::new(0.,1.,0.),grid_floor:0.,
@@ -112,7 +112,7 @@ impl SceneEditor{
             }
             let mut channels=Vec::new();
             let result=(||{
-                for image in [&m.normal_image,&m.metallic_roughness_image]{
+                for image in [&m.normal_image,&m.metallic_roughness_image,&m.occlusion_image,&m.emissive_image]{
                     channels.push(self.install_channel(image.as_ref())?);
                 }
                 Ok::<(),String>(())
@@ -122,7 +122,8 @@ impl SceneEditor{
                 self.assets.remove_mesh(id);
                 return Err(e);
             }
-            self.embedded_channels.insert(source.to_owned(),(channels[0],channels[1]));
+            let mut detail=m.detail;detail.occlusion=channels[2];detail.emissive=channels[3];
+            self.embedded_channels.insert(source.to_owned(),(channels[0],channels[1],detail));
             self.embedded.insert(source.to_owned(),MaterialSpec::from_imported(m));
         }
         self.next_mesh=next;
@@ -155,6 +156,12 @@ impl SceneEditor{
                 if let Some(id)=mr{textures.push(id);}
                 self.assets.set_normal_map(material,normal).map_err(|e|format!("{e:?}"))?;
                 self.assets.set_metallic_roughness_map(material,mr).map_err(|e|format!("{e:?}"))?;
+                let mut detail=m.detail;
+                detail.occlusion=self.install_channel(m.occlusion_image.as_ref())?;
+                if let Some(id)=detail.occlusion{textures.push(id);}
+                detail.emissive=self.install_channel(m.emissive_image.as_ref())?;
+                if let Some(id)=detail.emissive{textures.push(id);}
+                self.assets.set_material_detail(material,detail).map_err(|e|format!("{e:?}"))?;
             }
             for part in &g.parts{
                 let id=MeshId(self.next_mesh);self.next_mesh=self.next_mesh.checked_add(1).ok_or("Mesh ID exhausted")?;
@@ -167,7 +174,7 @@ impl SceneEditor{
                 meshes.push(id);
                 let material=materials[part.material];let m=&g.materials[part.material];
                 parts.push(GroupPart{mesh:id,material,surface:PbrSurface{metallic:m.metallic,roughness:m.roughness},
-                    texture:self.assets.material(material).and_then(|m|m.texture),normal:self.assets.normal_map(material),mr:self.assets.metallic_roughness_map(material),vertices:part.vertices.clone()});
+                    texture:self.assets.material(material).and_then(|m|m.texture),normal:self.assets.normal_map(material),mr:self.assets.metallic_roughness_map(material),detail:self.assets.material_detail(material),vertices:part.vertices.clone()});
             }
             Ok::<(),String>(())
         })();
@@ -213,14 +220,14 @@ impl SceneEditor{
         self.groups.retain(|source,g|{
             if self.meshes.contains_key(source){return true;}
             for p in &g.parts{self.assets.remove_mesh(p.mesh);self.assets.remove_material(p.material);}
-            for p in &g.parts{for t in [p.texture,p.normal,p.mr].into_iter().flatten(){let _=self.assets.remove_texture(t);}}
+            for p in &g.parts{for t in [p.texture,p.normal,p.mr,p.detail.occlusion,p.detail.emissive].into_iter().flatten(){let _=self.assets.remove_texture(t);}}
             false
         });
         self.rigs.retain(|source,_|self.meshes.contains_key(source));self.rig_players.retain(|source,_|self.meshes.contains_key(source));
         self.embedded.retain(|source,_|self.meshes.contains_key(source));
-        self.embedded_channels.retain(|source,(normal,mr)|{
+        self.embedded_channels.retain(|source,(normal,mr,detail)|{
             if self.meshes.contains_key(source){true}else{
-                for t in [*normal,*mr].into_iter().flatten(){let _=self.assets.remove_texture(t);}
+                for t in [*normal,*mr,detail.occlusion,detail.emissive].into_iter().flatten(){let _=self.assets.remove_texture(t);}
                 false
             }
         });
@@ -256,6 +263,7 @@ impl SceneEditor{
                 .map_err(|e|format!("{e:?}"))?;
             if let Err(e)=self.assets.set_normal_map(material,normal){self.assets.remove_material(material);return Err(format!("{e:?}"));}
             if let Err(e)=self.assets.set_metallic_roughness_map(material,channels.1){self.assets.remove_material(material);return Err(format!("{e:?}"));}
+            if let Err(e)=self.assets.set_material_detail(material,channels.2){self.assets.remove_material(material);return Err(format!("{e:?}"));}
             if let Err(e)=self.assets.set_alpha_mode(material,record.material.alpha){self.assets.remove_material(material);return Err(format!("{e:?}"));}
             let entity=match self.world.spawn(){
                 Ok(e)=>e,Err(e)=>{self.assets.remove_material(material);return Err(format!("{e:?}"));}

@@ -849,6 +849,27 @@ mod tests{
         drop(mesh);assert_eq!(b.used(),0);
     }
     #[test]
+    fn glb_material_detail_channels_preserved(){
+        let (mut j,bin)=embedded_fixture(200);let b=Budget::new(64*1024*1024);
+        j["materials"][0]["normalTexture"]=json!({"index":0,"scale":0.4});
+        j["materials"][0]["occlusionTexture"]=json!({"index":0,"strength":0.7});
+        j["materials"][0]["emissiveTexture"]=json!({"index":0});
+        j["materials"][0]["emissiveFactor"]=json!([0.2,0.5,1.0]);
+        j["materials"][0]["alphaMode"]=json!("MASK");
+        j["materials"][0]["alphaCutoff"]=json!(0.8);
+        j["materials"][0]["pbrMetallicRoughness"]["metallicRoughnessTexture"]=json!({"index":0});
+        let mesh=decode_glb_asset(&pack(&j,&bin),limits(),&b).unwrap();
+        let m=mesh.material().unwrap();
+        for image in [&m.image,&m.normal_image,&m.metallic_roughness_image,&m.occlusion_image,&m.emissive_image]{
+            assert_eq!(image.as_ref().unwrap().rgba(),&[20,180,90,200]);
+        }
+        assert_eq!(m.detail.normal_scale,0.4);
+        assert_eq!(m.detail.occlusion_strength,0.7);
+        assert_eq!(m.detail.emissive_factor,[0.2,0.5,1.0]);
+        assert_eq!(m.detail.alpha_cutoff,0.8);
+        assert!(mesh.material_warning().is_none());drop(mesh);assert_eq!(b.used(),0);
+    }
+    #[test]
     fn embedded_base_color_and_texture(){
         let (j,bin)=embedded_fixture(255);let b=budget();
         let mut assets=Assets::new(b.clone(),3);

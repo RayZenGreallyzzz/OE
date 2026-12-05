@@ -33,7 +33,8 @@ function grid(raw,meters){
   if(raw.markers!==undefined){if(!Array.isArray(raw.markers)||raw.markers.length>10000)fail('Неверные markers');for(const o of raw.markers){if(!o||typeof o!=='object'){r.skippedObjects++;continue}addMarker(m,r,npcs,points,o,o.x,o.y)}}
   return finish(m,r,npcs,points);
 }
-function tiled(raw,meters){
+function tiled(raw,meters,art=new Map()){
+ if(!(art instanceof Map)||[...art.values()].some(v=>!int(v,8,19)))fail('Неверная таблица материалов');
   const w=raw.width,h=raw.height;dimensions(w,h);if(raw.infinite||!['orthogonal','isometric'].includes(raw.orientation))fail('Поддерживаются конечные orthogonal/isometric карты Tiled');
   if(!int(raw.tilewidth,1,8192)||!int(raw.tileheight,1,8192)||!Array.isArray(raw.layers)||raw.layers.length>128)fail('Неверная структура Tiled');
   const m=E.makeMap(w,h,raw.orientation==='isometric'?'iso':'top',scale(meters??props(raw).phoenixCellMeters??1)),r=report('tiled-json'),npcs=[],points=[],materials=new Map(),tilesets=raw.tilesets||[];
@@ -58,7 +59,7 @@ function tiled(raw,meters){
         if(!['terrain','collision'].includes(role)){r.warnings.push(label+': назначение не определено, укажите phoenixRole');continue}
         if(l.width!==w||l.height!==h||l.encoding||l.compression||l.chunks)fail(label+': поддерживается только массив GID конечного слоя');
         const data=array(l.data,w*h,0,0xffffffff,label);recognized++;let count=0;
-        for(let i=0;i<data.length;i++){const gid=(data[i]>>>0)&0x0fffffff;if(!gid)continue;count++;if((data[i]>>>0)!==gid)r.flippedTiles++;if(role==='collision')m.collision[i]=1;else if(materials.has(gid))m.terrain[i]=materials.get(gid);else if(int(p.phoenixMaterial,0,7))m.terrain[i]=p.phoenixMaterial;else r.unmappedTiles++}
+        for(let i=0;i<data.length;i++){const gid=(data[i]>>>0)&0x0fffffff;if(!gid)continue;count++;if((data[i]>>>0)!==gid)r.flippedTiles++;if(role==='collision')m.collision[i]=1;else if(art.has(gid))m.terrain[i]=art.get(gid);else if(materials.has(gid))m.terrain[i]=materials.get(gid);else if(int(p.phoenixMaterial,0,7))m.terrain[i]=p.phoenixMaterial;else r.unmappedTiles++}
         r.layers.push({name:label,role,cells:count});continue;
       }
       if(l.type==='objectgroup'){
@@ -85,9 +86,56 @@ function tiled(raw,meters){
   if(r.unmappedTiles)r.warnings.push('Неизвестные GID: '+r.unmappedTiles+' клеток без точной текстуры');
   if(r.flippedTiles)r.warnings.push('Повороты/отражения тайлов не перенесены: '+r.flippedTiles);
   if(r.skippedObjects)r.warnings.push('Неподдерживаемые или лишние объекты: '+r.skippedObjects);
-  r.warnings.push('Тайлсеты, изображения, скрипты, свойства квестов и оригинальная игровая логика не импортируются');
+  r.warnings.push('Многослойная графика, скрипты, свойства квестов и оригинальная игровая логика не импортируются');
   return finish(m,r,npcs,points);
 }
-function convert(raw,meters){if(!raw||typeof raw!=='object')fail('Ожидается JSON карты');if(raw.format==='phoenix-recovery-grid-1')return grid(raw,meters);if(raw.type==='map'&&Array.isArray(raw.layers))return tiled(raw,meters);fail('Формат не распознан: нужен Tiled JSON или phoenix-recovery-grid-1')}
-const api={convert};root.PhoenixReconstruction=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
+function usedTiles(raw){
+ const counts=new Map();dimensions(raw.width,raw.height);let n=0;
+ function walk(ls,d=0){if(d>8||!Array.isArray(ls))fail('Неверная группа слоёв');
+ for(const l of ls){if(++n>128||!l||typeof l!=='object')fail('Неверные слои');
+ if(l.x||l.y||l.offsetx||l.offsety)continue;if(l.type==='group'){walk(l.layers,d+1);continue}
+ const role=props(l).phoenixRole||(['terrain','ground','floor','земля','ландшафт'].includes(String(l.name||'').trim().toLowerCase())?'terrain':'');
+ if(l.type!=='tilelayer'||role!=='terrain'||l.encoding||l.compression||l.chunks||l.width!==raw.width||l.height!==raw.height)continue;
+ for(const v of array(l.data,raw.width*raw.height,0,0xffffffff,'GID')){const id=(v>>>0)&0x0fffffff;if(id)counts.set(id,(counts.get(id)||0)+1)}
+ }}walk(raw.layers);return [...counts].sort((a,b)=>b[1]-a[1]||a[0]-b[0]);
+}
+function tileRect(ts,gid){
+ if(!ts||!int(ts.firstgid,1,0x0fffffff)||!int(gid,ts.firstgid,0x0fffffff))return null;
+ const id=gid-ts.firstgid;if(int(ts.tilecount,0,0x0fffffff)&&id>=ts.tilecount)return null;
+ const tile=Array.isArray(ts.tiles)?ts.tiles.find(t=>t&&t.id===id):null;
+ if(typeof tile?.image==='string')return {image:tile.image,x:0,y:0,whole:true};
+ const w=ts.tilewidth,h=ts.tileheight,c=ts.columns,s=ts.spacing??0,m=ts.margin??0;
+ if(typeof ts.image!=='string'||!int(w,1,8192)||!int(h,1,8192)||!int(c,1,65536)||!int(s,0,8192)||!int(m,0,8192))return null;
+ return {image:ts.image,x:m+id%c*(w+s),y:m+Math.floor(id/c)*(h+s),w,h,whole:false};
+}
+function decodeBits(s,n){
+ if(s.length!==4*Math.ceil(n/3)||!/^[A-Za-z0-9+/]+={0,2}$/.test(s))fail('Неверная длина Base64 PPA');
+ const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/',b=new Uint8Array(n);
+ let k=0,acc=0,used=0;
+ for(const c of s){if(c==='=')break;acc=(acc<<6)|alphabet.indexOf(c);used+=6;if(used>=8){used-=8;if(k>=n)fail('Лишние данные Base64');b[k++]=(acc>>used)&255}}
+ if(k!==n||s.endsWith('==')!==(n%3===1)||((n%3===2)!==(s.endsWith('=')&&!s.endsWith('=='))))fail('Неверная маска Base64');return b;
+}
+// Known literal DG_WALK schema from the PPA build script; never execute source.
+function ppaDungeon(text,meters=1){
+ if(typeof text!=='string'||text.length>32*1024*1024)fail('Исходник PPA больше 32 МиБ');
+ const dg=text.match(/\bconst\s+DG\s*=\s*\{\s*gw\s*:\s*(\d+)\s*,\s*gh\s*:\s*(\d+)\s*,\s*cellX\s*:\s*DG_W\s*\/\s*\d+\s*,\s*cellY\s*:\s*DG_H\s*\/\s*\d+\s*\}\s*;/);
+ const art=text.match(/\bconst\s+DG_ART_W\s*=\s*(\d+)\s*,\s*DG_ART_H\s*=\s*(\d+)\s*;/);
+ const bits=text.match(/\bconst\s+DG_WALK\s*=\s*new\s+Uint8Array\(DG\.gw\*DG\.gh\);\s*\(function\(\)\{const bin=atob\('([A-Za-z0-9+/=]+)'\);/);
+ if(!dg||!art||!bits)fail('Не найден известный блок DG_WALK PPA');
+ const sw=+dg[1],sh=+dg[2],aw=+art[1],ah=+art[2];if(!int(sw,8,8192)||!int(sh,8,8192)||sw*sh>16777216||!int(aw,1,32768)||!int(ah,1,32768))fail('Неверные размеры PPA');
+ const bin=decodeBits(bits[1],Math.ceil(sw*sh/8)),walk=i=>(bin[i>>3]>>(7-(i&7)))&1;
+ let sourceWalk=0;for(let i=0;i<sw*sh;i++)sourceWalk+=walk(i);
+ if(!sourceWalk||sourceWalk===sw*sh)fail('Однородная маска PPA');
+ const ratio=Math.min(1,512/Math.max(sw,sh)),w=Math.max(8,Math.round(sw*ratio)),h=Math.max(8,Math.round(sh*ratio)),m=E.makeMap(w,h,'top',scale(meters)),r=report('ppa-dungeon-dg-walk');
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+ let ok=true;for(let sy=Math.floor(y*sh/h);sy<Math.ceil((y+1)*sh/h)&&ok;sy++)for(let sx=Math.floor(x*sw/w);sx<Math.ceil((x+1)*sw/w);sx++)if(!walk(sy*sw+sx)){ok=false;break}
+ m.collision[y*w+x]=ok?0:1;m.terrain[y*w+x]=ok?2:0;
+ }
+ const spawn=text.match(/\bconst\s+DG_RESPAWN_IMG\s*=\s*\[\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\]\s*;/);
+ if(spawn&&+spawn[1]<aw&&+spawn[2]<ah)m.spawn={x:Math.floor(+spawn[1]*w/aw)+.5,y:Math.floor(+spawn[2]*h/ah)+.5};
+ r.sourceSize=[sw,sh];r.sourceWalk=sourceWalk;r.warnings.push('PPA: '+sw+'×'+sh+' → '+w+'×'+h+'; уменьшение может закрыть узкие проходы','Только геометрия DG_WALK. Фон, масштаб оригинала, монстры, комнаты и механики не перенесены.');
+ return finish(m,r,[],[]);
+}
+function convert(raw,meters,art){if(!raw||typeof raw!=='object')fail('Ожидается JSON карты');if(raw.format==='phoenix-recovery-grid-1')return grid(raw,meters);if(raw.type==='map'&&Array.isArray(raw.layers))return tiled(raw,meters,art);fail('Формат не распознан: нужен Tiled JSON или phoenix-recovery-grid-1')}
+const api={convert,usedTiles,tileRect,ppaDungeon};root.PhoenixReconstruction=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(globalThis);

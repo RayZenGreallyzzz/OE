@@ -18,4 +18,12 @@ const grid={format:'phoenix-recovery-grid-1',width:8,height:8,projection:'side',
 const z=R.convert(grid);assert.equal(z.map.projection,'side');assert.equal(z.map.heightmap[80],12);assert.equal(z.report.spawnAdjusted,true);assert.equal(E.blocked(z.map,z.map.spawn.x,z.map.spawn.y),false);
 assert.throws(()=>R.convert({...grid,heightmap:[1]}));assert.throws(()=>R.convert({...grid,terrain:Array(64).fill(8)}));assert.throws(()=>R.convert(grid,6));assert.throws(()=>R.convert({foo:1}));
 const iso=R.convert({...raw,orientation:'isometric'});assert.equal(iso.map.projection,'iso');assert.equal(iso.local.npcs.length,0);assert.equal(iso.report.skippedObjects,5);
+assert.deepEqual(R.usedTiles(raw),[[1,2],[2,1]]);
+assert.deepEqual(R.tileRect({firstgid:5,tilewidth:16,tileheight:32,columns:3,margin:2,spacing:1,image:'atlas.png',tilecount:6},9),{image:'atlas.png',x:19,y:35,w:16,h:32,whole:false});
+assert.equal(R.tileRect({firstgid:5,tilecount:6},11),null);
+const art=R.convert(raw,.5,new Map([[1,8],[2,9]]));assert.equal(art.map.terrain[0],8);assert.equal(art.map.terrain[9],9);assert.equal(art.report.unmappedTiles,0);
+assert.throws(()=>R.convert(raw,.5,new Map([[1,20]])));
+const ppa="const DG_ART_W=8, DG_ART_H=8;\nconst DG={gw:8,gh:8,cellX:DG_W/8,cellY:DG_H/8};\nconst DG_RESPAWN_IMG=[1,1];\nconst DG_WALK=new Uint8Array(DG.gw*DG.gh);\n(function(){const bin=atob('AH5+fn5+fgA=');";
+const d=R.ppaDungeon(ppa);assert.equal(d.map.collision[0],1);assert.equal(d.map.collision[9],0);assert.equal(d.report.sourceWalk,36);assert.deepEqual(d.map.spawn,{x:1.5,y:1.5});
+assert.throws(()=>R.ppaDungeon(ppa.replace('AH5+fn5+fgA=','AA==')));assert.throws(()=>R.ppaDungeon('alert(1)'));
 console.log('Reconstruction map conversion checks passed');

@@ -364,19 +364,53 @@ function syncSceneEditor(){const entries=sceneEntries();fillOptions('sceneSelect
 $('sceneSelect').onchange=()=>switchEditorScene($('sceneSelect').value);
 $('sceneRename').onclick=()=>{if(playing||busy)return;scenePrefs={...scenePrefs,name:$('sceneName').value.trim().slice(0,64)||'Сцена '+scenePrefs.active.slice(1)};syncSceneEditor();markLocal()};
 $('sceneAdd').onclick=()=>{if(playing||busy||sceneEntries().length>=E.MAX_SCENES)return;try{const id=nextLogicId('s',sceneEntries(),E.MAX_SCENES),old=captureScene(),others=[...scenePrefs.others,old];if(JSON.stringify(others).length>E.SCENE_JSON_LIMIT)throw Error('Архив сцен превышает 16 МБ');const m=E.makeSparseMap(32,32,map.projection,map.cellMeters);scenePrefs={...scenePrefs,others};installEditorScene({id,name:'Сцена '+id.slice(1),local:{},points:[],enemyEnabled:false},m)}catch(e){status('Ошибка: '+e.message)}};
+function recoveryLeaf(path){return typeof path==='string'&&path.length<=2048&&!/^[a-z]+:|^\/|\\|[?#]/i.test(path)?path.split('/').pop():''}
+async function reconstructionAssets(raw,files){
+ const R=PhoenixReconstruction,art=new Map(),mats=[],notes=[],sets=[],cap=MAX_MATERIALS-customMaterials.length,names=new Map();
+ for(const f of files){if(names.has(f.name))throw Error('Неоднозначное имя: '+f.name);names.set(f.name,f)}
+ if(!Array.isArray(raw.tilesets)||raw.tilesets.length>128)return {art,mats,notes};
+ for(const ts of raw.tilesets){if(!ts||!Number.isInteger(ts.firstgid))continue;
+ if(ts.source){const f=names.get(recoveryLeaf(ts.source));if(!f||!/\.(json|tsj)$/i.test(f.name)){notes.push('Нет TSJ: '+ts.source);continue}
+ if(f.size>4*1024*1024)throw Error('TSJ больше 4 МиБ');sets.push({...JSON.parse(await f.text()),firstgid:ts.firstgid});
+ }else sets.push(ts)}
+ sets.sort((a,b)=>b.firstgid-a.firstgid);
+ let skipped=0,img=null,last=null;
+ try{
+ for(const [gid,count] of R.usedTiles(raw)){
+ const rect=R.tileRect(sets.find(t=>gid>=t.firstgid),gid);
+ if(!rect||art.size>=cap){skipped+=count;continue}
+ const leaf=recoveryLeaf(rect.image),f=names.get(leaf);
+ if(!f||!/\.(png|jpe?g|webp)$/i.test(f.name)||f.size>8*1024*1024){skipped+=count;continue}
+ if(last!==leaf){img?.close?.();img=null;last=leaf;try{img=await decode(f);if(img.width*img.height>16000000||img.width>8192||img.height>8192){img.close?.();img=null}}catch{img=null}}
+ if(!img){skipped+=count;continue}
+ const w=rect.whole?img.width:rect.w,h=rect.whole?img.height:rect.h;
+ if(w<1||h<1||rect.x+w>img.width||rect.y+h>img.height){skipped+=count;continue}
+ const c=textureCanvas(256),ctx=c.getContext('2d');ctx.fillStyle='#80786b';ctx.fillRect(0,0,256,256);ctx.imageSmoothingEnabled=false;ctx.drawImage(img,rect.x,rect.y,w,h,0,0,256,256);
+ mats.push(await materialFromBlob(await canvasBlob(c),'Tiled '+gid+' · '+leaf));art.set(gid,8+customMaterials.length+mats.length-1);
+ }
+ }finally{img?.close?.()}
+ if(skipped)notes.push('Без оригинальной текстуры: '+skipped+' вхождений GID (нет атласа или слотов)');
+ if(mats.length)notes.push('Материалы 256×256; прозрачность, повороты и слои не сохраняются.');
+ return {art,mats,notes};
+}
 $('reconstructOpen').hidden=standalone;
 $('reconstructOpen').onclick=()=>{if(!playing&&!busy)$('reconstructFile').click()};
-$('reconstructFile').onchange=()=>{const f=$('reconstructFile').files[0];$('reconstructFile').value='';if(!f)return;operation(async()=>{
- if(sceneEntries().length>=E.MAX_SCENES)throw Error('Нет свободной сцены (максимум 4). Сохраните проект и откройте другой');
- if(f.size>16*1024*1024)throw Error('JSON карты больше 16 МиБ');
- const raw=JSON.parse(await f.text()),r=PhoenixReconstruction.convert(raw),info=r.report;
- const summary=[f.name,r.map.width+' × '+r.map.height+' · '+r.map.projection,'Коллизии: '+info.collisionCells+' · NPC: '+info.npcs+' · Враги: '+info.enemies,...info.warnings.slice(0,10),info.warnings.length>10?'Ещё предупреждений: '+(info.warnings.length-10):'','Создать новую сцену? Текущая сохранится.'].filter(Boolean).join('\n');
- if(!confirm(summary))return;
- const id=nextLogicId('s',sceneEntries(),E.MAX_SCENES),old=captureScene(),others=[...scenePrefs.others,old];
- if(JSON.stringify(others).length>E.SCENE_JSON_LIMIT)throw Error('Архив сцен превышает 16 МБ');
- const m=E.sparsify(r.map);scenePrefs={...scenePrefs,others};
- installEditorScene({id,name:f.name.replace(/\.(json|tmj)$/i,'').slice(0,64)||'Импорт карты',local:r.local,points:r.points,enemyEnabled:r.points.length>0},m);
- status('Карта восстановлена · '+info.collisionCells+' коллизий · предупреждений '+info.warnings.length);
+$('reconstructFile').onchange=()=>{const files=Array.from($('reconstructFile').files);$('reconstructFile').value='';if(!files.length)return;operation(async()=>{
+ if(sceneEntries().length>=E.MAX_SCENES)throw Error('Нет свободной сцены (максимум 4)');
+ if(files.length>64)throw Error('Выберите до 64 файлов');
+ const primary=files.filter(f=>/\.(tmj|html|js)$/i.test(f.name));if(primary.length>1)throw Error('Выберите одну карту TMJ или один исходник PPA');
+ let f=primary[0],raw=null;
+ if(!f){const candidates=[];for(const j of files.filter(f=>/\.json$/i.test(f.name))){if(j.size>16*1024*1024)continue;try{const v=JSON.parse(await j.text());if(v?.type==='map'||v?.format==='phoenix-recovery-grid-1')candidates.push([j,v])}catch{}}
+ if(candidates.length!==1)throw Error('Нужна одна карта JSON/TMJ или HTML/JS PPA');[f,raw]=candidates[0]}
+ let r,assets={mats:[],notes:[]};
+ if(/\.(html|js)$/i.test(f.name)){if(f.size>32*1024*1024)throw Error('PPA больше 32 МиБ');r=PhoenixReconstruction.ppaDungeon(await f.text())}
+ else{if(f.size>16*1024*1024)throw Error('JSON больше 16 МиБ');raw=raw||JSON.parse(await f.text());if(raw.type==='map')assets=await reconstructionAssets(raw,files);r=PhoenixReconstruction.convert(raw,undefined,assets.art)}
+ const info=r.report;info.warnings.push(...assets.notes);
+ if(!confirm([f.name,r.map.width+' × '+r.map.height,'Коллизии: '+info.collisionCells,'Новые материалы: '+assets.mats.length,...info.warnings.slice(0,12),'Создать новую сцену? Текущая сохранится.'].join('\n')))return;
+ const id=nextLogicId('s',sceneEntries(),E.MAX_SCENES),old=captureScene(),others=[...scenePrefs.others,old];if(JSON.stringify(others).length>E.SCENE_JSON_LIMIT)throw Error('Архив сцен превышает 16 МБ');
+ const m=E.sparsify(r.map);customMaterials.push(...assets.mats);scenePrefs={...scenePrefs,others};if(assets.mats.length)$('textureOn').checked=true;
+ installEditorScene({id,name:f.name.replace(/\.[^.]+$/,'').slice(0,64)||'Импорт карты',local:r.local,points:r.points,enemyEnabled:r.points.length>0},m);
+ status('Карта восстановлена · '+info.collisionCells+' коллизий · материалов '+assets.mats.length+' · предупреждений '+info.warnings.length);
 })};
 $('sceneDelete').onclick=()=>{if(playing||busy||!scenePrefs.others.length||!confirm('Удалить активную сцену и её порталы?'))return;try{const id=scenePrefs.active,rec=scenePrefs.others[0],m=loadSceneMap(rec);scenePrefs={...scenePrefs,others:scenePrefs.others.filter(r=>r.id!==rec.id),portals:scenePrefs.portals.filter(p=>p.from!==id&&p.to!==id)};installEditorScene(rec,m)}catch(e){status('Ошибка: '+e.message)}};
 $('portalSelect').onchange=()=>{portalEditId=$('portalSelect').value;syncSceneEditor()};

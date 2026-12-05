@@ -236,6 +236,27 @@ fn main() {
         drop(mapped);assert_eq!(budget.used(),baseline);
         println!("Tangent normal texture checks: {samples:?}");
     }
+    // Authored tangent handedness must override the UV-derived fallback.
+    {
+        let baseline=budget.used();let mut samples=Vec::new();
+        for sign in [1.,-1.]{
+            let mut mapped=Assets::new(budget.clone(),3);
+            let (mut v,i)=quad();for vert in &mut v{vert.normal=Vec3::new(0.,0.,1.);vert.tangent=[1.,0.,0.,sign];}
+            mapped.add_mesh(MeshId(1),&v,&i).unwrap();
+            mapped.add_material(MaterialId(1),Material{color:[200,200,200,255],texture:None}).unwrap();
+            mapped.add_texture(TextureId(1),1,1,&[128,255,128,255]).unwrap();
+            mapped.set_normal_map(MaterialId(1),Some(TextureId(1))).unwrap();
+            let mut draw=draws[0];draw.mesh=MeshId(1);draw.material=MaterialId(1);
+            draw.model=Transform{translation:Vec3::new(0.,0.,-2.),..Transform::default()}.matrix();
+            let light=DirectionalLight::new(Vec3::new(0.,1.,0.25),0.05).unwrap();
+            let surfaces=std::collections::HashMap::new();
+            let snapshot=gpu.prepare_graphics(&mapped,&[draw],limits).unwrap();
+            gpu.render_to_target_pbr(&snapshot,&mut target,&[draw],vp,clear,limits,PbrView{eye:Vec3::ZERO,light,surfaces:&surfaces,shadow:None}).unwrap();
+            let image=gpu.read_target(&target).unwrap();samples.push(pixel(&image,64,48));
+        }
+        assert!(i32::from(samples[0][0])-i32::from(samples[1][0])>40,"authored tangent response: {samples:?}");
+        assert_eq!(budget.used(),baseline);
+    }
     // Source-over blending: opaque depth first, distant green before near red.
     {
         let baseline=budget.used();

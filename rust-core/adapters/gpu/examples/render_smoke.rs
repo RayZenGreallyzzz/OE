@@ -315,6 +315,19 @@ fn main() {
         settings.environment=1.;
         let reflection=render(&mut target,settings,&emission,None);
         assert!(pixel(&reflection,64,48)[2]>60);drop(reflection);
+        // Real floating-point radiance must change the reflected spectrum.
+        {
+            use oe_core::environment::{Radiance,IblMaps};
+            let before=budget.used();
+            let source=Radiance::generate(16,8,&budget,|_,_|[4.,0.1,0.02,1.]).unwrap();
+            let maps=IblMaps::bake(&source,16,8,32,&budget).unwrap();
+            let mut env=gpu.prepare_graphics_hdr(&scene,&[d],limits).unwrap();
+            gpu.set_environment(&mut env,Some(&maps)).unwrap();
+            gpu.render_to_target_hdr(&env,&mut target,&[d],vp,black,limits,PbrView{eye:Vec3::ZERO,light,surfaces:&surfaces,shadow:None},HdrView{settings,emission:&emission,sky:None}).unwrap();
+            let image=gpu.read_target(&target).unwrap();let p=pixel(&image,64,48);
+            assert!(p[0]>180&&p[0]>p[1]+50,"HDR environment reflection: {p:?}");
+            drop(image);drop(env);drop(maps);drop(source);assert_eq!(budget.used(),before);
+        }
         settings.environment=0.;emission.insert(MaterialId(1),255);
         let bright=render(&mut target,settings,&emission,None);
         assert!(pixel(&bright,64,48)[0]>225);

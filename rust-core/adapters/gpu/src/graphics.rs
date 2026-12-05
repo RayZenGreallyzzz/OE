@@ -117,6 +117,7 @@ struct ResidentMesh {
     indices: u32,
     bounds:Bounds,
 }
+struct ResidentEnvironment{specular:ResidentTexture,diffuse:ResidentTexture,_memory:Reservation}
 struct ResidentTexture {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -139,6 +140,7 @@ pub struct GraphicsResources {
     normal_maps:HashMap<MaterialId,TextureId>,
     metallic_roughness_maps:HashMap<MaterialId,TextureId>,details:HashMap<MaterialId,oe_core::assets::MaterialDetail>,
     alpha_modes:HashMap<MaterialId,AlphaMode>,
+    environment:Option<ResidentEnvironment>,
     bytes: usize,
     _reservation: Reservation,
 }
@@ -156,7 +158,7 @@ impl GraphicsResources {
     pub fn material_count(&self) -> usize { self.materials.len() }
     /// Includes a shared white texture for untextured materials, if used.
     pub fn texture_count(&self) -> usize { self.textures.len() }
-    pub fn resident_bytes(&self) -> usize { self.bytes }
+    pub fn resident_bytes(&self) -> usize { self.bytes+self.environment.as_ref().map_or(0,|e|e._memory.bytes()) }
 }
 
 struct Prepared<'a> {
@@ -292,6 +294,8 @@ impl Gpu {
                     texture_entry(4,wgpu::TextureSampleType::Float{filterable:true}),
                     texture_entry(5,wgpu::TextureSampleType::Float{filterable:true}),
                     texture_entry(6,wgpu::TextureSampleType::Float{filterable:true}),
+                    texture_entry(7,wgpu::TextureSampleType::Float{filterable:false}),
+                    texture_entry(8,wgpu::TextureSampleType::Float{filterable:false}),
                 ],
             });
             let pipeline_layout=self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{
@@ -397,7 +401,50 @@ impl Gpu {
             self.device.poll(wgpu::Maintain::Wait);
             Ok((pipeline,blend_pipeline,color_layout,shadow_pipeline,post_pipeline,sky_pipeline))
         })?;
-        Ok(GraphicsResources {owner:self.owner.clone(),pipeline,blend_pipeline,color_layout,shadow_pipeline,post_pipeline,sky_pipeline,cutout,samples,meshes,materials,textures,normal_maps,metallic_roughness_maps,details,alpha_modes,bytes:resident,_reservation:reservation})
+        Ok(GraphicsResources {owner:self.owner.clone(),pipeline,blend_pipeline,color_layout,shadow_pipeline,post_pipeline,sky_pipeline,cutout,samples,meshes,materials,textures,normal_maps,metallic_roughness_maps,details,alpha_modes,environment:None,bytes:resident,_reservation:reservation})
+    }
+
+    /// Upload prefiltered linear radiance. Replacement is transactional:
+    /// keep the old environment until the complete upload succeeds.
+    pub fn set_environment(&self,resources:&mut GraphicsResources,maps:Option<&oe_core::environment::IblMaps>)->Result<(),TransferError>{
+        use oe_core::environment::Radiance;
+        if !Arc::ptr_eq(&self.owner,&resources.owner){return Err(TransferError::ForeignBuffer);}
+        let Some(maps)=maps else{resources.environment=None;return Ok(());};
+        let base=maps.specular.first().ok_or_else(||invalid("Empty environment"))?;
+        let max=self.device.limits().max_texture_dimension_2d;
+        let levels=u32::BITS-base.width().max(base.height()).leading_zeros();
+        if maps.specular.len()!=levels as usize||maps.specular.iter().enumerate().any(|(i,m)|m.width()!=(base.width()>>i).max(1)||m.height()!=(base.height()>>i).max(1)){
+            return Err(invalid("Invalid environment mip layout"));
+        }
+        let mut resident=0;let mut staging=0;
+        for m in maps.specular.iter().chain(std::iter::once(&maps.diffuse)){
+            if m.width()>max||m.height()>max{return Err(TransferError::DeviceLimit);}
+            resident=add(resident,mul(m.pixels().len(),16)?)?;
+            let pitch=mul(add(mul(m.width() as usize,16)?,255)?/256,256)?;
+            staging=add(staging,mul(pitch,m.height() as usize)?)?;
+        }
+        let memory=self.budget.reserve(resident).map_err(TransferError::Budget)?;
+        let _staging=self.budget.reserve(staging).map_err(TransferError::Budget)?;
+        let env=self.transfer_scope(||{
+            let upload=|levels:&[Radiance]|{
+                let first=&levels[0];
+                let texture=self.device.create_texture(&wgpu::TextureDescriptor{
+                    label:Some("oe linear environment"),size:wgpu::Extent3d{width:first.width(),height:first.height(),depth_or_array_layers:1},
+                    mip_level_count:levels.len() as u32,sample_count:1,dimension:wgpu::TextureDimension::D2,
+                    format:wgpu::TextureFormat::Rgba32Float,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[],
+                });
+                for (i,m) in levels.iter().enumerate(){
+                    self.queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:i as u32,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
+                        bytemuck::cast_slice(m.pixels()),wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(m.width()*16),rows_per_image:Some(m.height())},
+                        wgpu::Extent3d{width:m.width(),height:m.height(),depth_or_array_layers:1});
+                }
+                let view=texture.create_view(&Default::default());ResidentTexture{_texture:texture,view}
+            };
+            let specular=upload(&maps.specular);let diffuse=upload(std::slice::from_ref(&maps.diffuse));
+            self.queue.submit(std::iter::empty());self.device.poll(wgpu::Maintain::Wait);
+            Ok(ResidentEnvironment{specular,diffuse,_memory:memory})
+        })?;
+        resources.environment=Some(env);Ok(())
     }
 
     /// Compatibility API: prepares a temporary snapshot for one frame.
@@ -592,7 +639,7 @@ impl Gpu {
                 let emissive=detail.emissive.and_then(|id|resources.textures.get(&Some(id)));
                 let mut params=[0.0f32;76];
                 params[68..72].copy_from_slice(&[detail.emissive_factor[0],detail.emissive_factor[1],detail.emissive_factor[2],detail.occlusion_strength]);
-                params[72..76].copy_from_slice(&[detail.normal_scale,detail.alpha_cutoff,0.,0.]);
+                params[72..76].copy_from_slice(&[detail.normal_scale,detail.alpha_cutoff,if resources.environment.is_some(){1.}else{0.},0.]);
                 params[64]=match alpha{AlphaMode::Opaque=>0.,AlphaMode::Mask=>1.,AlphaMode::Blend=>2.};
                 if let Some(h)=&hdr{params[65]=1.;params[66]=h.settings.environment;
                     params[67]=f32::from(h.emission.get(&draw.material).copied().unwrap_or(0))*8./255.;}
@@ -628,6 +675,8 @@ impl Gpu {
                         wgpu::BindGroupEntry {binding:4,resource:wgpu::BindingResource::TextureView(&mr.unwrap_or(texture).view)},
                         wgpu::BindGroupEntry {binding:5,resource:wgpu::BindingResource::TextureView(&ao.unwrap_or(texture).view)},
                         wgpu::BindGroupEntry {binding:6,resource:wgpu::BindingResource::TextureView(&emissive.unwrap_or(texture).view)},
+                        wgpu::BindGroupEntry {binding:7,resource:wgpu::BindingResource::TextureView(resources.environment.as_ref().map_or(&texture.view,|e|&e.specular.view))},
+                        wgpu::BindGroupEntry {binding:8,resource:wgpu::BindingResource::TextureView(resources.environment.as_ref().map_or(&texture.view,|e|&e.diffuse.view))},
                     ],
                 });
                 let shadow_bind=if casts{Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor{

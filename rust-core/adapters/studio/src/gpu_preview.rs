@@ -3,19 +3,20 @@
 use oe_core::{assets::{Assets,Material},budget::Budget,compute::{ComputeBackend,DeviceKind},
     lighting::DirectionalLight,math::{Mat4,Vec3},render::{Draw,MaterialId}};
 use oe_gpu::{Gpu,graphics::{FrameTarget,GraphicsResources,RenderLimits,RenderedImage,PbrView,HdrView,PbrSurface,ShadowView,HdrSettings,SkyView}};
-use std::{collections::HashMap,sync::mpsc,time::{Instant,Duration}};
+use std::{collections::HashMap,sync::{mpsc,Arc},time::{Instant,Duration}};
+use oe_core::environment::{Radiance,IblMaps};
 
 pub(crate) struct GpuPreview{
     // Drop resources before the creating device.
     resources:Option<GraphicsResources>,
     target:Option<FrameTarget>,
     gpu:Gpu,
-    hdr_active:bool,msaa:bool,
+    hdr_active:bool,msaa:bool,environment:Option<Arc<IblMaps>>,
 }
 impl GpuPreview{
     pub fn new(budget:Budget,software:bool)->Result<Self,String>{
         let gpu=Gpu::new(budget,software).map_err(|e|format!("{e:?}"))?;
-        Ok(Self{resources:None,target:None,gpu,hdr_active:false,msaa:!software})
+        Ok(Self{resources:None,target:None,gpu,hdr_active:false,msaa:!software,environment:None})
     }
     pub fn label(&self)->String{format!("{} ({:?})",self.gpu.name(),self.gpu.kind())}
     pub fn hardware(&self)->bool{self.gpu.kind()==DeviceKind::Gpu}
@@ -39,8 +40,10 @@ impl GpuPreview{
             let mut upload=Vec::new();
             upload.try_reserve_exact(draws.len()+extra_snapshot.len()).map_err(|e|e.to_string())?;
             upload.extend_from_slice(draws);upload.extend_from_slice(extra_snapshot);
-            self.resources=Some(if self.hdr_active&&self.msaa{self.gpu.prepare_graphics_hdr_msaa(assets,&upload,limits)}else if self.hdr_active{self.gpu.prepare_graphics_hdr(assets,&upload,limits)}else if self.msaa{self.gpu.prepare_graphics_msaa(assets,&upload,limits)}else{self.gpu.prepare_graphics_cutout(assets,&upload,limits)}
-                .map_err(|e|format!("{e:?}"))?);
+            let mut resources=if self.hdr_active&&self.msaa{self.gpu.prepare_graphics_hdr_msaa(assets,&upload,limits)}else if self.hdr_active{self.gpu.prepare_graphics_hdr(assets,&upload,limits)}else if self.msaa{self.gpu.prepare_graphics_msaa(assets,&upload,limits)}else{self.gpu.prepare_graphics_cutout(assets,&upload,limits)}
+                .map_err(|e|format!("{e:?}"))?;
+            if hdr{self.gpu.set_environment(&mut resources,self.environment.as_deref()).map_err(|e|format!("{e:?}"))?;}
+            self.resources=Some(resources);
         }
         if self.target.as_ref().map(|t|(t.width(),t.height()))!=Some(size){
             self.target=None;
@@ -78,7 +81,7 @@ struct Completed{state:GpuPreview,image:Result<RenderedImage,String>,elapsed:Dur
 pub(crate) struct AsyncPreview{
     idle:Option<GpuPreview>,submit:mpsc::SyncSender<FrameJob>,receive:mpsc::Receiver<Completed>,
     pending:bool,invalidate:bool,tints:HashMap<MaterialId,Material>,label:String,hardware:bool,
-    bytes:usize,last_ms:f64,
+    bytes:usize,last_ms:f64,environment:Option<Arc<IblMaps>>,
 }
 impl AsyncPreview{
     pub fn new(budget:Budget,software:bool)->Result<Self,String>{
@@ -96,13 +99,17 @@ impl AsyncPreview{
             }
         }).map_err(|e|e.to_string())?;
         Ok(Self{idle:Some(state),submit,receive,pending:false,invalidate:false,tints:HashMap::new(),
-            label,hardware,bytes:0,last_ms:0.})
+            label,hardware,bytes:0,last_ms:0.,environment:None})
     }
     pub fn label(&self)->&str{&self.label}
     pub fn hardware(&self)->bool{self.hardware}
     pub fn pending(&self)->bool{self.pending}
     pub fn resident_bytes(&self)->usize{self.idle.as_ref().map_or(self.bytes,GpuPreview::resident_bytes)}
     pub fn last_ms(&self)->f64{self.last_ms}
+    pub fn set_environment(&mut self,maps:Option<Arc<IblMaps>>){
+        if match (&self.environment,&maps){(None,None)=>true,(Some(a),Some(b))=>Arc::ptr_eq(a,b),_=>false}{return;}
+        self.environment=maps;self.invalidate_assets();
+    }
     pub fn invalidate_assets(&mut self){
         if let Some(state)=&mut self.idle{state.invalidate_assets();}
         else{self.invalidate=true;self.tints.clear();}
@@ -131,6 +138,7 @@ impl AsyncPreview{
         lit:bool,ambient:f32,direction:Vec3,pbr:Option<PbrView<'_>>,hdr:Option<HdrView<'_>>,clear:[u8;4],extra_snapshot:&[Draw])->Result<(),String>{
         if self.pending{return Err("GPU frame already pending".into());}
         let state=self.idle.as_mut().ok_or("GPU worker has no idle state")?;
+        state.environment=self.environment.clone();
         state.prepare(assets,draws,size,limits,hdr.is_some(),extra_snapshot)?;
         self.bytes=state.resident_bytes();
         let mut owned=Vec::new();owned.try_reserve_exact(draws.len()).map_err(|e|e.to_string())?;
@@ -229,5 +237,56 @@ mod tests{
         drop(image);assert_eq!(budget.used(),baseline+retained);
         p.invalidate_assets();assert!(p.resident_bytes()<retained);
         drop(p);assert_eq!(budget.used(),baseline);
+    }
+}
+
+/// Shared HDR control for both viewports. Original panorama is retained;
+/// convolution quality can be chosen independently of source dimensions.
+/// File path is explicit; no automatic external-storage permission request.
+pub(crate) struct EnvironmentControl{
+    path:String,width:u32,samples:u32,source:Option<Radiance>,maps:Option<Arc<IblMaps>>,notice:String,
+}
+impl Default for EnvironmentControl{
+    fn default()->Self{Self{path:String::new(),width:128,samples:64,source:None,maps:None,notice:String::new()}}
+}
+impl EnvironmentControl{
+    pub fn maps(&self)->Option<Arc<IblMaps>>{self.maps.clone()}
+    fn load(&self,budget:&Budget)->Result<(Radiance,Arc<IblMaps>),String>{
+        use std::io::Read;
+        let mut file=std::fs::File::open(self.path.trim()).map_err(|e|e.to_string())?;
+        let meta=file.metadata().map_err(|e|e.to_string())?;
+        if !meta.is_file(){return Err("Expected regular HDR file".into());}
+        let n=usize::try_from(meta.len()).map_err(|_|"HDR file too large")?;
+        let _input=budget.reserve(n).map_err(|e|format!("{e:?}"))?;
+        let mut bytes=Vec::new();bytes.try_reserve_exact(n).map_err(|e|e.to_string())?;bytes.resize(n,0);
+        file.read_exact(&mut bytes).map_err(|e|e.to_string())?;
+        let mut extra=[0;1];if file.read(&mut extra).map_err(|e|e.to_string())?!=0{return Err("HDR file changed during read".into());}
+        let source=oe_import::hdr::decode_rgbe(&bytes,budget)?;
+        let maps=IblMaps::bake(&source,self.width,self.width/2,self.samples,budget).map_err(|e|format!("{e:?}"))?;
+        Ok((source,Arc::new(maps)))
+    }
+    pub fn show(&mut self,ui:&mut eframe::egui::Ui,budget:&Budget)->bool{
+        let mut changed=false;
+        ui.collapsing("HDRI / IBL",|ui|{
+            ui.label("Radiance .hdr — file path");
+            ui.text_edit_singleline(&mut self.path);
+            ui.horizontal_wrapped(|ui|{
+                ui.label("IBL resolution");
+                for w in [64,128,256,512]{ui.selectable_value(&mut self.width,w,format!("{w} × {}",w/2));}
+            });
+            ui.add(eframe::egui::Slider::new(&mut self.samples,16..=256).text("IBL samples"));
+            if ui.button("Load HDRI / bake IBL").clicked(){
+                match self.load(budget){
+                    Ok((source,maps))=>{self.source=Some(source);self.maps=Some(maps);self.notice.clear();changed=true;}
+                    Err(e)=>self.notice=e,
+                }
+            }
+            if let Some(source)=&self.source{
+                ui.label(format!("HDR source: {} × {} (linear float)",source.width(),source.height()));
+                if ui.button("Use procedural environment").clicked(){self.source=None;self.maps=None;self.notice.clear();changed=true;}
+            }
+            if !self.notice.is_empty(){ui.colored_label(eframe::egui::Color32::YELLOW,&self.notice);}
+        });
+        changed
     }
 }

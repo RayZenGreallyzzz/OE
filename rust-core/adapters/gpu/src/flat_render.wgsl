@@ -17,6 +17,8 @@ struct DrawParams {
 @group(0) @binding(4) var mr_tex: texture_2d<f32>;
 @group(0) @binding(5) var ao_tex: texture_2d<f32>;
 @group(0) @binding(6) var emissive_tex: texture_2d<f32>;
+@group(0) @binding(7) var env_spec: texture_2d<f32>;
+@group(0) @binding(8) var env_diff: texture_2d<f32>;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -56,6 +58,24 @@ fn smith_schlick(n: f32,k: f32) -> f32 {
 }
 // Direct GGX / Schlick Fresnel / Smith approximation; one white light.
 // Ambient is an artistic diffuse term, not environment lighting.
+// Equirectangular linear HDR, wrap longitude and clamp latitude.
+fn env_level(t:texture_2d<f32>,dir:vec3<f32>,level:i32)->vec3<f32>{
+    let d=safe_normal(dir);
+    let uv=vec2<f32>(atan2(d.z,d.x)/6.283185307+0.5,acos(clamp(d.y,-1.0,1.0))/3.141592654);
+    let size=vec2<i32>(textureDimensions(t,level));
+    let pos=uv*vec2<f32>(size)-vec2<f32>(0.5);
+    let p=vec2<i32>(floor(pos));let f=fract(pos);
+    let x0=((p.x%size.x)+size.x)%size.x;let x1=(x0+1)%size.x;
+    let y0=clamp(p.y,0,size.y-1);let y1=clamp(p.y+1,0,size.y-1);
+    let a=mix(textureLoad(t,vec2<i32>(x0,y0),level).rgb,textureLoad(t,vec2<i32>(x1,y0),level).rgb,f.x);
+    let b=mix(textureLoad(t,vec2<i32>(x0,y1),level).rgb,textureLoad(t,vec2<i32>(x1,y1),level).rgb,f.x);
+    return mix(a,b,f.y);
+}
+fn env_reflection(dir:vec3<f32>,rough:f32)->vec3<f32>{
+    let lod=rough*f32(textureNumLevels(env_spec)-1u);
+    let a=i32(floor(lod));let b=min(a+1,i32(textureNumLevels(env_spec))-1);
+    return mix(env_level(env_spec,dir,a),env_level(env_spec,dir,b),fract(lod));
+}
 fn shade_pbr(base: vec3<f32>,normal: vec3<f32>,world: vec3<f32>,visibility: f32,mr:vec2<f32>,ao:f32,emission:vec3<f32>) -> vec3<f32> {
     let albedo=srgb_decode(base);
     let metal=params.pbr.x*mr.x;
@@ -87,7 +107,19 @@ fn shade_pbr(base: vec3<f32>,normal: vec3<f32>,world: vec3<f32>,visibility: f32,
         let smooth_env=mix(reflected,(sky+ground)*0.5,rough*rough);
         let edge_f=f0+(vec3<f32>(1.0)-f0)*pow(1.0-nv,5.0);
         let hemisphere=mix(ground,sky,clamp(normal.y*0.5+0.5,0.0,1.0));
-        linear+=params.alpha_mode.z*(smooth_env*edge_f+hemisphere*albedo*(1.0-metal)*0.35)*ao;
+        if params.surface_detail.z>0.5 {
+            // Prefiltered GGX reflection with analytic split-sum BRDF fit.
+            let c0=vec4<f32>(-1.0,-0.0275,-0.572,0.022);
+            let c1=vec4<f32>(1.0,0.0425,1.04,-0.04);
+            let q=rough*c0+c1;
+            let a004=min(q.x*q.x,exp2(-9.28*nv))*q.x+q.y;
+            let ab=vec2<f32>(-1.04,1.04)*a004+q.zw;
+            let indirect_spec=env_reflection(r,rough)*max(f0*ab.x+vec3<f32>(ab.y),vec3<f32>(0.0));
+            let indirect_diff=env_level(env_diff,normal,0)*albedo*(1.0-metal)*(vec3<f32>(1.0)-edge_f);
+            linear+=params.alpha_mode.z*(indirect_spec+indirect_diff)*ao;
+        }else{
+            linear+=params.alpha_mode.z*(smooth_env*edge_f+hemisphere*albedo*(1.0-metal)*0.35)*ao;
+        }
         linear+=albedo*params.alpha_mode.w;
         return max(linear,vec3<f32>(0.0));
     }

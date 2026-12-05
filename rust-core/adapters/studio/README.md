@@ -1017,3 +1017,6 @@ Default scene and resource model rendering use physical viewport pixels (logical
 
 ### V32 — smooth shading foundation
 GLB float NORMAL attributes survive primitive decoding, node transforms and CPU skeletal poses. Vertex layout now includes normals; CPU/GPU preview interpolate normals rather than relying solely on a per-triangle normal. CPU preview uses linear-light directional and hemisphere fill; CPU scene exposes the lit/unlit switch. GPU vertex upload and shaders carry transformed normals with geometric fallback for missing data. No mesh simplification. Tangent import, full PBR channels, GPU skinning, MSAA and environment maps remain future work. CI and real model comparison required.
+
+### V36 HDRI / IBL
+The HDR controls in both viewports can load a readable local Radiance RGBE .hdr file by path (standard -Y +X orientation, modern scanline RLE or uncompressed RGBE; legacy repeat encoding is not supported). The original float panorama stays at source resolution. Select derived IBL resolution and sample count explicitly; CPU convolution produces cosine-weighted irradiance and GGX reflection mip levels, uploaded as RGBA32Float, with analytic split-sum BRDF fit. The procedural sky remains a separate background, not the loaded panorama. No Android document picker integration or EXR support yet. GPU tests and physical-device comparison required.

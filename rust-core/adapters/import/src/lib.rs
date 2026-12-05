@@ -1,6 +1,7 @@
 //! Optional bounded PNG import. Core remains dependency-free.
 #![forbid(unsafe_code)]
 pub mod glb;
+pub mod hdr;
 pub mod registry;
 pub mod raster;
 pub mod static_mesh;

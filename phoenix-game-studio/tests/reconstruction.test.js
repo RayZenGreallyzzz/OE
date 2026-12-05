@@ -29,4 +29,16 @@ assert.throws(()=>R.ppaDungeon(ppa.replace('AH5+fn5+fgA=','AA==')));assert.throw
 const rich=R.convert(raw,.5,new Map([[1,39],[2,38]]));assert.equal(rich.map.terrain[0],39);
 const rp=E.packChunks(rich.map),rr=E.unpackChunks(rp.world,rp.records,true);assert.equal(rr.terrain[0],39);assert.equal(rr.terrain[9],38);E.disposeMap(rr);
 assert.throws(()=>R.convert(raw,.5,new Map([[1,40]])));
+const da={id:'d1',name:'Tree',path:'decor/d1.png'},dp={id:'v1',asset:'d1',x:2,y:3,w:1,h:2,angle:0,opacity:1,layer:'depth',visible:true};
+const dm=R.decorManifest({assets:[da],scenes:{s1:[dp]}},{s1:{width:8,height:8}});
+assert.equal(dm.scenes.s1[0].asset,'d1');assert.equal(dm.scenes.s1[0].flipX,false);
+assert.throws(()=>R.decorManifest({assets:[da],scenes:{s1:[dp,dp]}},{s1:{width:8,height:8}}));
+assert.throws(()=>R.decorManifest({assets:[da],scenes:{s2:[dp]}},{s1:{width:8,height:8}}));
+assert.throws(()=>R.decorManifest({assets:[{...da,path:'../x.png'}],scenes:{}},{}));
+assert.throws(()=>R.decorPlacement({...dp,x:8},8,8,['d1']));
+assert.throws(()=>R.decorPlacement({...dp,asset:'d2'},8,8,['d1']));
+assert.throws(()=>R.decorPlacement({...dp,layer:'x'},8,8,['d1']));
+const td=R.tiledDecor({...raw,layers:[{type:'objectgroup',objects:[{gid:0x80000001,x:32,y:64,width:32,height:32},{gid:2,x:64,y:96,width:32,height:64,rotation:45},{gid:3,x:32,y:64,width:32,height:32,type:'enemy'}]}]});
+assert.equal(td.objects.length,1);assert.equal(td.objects[0].x,1.5);assert.equal(td.objects[0].y,2);assert.equal(td.objects[0].flipX,true);assert.equal(td.notes.length,1);
+assert.equal(R.tiledDecor({...raw,orientation:'isometric'}).objects.length,0);
 console.log('Reconstruction map conversion checks passed');

@@ -137,5 +137,43 @@ function ppaDungeon(text,meters=1){
  return finish(m,r,[],[]);
 }
 function convert(raw,meters,art){if(!raw||typeof raw!=='object')fail('Ожидается JSON карты');if(raw.format==='phoenix-recovery-grid-1')return grid(raw,meters);if(raw.type==='map'&&Array.isArray(raw.layers))return tiled(raw,meters,art);fail('Формат не распознан: нужен Tiled JSON или phoenix-recovery-grid-1')}
-const api={convert,usedTiles,tileRect,ppaDungeon};root.PhoenixReconstruction=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
+// Decorations are non-solid, reusable raster assets and per-scene placements.
+const DECOR_ASSETS=24,DECOR_PLACEMENTS=128;
+const decorAssetId=v=>typeof v==='string'&&/^d(?:[1-9]|1[0-9]|2[0-4])$/.test(v);
+const decorPointId=v=>typeof v==='string'&&/^v(?:[1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$/.test(v);
+function decorPlacement(v,w,h,assets){
+ if(!v||!decorPointId(v.id)||!assets.includes(v.asset)||!['ground','depth','above'].includes(v.layer)||typeof v.visible!=='boolean')fail('Неверная декорация');
+ for(const [k,min,max] of [['x',0,w],['y',0,h],['w',.1,32],['h',.1,32],['angle',-180,180],['opacity',.1,1]])if(typeof v[k]!=='number'||!Number.isFinite(v[k])||v[k]<min||v[k]>max||((k==='x'||k==='y')&&v[k]===max))fail('Неверное поле декорации '+k);
+ return {id:v.id,asset:v.asset,x:v.x,y:v.y,w:v.w,h:v.h,angle:v.angle,opacity:v.opacity,layer:v.layer,visible:v.visible,flipX:v.flipX===true,flipY:v.flipY===true};
+}
+function decorManifest(raw,worlds){
+ if(raw===undefined)return {assets:[],scenes:{}};
+ if(!raw||!Array.isArray(raw.assets)||raw.assets.length>DECOR_ASSETS||!raw.scenes||typeof raw.scenes!=='object'||Array.isArray(raw.scenes))fail('Неверная библиотека декораций');
+ const ids=[],assets=[],scenes={};
+ for(const a of raw.assets){if(!a||!decorAssetId(a.id)||ids.includes(a.id)||a.path!=='decor/'+a.id+'.png')fail('Неверный ресурс декорации');ids.push(a.id);assets.push({id:a.id,name:name(a.name,'Декорация'),path:a.path})}
+ for(const [id,list] of Object.entries(raw.scenes)){const m=worlds[id];if(!/^s[1-4]$/.test(id)||!m||!Array.isArray(list)||list.length>DECOR_PLACEMENTS)fail('Неверная сцена декораций');
+ const seen=new Set();scenes[id]=list.map(v=>{const q=decorPlacement(v,m.width,m.height,ids);if(seen.has(q.id))fail('Повтор декорации');seen.add(q.id);return q})}
+ return {assets,scenes};
+}
+function tiledDecor(raw){
+ const out=[],notes=[];if(raw?.type!=='map'||raw.orientation!=='orthogonal')return {objects:out,notes:['Декорации Tiled: поддерживается только orthogonal']};
+ dimensions(raw.width,raw.height);if(!int(raw.tilewidth,1,8192)||!int(raw.tileheight,1,8192))fail('Неверный размер тайла');
+ let n=0,skipped=0;
+ function walk(ls,depth=0){if(depth>8||!Array.isArray(ls))fail('Неверные группы');
+ for(const l of ls){if(++n>128||!l||typeof l!=='object')fail('Неверные слои');if(l.visible===false||l.x||l.y||l.offsetx||l.offsety)continue;
+ if(l.type==='group'){walk(l.layers,depth+1);continue}if(l.type!=='objectgroup')continue;
+ if(!Array.isArray(l.objects)||l.objects.length>10000)fail('Неверные объекты');
+ for(const o of l.objects){
+ if(!o||o.visible===false||!int(o.gid,1,0xffffffff))continue;
+ const prop=props(o),role=String(prop.phoenixRole||o.type||o.class||'').toLowerCase();
+ if(role&&!['decoration','decor','prop','sprite'].includes(role))continue;
+ const bits=o.gid>>>0,gid=bits&0x0fffffff;
+ if(!gid||bits&0x30000000||o.template||o.rotation||out.length>=DECOR_PLACEMENTS){skipped++;continue}
+ const w=o.width/raw.tilewidth,h=o.height/raw.tileheight,x=o.x/raw.tilewidth+w/2,y=o.y/raw.tileheight;
+ if(![x,y,w,h].every(Number.isFinite)||x<0||x>=raw.width||y<0||y>=raw.height||w<.1||w>32||h<.1||h>32){skipped++;continue}
+ out.push({gid,x,y,w,h,angle:0,opacity:typeof l.opacity==='number'?Math.max(.1,Math.min(1,l.opacity)):1,visible:true,flipX:!!(bits&0x80000000),flipY:!!(bits&0x40000000),layer:['ground','depth','above'].includes(prop.phoenixLayer)?prop.phoenixLayer:'depth'});
+ }}}
+ walk(raw.layers);if(skipped)notes.push('Неподдерживаемые тайловые декорации: '+skipped);return {objects:out,notes};
+}
+const api={convert,usedTiles,tileRect,ppaDungeon,decorManifest,decorPlacement,tiledDecor,DECOR_ASSETS,DECOR_PLACEMENTS};root.PhoenixReconstruction=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(globalThis);

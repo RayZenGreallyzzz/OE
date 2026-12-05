@@ -251,7 +251,7 @@ mod smooth_shading_tests{
     use crate::assets::Vertex;
     #[test]fn imported_normals_vary_lighting_inside_one_triangle(){
         let b=Budget::new(1024*1024);
-        let v=|x,y,normal|Vertex{position:Vec3::new(x,y,0.5),uv:Vec2::new(0.,0.),normal};
+        let v=|x,y,normal|Vertex{position:Vec3::new(x,y,0.5),uv:Vec2::new(0.,0.),normal,tangent:[0.;4]};
         let verts=[v(-0.9,-0.9,Vec3::new(1.,0.,0.)),v(0.9,-0.9,Vec3::new(0.,0.,1.)),v(0.,0.9,Vec3::new(0.,0.,1.))];
         let mut frame=Frame::new(64,64,&b).unwrap();frame.clear([0,0,0,255]);
         frame.draw_mesh_preview_material(&verts,&[0,1,2],Mat4::IDENTITY,Vec3::new(0.,0.,1.),[180,180,180,255],None,AlphaMode::Opaque,1).unwrap();

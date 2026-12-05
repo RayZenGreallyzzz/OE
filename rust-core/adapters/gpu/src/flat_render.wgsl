@@ -24,9 +24,10 @@ struct VertexOut {
     @location(1) world: vec3<f32>,
     @location(2) light_clip: vec4<f32>,
     @location(3) normal: vec3<f32>,
+    @location(4) tangent:vec4<f32>,
 }
 @vertex
-fn vs_main(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) normal: vec3<f32>) -> VertexOut {
+fn vs_main(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) normal: vec3<f32>, @location(3) tangent:vec4<f32>) -> VertexOut {
     var result: VertexOut;
     result.position = params.mvp * vec4<f32>(position, 1.0);
     result.uv = uv;
@@ -36,6 +37,8 @@ fn vs_main(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @locati
     let x=cross(b,c);let y=cross(c,a);let z=cross(a,b);
     let det=dot(a,x);
     result.normal=safe_normal((x*normal.x+y*normal.y+z*normal.z)*sign(det));
+    let t=a*tangent.x+b*tangent.y+c*tangent.z;
+    result.tangent=vec4<f32>(safe_normal(t-result.normal*dot(result.normal,t)),tangent.w*sign(det));
     return result;
 }
 fn safe_normal(v: vec3<f32>) -> vec3<f32> {
@@ -149,12 +152,20 @@ fn fs_main(fragment: VertexOut) -> @location(0) vec4<f32> {
     var mapped=safe_normal(n);
     let det=du.x*dv.y-du.y*dv.x;
     let flags=u32(params.eye.w);
-    if (flags & 1u)!=0u && abs(det)>1e-12 && dot(n,n)>1e-30 {
-        let tangent=(dx*dv.y-dy*du.y)/det;
-        let bitangent=(dy*du.x-dx*dv.x)/det;
-        let t=safe_normal(tangent-mapped*dot(mapped,tangent));
-        let b0=cross(mapped,t);
-        let b=b0*select(-1.0,1.0,dot(b0,bitangent)>=0.0);
+    if (flags & 1u)!=0u && dot(n,n)>1e-30 {
+        var t=vec3<f32>(0.0);
+        var b=vec3<f32>(0.0);
+        if abs(fragment.tangent.w)>0.5 && dot(fragment.tangent.xyz,fragment.tangent.xyz)>1e-8 {
+            t=safe_normal(fragment.tangent.xyz-mapped*dot(mapped,fragment.tangent.xyz));
+            let facing=select(-1.0,1.0,dot(fragment.normal,mapped)>=0.0);
+            b=cross(mapped,t)*sign(fragment.tangent.w)*facing;
+        }else if abs(det)>1e-12 {
+            let tangent=(dx*dv.y-dy*du.y)/det;
+            let bitangent=(dy*du.x-dx*dv.x)/det;
+            t=safe_normal(tangent-mapped*dot(mapped,tangent));
+            let b0=cross(mapped,t);
+            b=b0*select(-1.0,1.0,dot(b0,bitangent)>=0.0);
+        }
         let local=filtered_texel(normal_tex,fragment.uv,du,dv).rgb*2.0-vec3<f32>(1.0);
         let candidate=(t*local.x+b*local.y)*params.surface_detail.x+mapped*local.z;
         if dot(t,t)>0.5 && dot(candidate,candidate)>1e-8 {

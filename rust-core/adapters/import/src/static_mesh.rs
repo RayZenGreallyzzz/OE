@@ -64,13 +64,13 @@ fn obj(b:&[u8],l:GlbLimits,budget:&Budget)->Result<ImportedMesh,GlbError>{
             Some("v")=>{let v=position(&mut t)?;if let Some(w)=t.next(){if scalar(Some(w))?!=1.||t.next().is_some(){return Err(GlbError::Unsupported);}}p.push(v);},
             Some("vt")=>{let u=scalar(t.next())?;let v=scalar(t.next())?;uv.push(Vec2::new(u,1.-v));},
             Some("f")=>{
-                let mut face=[Vertex{normal:Vec3::ZERO,position:Vec3::ZERO,uv:Vec2::new(0.,0.)};4];let mut count=0;
+                let mut face=[Vertex{normal:Vec3::ZERO,tangent:[0.;4],position:Vec3::ZERO,uv:Vec2::new(0.,0.)};4];let mut count=0;
                 for token in t{
                     if count==4{return Err(GlbError::Unsupported);}
                     let mut a=token.split('/');let x=index(a.next().ok_or(GlbError::Invalid)?,p.len())?;
                     let tex=match a.next(){Some(v) if !v.is_empty()=>uv[index(v,uv.len())?],_=>Vec2::new(0.,0.)};
                     if a.next().is_some_and(|x|!x.is_empty()&&x.parse::<i64>().map_or(true,|n|n==0))||a.next().is_some(){return Err(GlbError::Invalid);}
-                    face[count]=Vertex{normal:Vec3::ZERO,position:p[x],uv:tex};count+=1;
+                    face[count]=Vertex{normal:Vec3::ZERO,tangent:[0.;4],position:p[x],uv:tex};count+=1;
                 }
                 // Concave/non-planar quads are not silently triangulated.
                 if count==4{
@@ -95,7 +95,7 @@ fn stl(b:&[u8],l:GlbLimits,budget:&Budget)->Result<ImportedMesh,GlbError>{
             for p in record[12..48].chunks_exact(12){
                 let xyz:[f32;3]=std::array::from_fn(|i|f32::from_le_bytes(p[i*4..i*4+4].try_into().unwrap()));
                 if !xyz.iter().all(|x|x.is_finite()){return Err(GlbError::Invalid);}
-                indices.push(vertices.len() as u32);vertices.push(Vertex{normal:Vec3::ZERO,position:Vec3::new(xyz[0],xyz[1],xyz[2]),uv:Vec2::new(0.,0.)});
+                indices.push(vertices.len() as u32);vertices.push(Vertex{normal:Vec3::ZERO,tangent:[0.;4],position:Vec3::new(xyz[0],xyz[1],xyz[2]),uv:Vec2::new(0.,0.)});
             }
         }
         return Ok(ImportedMesh::from_geometry(vertices,indices,r,None));
@@ -118,7 +118,7 @@ fn stl(b:&[u8],l:GlbLimits,budget:&Budget)->Result<ImportedMesh,GlbError>{
             let mut t=lines.next().ok_or(GlbError::Invalid)?.split_whitespace();
             if t.next()!=Some("vertex"){return Err(GlbError::Invalid);}
             let p=position(&mut t)?;if t.next().is_some(){return Err(GlbError::Invalid);}
-            indices.push(vertices.len() as u32);vertices.push(Vertex{normal:Vec3::ZERO,position:p,uv:Vec2::new(0.,0.)});
+            indices.push(vertices.len() as u32);vertices.push(Vertex{normal:Vec3::ZERO,tangent:[0.;4],position:p,uv:Vec2::new(0.,0.)});
         }
         if lines.next()!=Some("endloop")||lines.next()!=Some("endfacet"){return Err(GlbError::Invalid);}
     }

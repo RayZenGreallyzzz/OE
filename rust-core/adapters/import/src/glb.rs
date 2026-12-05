@@ -111,7 +111,7 @@ fn accessor_extended<'a>(root:&Value,bin:&'a [u8],id:usize,kind:&str,vertex:bool
     let component=field(a,"componentType")?;
     let (width,lanes)=match (kind,component){
         ("VEC3",5126)=>(4,3),("VEC2",5126)=>(4,2),
-        ("VEC4",5121) if rig=>(1,4),("VEC4",5123) if rig=>(2,4),("VEC4",5126) if rig=>(4,4),
+        ("VEC4",5121) if rig=>(1,4),("VEC4",5123) if rig=>(2,4),("VEC4",5126)=>(4,4),
         ("MAT4",5126) if rig=>(4,16),("SCALAR",5126) if rig=>(4,1),
         ("SCALAR",5121)=>(1,1),("SCALAR",5123)=>(2,1),("SCALAR",5125)=>(4,1),
         _=>return Err(GlbError::Unsupported),
@@ -182,7 +182,8 @@ fn decode_primitive(root:&Value,bin:&[u8],mesh:usize,primitive:usize,limits:GlbL
         Some(a)=>Some(accessor(&root,bin,number(a)?,"VEC2",true)?),None=>None,
     };
     let normal=attrs.get("NORMAL").map(|a|accessor(root,bin,number(a)?,"VEC3",true)).transpose()?;
-    if uv.as_ref().is_some_and(|a|a.count!=pos.count)||normal.as_ref().is_some_and(|a|a.count!=pos.count){return Err(GlbError::Invalid);}
+    let tangent=attrs.get("TANGENT").map(|a|accessor(root,bin,number(a)?,"VEC4",true)).transpose()?;
+    if uv.as_ref().is_some_and(|a|a.count!=pos.count)||normal.as_ref().is_some_and(|a|a.count!=pos.count)||tangent.as_ref().is_some_and(|a|a.count!=pos.count){return Err(GlbError::Invalid);}
     let idx=match p.get("indices"){
         Some(a)=>Some(accessor(&root,bin,number(a)?,"SCALAR",false)?),None=>None,
     };
@@ -199,7 +200,14 @@ fn decode_primitive(root:&Value,bin:&[u8],mesh:usize,primitive:usize,limits:GlbL
         let [x,y,z]=floats::<3>(pos.item(i))?;
         let [u,v]=match &uv{Some(a)=>floats::<2>(a.item(i))?,None=>[0.,0.]};
         let n=match &normal{Some(a)=>{let [x,y,z]=floats::<3>(a.item(i))?;Vec3::new(x,y,z).normalized().ok_or(GlbError::Invalid)?},None=>Vec3::ZERO};
-        vertices.push(Vertex{position:Vec3::new(x,y,z),uv:Vec2::new(u,v),normal:n});
+        let t=match &tangent{
+            Some(a)=>{let [x,y,z,w]=floats::<4>(a.item(i))?;
+                if w!=1.&&w != -1.{return Err(GlbError::Invalid);}
+                let v=Vec3::new(x,y,z).normalized().ok_or(GlbError::Invalid)?;
+                [v.x,v.y,v.z,w]
+            },None=>[0.;4],
+        };
+        vertices.push(Vertex{position:Vec3::new(x,y,z),uv:Vec2::new(u,v),normal:n,tangent:t});
     }
     for i in 0..count{
         let index=match &idx{
@@ -308,7 +316,7 @@ fn decode_scene(bytes:&[u8],limits:GlbLimits,budget:&Budget,load_material:bool)-
     // Avoid a second geometry allocation for the common single-part case.
     if parts.len()==1{
         let (mut p,m)=parts.pop().unwrap();
-        for v in &mut p.vertices{v.position=m.transform_point(v.position).ok_or(GlbError::Invalid)?;v.normal=m.transform_normal(v.normal);}
+        for v in &mut p.vertices{v.position=m.transform_point(v.position).ok_or(GlbError::Invalid)?;v.normal=m.transform_normal(v.normal);v.tangent=m.transform_tangent(v.tangent,v.normal);}
         if load_material{attach_material(&mut p,&root,bin,shared_material.flatten(),mixed,has_uv,budget);}
         return Ok(p);
     }
@@ -318,7 +326,7 @@ fn decode_scene(bytes:&[u8],limits:GlbLimits,budget:&Budget,load_material:bool)-
     indices.try_reserve_exact(ni).map_err(|_|GlbError::Allocation)?;
     for (p,m) in parts{
         let offset=vertices.len() as u32;
-        for mut v in p.vertices{v.position=m.transform_point(v.position).ok_or(GlbError::Invalid)?;v.normal=m.transform_normal(v.normal);vertices.push(v);}
+        for mut v in p.vertices{v.position=m.transform_point(v.position).ok_or(GlbError::Invalid)?;v.normal=m.transform_normal(v.normal);v.tangent=m.transform_tangent(v.tangent,v.normal);vertices.push(v);}
         for i in p.indices{indices.push(offset.checked_add(i).ok_or(GlbError::Overflow)?);}
     }
     let mut mesh=ImportedMesh{vertices,indices,_reservation:reservation,material:None,material_warning:None,groups:None,rig:None,rig_warning:None};

@@ -129,7 +129,7 @@ fn main()->std::io::Result<()>{
     let limits=RenderLimits{max_draws:1,max_triangles:12};
     let resources=gpu.prepare_graphics(&assets,&draws,limits).unwrap();
     assert_eq!((resources.mesh_count(),resources.texture_count(),resources.material_count()),(1,1,1));
-    assert_eq!(resources.resident_bytes(),8*32+36*4+16);
+    assert_eq!(resources.resident_bytes(),8*48+36*4+16);
     drop(assets);
     assert_eq!(budget.used(),resources.resident_bytes());
     let mut target=gpu.create_frame_target(W,H).unwrap();

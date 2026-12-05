@@ -34,7 +34,7 @@ pub fn sphere_mesh()->(Vec<Vertex>,Vec<u32>){
             let (a,b)=(u*std::f32::consts::TAU).sin_cos();
             let position=if y==0{Vec3::new(0.,1.,0.)}else if y==RINGS{Vec3::new(0.,-1.,0.)}
                 else{Vec3::new(s*b,c,s*a)};
-            vertices.push(Vertex{position,uv:Vec2::new(u,v),normal:position});
+            vertices.push(Vertex{position,uv:Vec2::new(u,v),normal:position,tangent:[0.;4]});
         }
     }
     for y in 0..RINGS{for x in 0..SLICES{

@@ -89,6 +89,20 @@ impl Mat4 {
         if !det.is_finite()||det==0.{return Vec3::ZERO;}
         ((x*n.x+y*n.y+z*n.z)*det.signum()).normalized().unwrap_or(Vec3::ZERO)
     }
+    /// Transform an authored tangent with the linear matrix, not the
+    /// inverse transpose. Orthogonalize to the transformed normal;
+    /// reflected transforms reverse tangent-frame handedness.
+    /// Zero w marks absent or degenerate tangent data.
+    pub fn transform_tangent(self,t:[f32;4],normal:Vec3)->[f32;4]{
+        if t[3]==0.{return [0.;4];}
+        let a=Vec3::new(self.cols[0][0],self.cols[0][1],self.cols[0][2]);
+        let b=Vec3::new(self.cols[1][0],self.cols[1][1],self.cols[1][2]);
+        let c=Vec3::new(self.cols[2][0],self.cols[2][1],self.cols[2][2]);
+        let det=a.dot(b.cross(c));if !det.is_finite()||det==0.{return [0.;4];}
+        let v=a*t[0]+b*t[1]+c*t[2];
+        let Some(v)=(v-normal*normal.dot(v)).normalized()else{return [0.;4];};
+        [v.x,v.y,v.z,t[3]*det.signum()]
+    }
     /// Right-handed projection, depth range 0..1 (Vulkan/WebGPU convention).
     pub fn perspective(fov_y:f32,aspect:f32,near:f32,far:f32)->Option<Self> {
         if ![fov_y,aspect,near,far].iter().all(|v|v.is_finite()) ||

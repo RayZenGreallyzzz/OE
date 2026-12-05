@@ -77,3 +77,6 @@ phoenix-recovery-grid-1: {format,width,height,projection,cellMeters,terrain,coll
 
 ## Reconstruction 0.2
 Tiled: локальные атласы и внешние TSJ/JSON, соответствие basename, GID по частоте, материалы 8..19, margin/spacing/columns или tile.image. 256×256 непрозрачные текстуры. PPA DG={gw,gh,cellX:DG_W/gw,cellY:DG_H/gh}, DG_ART_W/H, DG_WALK Uint8Array и atob literal, необязательный DG_RESPAWN_IMG; MSB-first. Исходник до 32 МиБ, до 16M бит, проход только если все покрытые биты проходимы, top до 512×512, 1 м/клетка по умолчанию. Не гарантирует исходную геометрию или масштаб.
+
+## ZIP / checkpoint v7
+Совместимость чтения v1..6 (локально v4..6), запись v7. Материалы terrain/blend ID 0..39, 32 пользовательских 8..39. Чанки той же схемы; старые версии не должны открывать v7. Опциональный sceneArt [{id,name,visible,path:'art/sN.webp'}], только ID существующих сцен, уникальные. ZIP содержит art/sN.webp, checkpoint blob art:sN. WebP <=4096 px по стороне, <=8 Мп, <=8 МиБ на файл, <=24 МиБ суммарно. Фон flat top/side, не меняет геометрию, коллизии и высоты. В изометрии скрыт, расширение карты блокируется до удаления фона. При импорте PPA фон подгоняется к границам DG_WALK; исходное изображение сохранено отдельно в Recovery.

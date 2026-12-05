@@ -34,7 +34,7 @@ function grid(raw,meters){
   return finish(m,r,npcs,points);
 }
 function tiled(raw,meters,art=new Map()){
- if(!(art instanceof Map)||[...art.values()].some(v=>!int(v,8,19)))fail('Неверная таблица материалов');
+ if(!(art instanceof Map)||[...art.values()].some(v=>!int(v,8,39)))fail('Неверная таблица материалов');
   const w=raw.width,h=raw.height;dimensions(w,h);if(raw.infinite||!['orthogonal','isometric'].includes(raw.orientation))fail('Поддерживаются конечные orthogonal/isometric карты Tiled');
   if(!int(raw.tilewidth,1,8192)||!int(raw.tileheight,1,8192)||!Array.isArray(raw.layers)||raw.layers.length>128)fail('Неверная структура Tiled');
   const m=E.makeMap(w,h,raw.orientation==='isometric'?'iso':'top',scale(meters??props(raw).phoenixCellMeters??1)),r=report('tiled-json'),npcs=[],points=[],materials=new Map(),tilesets=raw.tilesets||[];

@@ -86,3 +86,6 @@ Tiled: локальные атласы и внешние TSJ/JSON, соотве�
 
 ## ZIP / checkpoint v9
 В decor дополнительно optional layers:{sN:[{id:l1..l4,name,layer:ground|above,visible,opacity,cells:[[index,assetId,flags]]}]}. До 4 слоёв, 8192 клеток суммарно на сцену; index=y*width+x, flags 0..3 (horizontal/vertical), opacity 0..1. Ссылки на существующие decor assets, уникальная клетка в слое. Flat top/side, iso скрыто. При расширении карты непустые слои надо удалить. Tiled explicit phoenixRole=overlay/underlay/above; groups opacity, flipX/Y, без diagonal/offset/chunks. PPA JSON constants DG_ACTIVE_SPAWNS [x,y,branch,ordinal], DG_ROOM_META [{level,...}], DG_BOSS_IMG/DG_EXIT_PORTAL_IMG [x,y] в координатах DG_ART_W/H. Только проходимые точки, до 12, босс в приоритете, ветки по кругу. Выход вручную привязывается к существующей сцене. Старые v1..8 читаются.
+
+## Preflight report v1 (Studio 0.5.34)
+JSON format phoenix-preflight-1: active, scenes [{id,name,width,height,projection,spawn,walkableCenters,reachableCenters,enemyPoints,portals}], portals [{id,from,to,state}], issues [{severity,error/warning/info via severity,code,scene,message,ref}], errors,warnings,note. Числа связности — 4-соседняя выборка центров и середины перехода; для платформера null. Экспорт не меняет ZIP проекта v9 и не является полноценным навигационным тестом.

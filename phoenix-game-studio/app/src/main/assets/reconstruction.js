@@ -225,5 +225,67 @@ function layerManifest(raw,worlds,assets){
  return {id:l.id,name:name(l.name,'Слой'),layer:l.layer,visible:l.visible,opacity:l.opacity,cells};
  });}return out;
 }
-const api={convert,usedTiles,tileRect,ppaDungeon,decorManifest,decorPlacement,tiledDecor,tiledLayers,layerManifest,DECOR_ASSETS,DECOR_PLACEMENTS,TILE_LAYERS,TILE_CELLS};root.PhoenixReconstruction=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
+// Read-only release preflight. A sampled grid is not a full navigation/physics simulation.
+function auditProject(input){
+ const records=input.scenes,portals=input.portals||[],maxMaterial=input.maxMaterial,issues=[],scenes=[],edges=[];
+ const issue=(severity,code,scene,message,ref='')=>issues.push({severity,code,scene,message,ref});
+ if(!Array.isArray(records)||!records.length||records.length>4||!int(maxMaterial,7,39))fail('Неверные данные проверки');
+ const ids=records.map(v=>v.id);if(new Set(ids).size!==ids.length||!ids.includes(input.active))fail('Неверный список сцен');
+ const worlds=Object.create(null);
+ for(const rec of records){
+ const id=rec.id;let m;
+ try{
+ m=E.unpackChunks(rec.packed.world,rec.packed.records,false);worlds[id]={width:m.width,height:m.height};
+ E.validateBlend(m,maxMaterial);if(m.terrain.some(v=>v>maxMaterial))throw Error('Отсутствует материал');
+ }catch(err){issue('error','map_invalid',id,String(err.message));if(m)E.disposeMap(m);continue}
+ try{
+ const w=m.width,h=m.height,n=w*h,platform=E.platformActive(m,input.playerPrefs),spawn=E.spawn(m),ok=new Uint8Array(n),reached=new Uint8Array(n),queue=new Int32Array(n);
+ if(!spawn)issue('error','no_spawn',id,'Нет проходимой точки появления');
+ else if(spawn.x!==m.spawn.x||spawn.y!==m.spawn.y)issue('warning','spawn_adjusted',id,'Движок переместит героя с заданной точки старта');
+ let count=0,tail=0;
+ // Platformer movement includes gravity/jumps; no false 2D route claims.
+ if(!platform){
+ for(let i=0;i<n;i++)if(E.walkable(m,i%w+.5,Math.floor(i/w)+.5)){ok[i]=1;count++}
+ if(spawn){const x=Math.floor(spawn.x),y=Math.floor(spawn.y),start=y*w+x;
+ if(ok[start]){reached[start]=1;queue[tail++]=start;
+ for(let head=0;head<tail;head++){
+ const i=queue[head],x=i%w,y=Math.floor(i/w);
+ for(const [dx,dy]of [[-1,0],[1,0],[0,-1],[0,1]]){const xx=x+dx,yy=y+dy,j=yy*w+xx;if(xx<0||xx>=w||yy<0||yy>=h||!ok[j]||reached[j])continue;
+ if(!E.walkable(m,x+.5+dx*.5,y+.5+dy*.5))continue;
+ reached[j]=1;queue[tail++]=j}
+ }
+ }else issue('warning','sample_start',id,'Старт между центрами клеток: связность приблизительна');
+ }
+ if(count>tail&&tail)issue('warning','disconnected',id,'Связано со стартом '+tail+' из '+count+' проходимых центров клеток');
+ }else issue('info','platform_route_skipped',id,'Проверка маршрутов платформера требует физического теста');
+ const marker=(kind,key,x,y,cellCenter=false)=>{
+ const xx=x+(cellCenter?.5:0),yy=y+(cellCenter?.5:0);
+ if(!Number.isFinite(xx)||!Number.isFinite(yy)||xx<0||yy<0||xx>=w||yy>=h){issue('warning',kind+'_outside',id,'Точка вне карты: '+key,key);return 'outside'}
+ if(!E.walkable(m,xx,yy)){issue('warning',kind+'_blocked',id,'Точка непроходима: '+key,key);return 'blocked'}
+ if(!platform&&tail&&!reached[Math.floor(yy)*w+Math.floor(xx)]){issue('warning',kind+'_route',id,'Нет маршрута по центрам клеток к '+key,key);return 'unverified'}
+ return platform||!tail?'unverified':'sampled';
+ };
+ for(const [i,q] of (rec.points||[]).entries())marker('enemy',String(i+1),q.x,q.y);
+ if(rec.points?.length&&(!rec.enemyEnabled||!E.platformCombatEnabled(input.playerPrefs,input.arenaPrefs)))issue('warning','combat_disabled',id,'Точки врагов есть, но бой выключен');
+ for(const kind of ['npcs','pickups','chests'])for(const q of rec.local?.[kind]||[])marker(kind,q.name||q.id,q.x,q.y,true);
+ if((rec.local?.npcs?.length||rec.local?.rules?.length||rec.local?.pickups?.length||rec.local?.chests?.length)&&!input.logicEnabled)issue('warning','logic_disabled',id,'Объекты логики есть, но логика выключена');
+ for(const q of portals.filter(v=>v.from===id)){
+ if(!ids.includes(q.to)||q.to===id){issue('error','portal_target',id,'Недопустимая цель портала: '+q.name,q.id);continue}
+ const state=marker('portal',q.name||q.id,q.x,q.y,true);edges.push({id:q.id,from:id,to:q.to,state});
+ }
+ const art=input.art?.find(a=>a.id===id);
+ if(art?.visible&&m.projection==='iso')issue('warning','art_hidden',id,'Фон скрыт в изометрии');
+ if(input.decor?.layers?.[id]?.some(l=>l.visible&&l.cells.length)&&m.projection==='iso')issue('warning','layers_hidden',id,'Дополнительные тайлы скрыты в изометрии');
+ scenes.push({id,name:rec.name,width:w,height:h,projection:m.projection,spawn:spawn||null,walkableCenters:platform?null:count,reachableCenters:platform?null:tail,enemyPoints:rec.points?.length||0,portals:edges.filter(v=>v.from===id).length});
+ }finally{E.disposeMap(m)}
+ }
+ for(const q of portals)if(!ids.includes(q.from))issue('error','portal_source','', 'Недопустимая исходная сцена',q.id);
+ try{const d=decorManifest(input.decor,worlds);layerManifest(input.decor?.layers,worlds,d.assets.map(a=>a.id));for(const a of d.assets)if(!input.decorIds?.includes(a.id))issue('error','decor_missing','', 'Нет изображения '+a.id,a.id)}catch(err){issue('error','decor_invalid','',String(err.message))}
+ for(const a of input.art||[])if(!worlds[a.id]||!input.artIds?.includes(a.id))issue('error','art_missing',a.id,'Нет фона сцены');
+ const visited=new Set([input.active]);for(let i=0;i<ids.length;i++)for(const q of edges)if(visited.has(q.from)&&!['blocked','outside'].includes(q.state))visited.add(q.to);
+ for(const id of ids)if(!visited.has(id))issue('warning','scene_unlinked',id,'Сцена не связана доступным порталом со стартовой');
+ if(!input.hero)issue('info','hero_placeholder',input.active,'Герой без импортированной анимации: используется стандартный маркер');
+ return {format:'phoenix-preflight-1',active:input.active,scenes,portals:edges,issues,errors:issues.filter(v=>v.severity==='error').length,warnings:issues.filter(v=>v.severity==='warning').length,note:'Статическая проверка центров и промежуточных точек клеток. Не доказывает доступность узких проходов, прыжков, динамических ворот, NPC взаимодействий или оригинального игрового сервера.'};
+}
+const api={convert,usedTiles,tileRect,ppaDungeon,decorManifest,decorPlacement,tiledDecor,tiledLayers,layerManifest,auditProject,DECOR_ASSETS,DECOR_PLACEMENTS,TILE_LAYERS,TILE_CELLS};root.PhoenixReconstruction=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(globalThis);

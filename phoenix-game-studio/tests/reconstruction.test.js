@@ -51,4 +51,15 @@ assert.equal(R.layerManifest({s1:[savedLayer]},{s1:{width:8,height:8}},['d1']).s
 assert.throws(()=>R.layerManifest({s1:[{...savedLayer,cells:[[64,'d1',0]]}]},{s1:{width:8,height:8}},['d1']));
 assert.throws(()=>R.layerManifest({s1:[{...savedLayer,cells:[[2,'d2',0]]}]},{s1:{width:8,height:8}},['d1']));
 assert.throws(()=>R.layerManifest({s1:[{...savedLayer,cells:[[2,'d1',0],[2,'d1',1]]}]},{s1:{width:8,height:8}},['d1']));
+const am=E.makeMap(8,8,'top',1);am.spawn={x:.5,y:.5};for(let y=0;y<8;y++)am.collision[y*8+3]=1;
+const ar={id:'s1',name:'A',packed:E.packChunks(am),points:[{x:4.5,y:4.5,type:'normal'}],enemyEnabled:true,local:{npcs:[{id:'n1',x:3,y:2}]}};
+const bm=E.makeMap(8,8,'top',1),br={id:'s2',name:'B',packed:E.packChunks(bm),points:[],local:{}};
+const ai={active:'s1',scenes:[ar,br],portals:[{id:'p1',from:'s1',to:'s2',x:3,y:1,name:'exit'}],maxMaterial:7,playerPrefs:E.playerSettings(),arenaPrefs:{enabled:false},logicEnabled:false,hero:false};
+const beforeAudit=JSON.stringify(ai),av=R.auditProject(ai);
+assert.equal(JSON.stringify(ai),beforeAudit);assert.equal(av.errors,0);assert.equal(av.scenes[0].walkableCenters,56);assert.equal(av.scenes[0].reachableCenters,24);
+for(const code of ['enemy_route','npcs_blocked','portal_blocked','scene_unlinked','combat_disabled','logic_disabled','hero_placeholder'])assert.equal(av.issues.some(v=>v.code===code),true);
+const linked=R.auditProject({...ai,portals:[{...ai.portals[0],x:1}]});assert.equal(linked.issues.some(v=>v.code==='scene_unlinked'),false);
+const bad=R.auditProject({...ai,portals:[{...ai.portals[0],to:'s9'}]});assert.equal(bad.errors,1);
+const empty=E.makeMap(8,8,'top',1);empty.collision.fill(1);assert.equal(R.auditProject({...ai,scenes:[{...ar,packed:E.packChunks(empty)}],portals:[]}).issues.some(v=>v.code==='no_spawn'),true);
+const side=E.makeMap(8,8,'side',1);assert.equal(R.auditProject({...ai,scenes:[{...ar,packed:E.packChunks(side)}],portals:[],playerPrefs:E.playerSettings({platformer:{enabled:true}})}).scenes[0].reachableCenters,null);
 console.log('Reconstruction map conversion checks passed');
